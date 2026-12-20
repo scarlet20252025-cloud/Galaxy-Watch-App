@@ -12,6 +12,7 @@
 
 ### M1 手表到手与 ADB
 - 完成 [01 文档](01-galaxy-watch-7-adb.md) 第 5 节验收清单。
+- 执行 [06 文档](06-debloat-and-battery.md) 的精简与省电策略（分批执行、留 restore 记录、先测基线）。
 - 记录系统版本、API level、电池健康。
 - 验收：`adb pair`/`adb connect` 成功；装一个最小 APK 并启动；Wi-Fi 2.4/5GHz 与手机热点都能连。
 

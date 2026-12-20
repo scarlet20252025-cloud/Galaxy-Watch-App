@@ -38,6 +38,7 @@
 | [docs/03-voice-pipeline.md](docs/03-voice-pipeline.md) | 唤醒词方案、实时语音链路、功耗与推荐路径 |
 | [docs/04-agent-protocol.md](docs/04-agent-protocol.md) | Agents Anywhere / ACP / 竞品与手表端功能面 |
 | [docs/05-roadmap.md](docs/05-roadmap.md) | 里程碑、验收项与风险 |
+| [docs/06-debloat-and-battery.md](docs/06-debloat-and-battery.md) | 精简系统分级、第三方替换建议、省电设置与实测方法 |
 
 ## 开发环境速查（本机）
 
