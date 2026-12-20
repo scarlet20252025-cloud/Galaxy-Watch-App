@@ -1,0 +1,48 @@
+# Galaxy Watch App
+
+> 在 Galaxy Watch 7（Wear OS）上运行的 **Agent 对话管理 + 语音唤醒实时 AI 语音** 手表端应用。
+> LLM / TTS / ASR 部署在自建服务器，手表只负责界面、音频采集/播放与网络流式接入。
+
+## 当前状态（2026-12-20）
+
+- 硬件已下单：**Galaxy Watch 7**（Wear OS，蓝牙版；具体尺寸/版本到手后确认）。
+- 仓库处于 **调研准备阶段**：目前只有调研文档，还没有代码。
+- 已确认的关键事实：
+  - 蓝牙版**有 Wi-Fi（2.4/5GHz）**、蓝牙 5.3，**没有 eSIM**；LTE 版才支持 eSIM，但外版 LTE 在国内开不了运营商 eSIM。
+  - ADB 走 **无线调试**（`adb pair` / `adb connect`），没有 USB 口。
+  - 本机 SDK 的 adb 是 37.0.3，但 `C:\Windows\System32\adb.exe` 是 1.0.26 旧版（不支持 `adb pair`）——**必须用 `E:\Android\Sdk\platform-tools\adb.exe`**。
+
+## 调研结论速览
+
+- **开发栈**：Kotlin 2.5 + Compose for Wear OS 1.7.2；AGP 9.5.3 / Gradle 9.9.4；建议 minSdk 34 / target 36 / compile 37；单 `:app` 模块独立应用。
+- **ABI 坑**：国行 Watch 7 实测运行 32 位 armeabi-v7a —— 带 native 库时必须同时打包 arm64-v8a 与 armeabi-v7a。
+- **常驻录音**：必须 `microphone` 类型前台服务 + `RECORD_AUDIO` + `PARTIAL_WAKE_LOCK` + OngoingActivity；Android 14+ 只能在前台启动，开机广播自启会被拒；24/7 录音约 12%/小时，必须实测。
+- **国行限制**：无 Play 商店、GMS 大多不可用；不要依赖 GMS/FCM/Google 语音，全走自建 HTTPS/WebSocket。
+- **语音路线**：先做「按住说话 + WSS/Opus + 自建服务器 ASR/LLM/TTS」半双工 MVP；唤醒词选 sherpa-onnx KWS，二期上；不加 Porcupine（免费层已停用）。
+- **Agent 协议**：可参考 Agents Anywhere 的 AAP（快照+增量、WebSocket）或 ACP；手表端 MVP 聚焦「待审批/运行中/语音续聊」，复杂配置回手机。
+
+## 目标能力
+
+1. **Agent 会话管理**：会话列表、对话流、审批/权限请求、任务状态、通知（参考 Agents Anywhere / ACP 协议）。
+2. **语音唤醒 + 实时语音**：端侧离线唤醒词（KWS）触发，小带宽音频流（Opus/PCM）经 WebSocket 到自建服务器，流式 ASR → LLM → TTS 回播。
+3. **常驻与耗电**：前台服务 + Ongoing Activity，尽量把常驻 KWS 的耗电压在可接受范围。
+
+暂定不做：手表端 LLM 推理、刷机/root（先按官方系统）、LTE/eSIM 独立联网。
+
+## 文档索引
+
+| 文档 | 内容 |
+|---|---|
+| [docs/01-galaxy-watch-7-adb.md](docs/01-galaxy-watch-7-adb.md) | Galaxy Watch 7 规格、无线 ADB 步骤、到手验收清单、已知坑 |
+| [docs/02-wear-os-dev.md](docs/02-wear-os-dev.md) | Wear OS 开发栈、系统限制、权限/后台/音频要点 |
+| [docs/03-voice-pipeline.md](docs/03-voice-pipeline.md) | 唤醒词方案、实时语音链路、功耗与推荐路径 |
+| [docs/04-agent-protocol.md](docs/04-agent-protocol.md) | Agents Anywhere / ACP / 竞品与手表端功能面 |
+| [docs/05-roadmap.md](docs/05-roadmap.md) | 里程碑、验收项与风险 |
+
+## 开发环境速查（本机）
+
+- Android SDK：`E:\Android\Sdk`（platform-tools 37.0.3；platforms `android-35`；build-tools `35.0.0`）
+- JDK：`C:\Program Files\Java\jdk-17` / `jdk-21`（系统默认 Java 25）
+- Gradle：本机 `D:\MC\GitHub\gradle-8.8`；项目会自带 wrapper 固定版本
+- Git 提交身份：`scarlet20252025-cloud <scarlet20252025-cloud@users.noreply.github.com>`
+- git 操作用 `-c http.version=HTTP/1.1`（本机 HTTP/2 会卡）
