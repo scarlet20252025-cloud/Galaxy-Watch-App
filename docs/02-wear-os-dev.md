@@ -31,6 +31,7 @@
 - Wear OS 4 起用 TLS 配对码（[折腾记](https://mrdrinking.pages.dev/galaxy-watch-zhe-teng-ji/)）。手表与电脑同一 Wi-Fi：先 `adb pair IP:配对端口` 输入配对码，再 `adb connect IP:连接端口`。**两个端口不同**；重启无线调试或换网络后要重新 connect，配对通常一次即可；adb 需要 ≥ 30.0.0（[无线调试](https://developer.android.com/training/wearables/get-started/debug-wifi)）。
 - 常见问题：路由器 AP 隔离时改用手表/手机热点；连接端口会变化；旧版 adb 不认识 `pair`。
 - **国行限制**：无 Play 商店，但可 ADB 侧载（[三星社区](https://www.samsungmembers.cn/thread-1605130-109-147.html)）；GMS API 大多静默失败、无法登录 Google 账号（[中国版说明](https://help.wearosbox.com/faq/os/wearos/wearos-le.html)）；有项目实测 VpnService 被禁用（[mihomo-watch-proxy](https://github.com/yansheng1014/mihomo-watch-proxy)）。**不要依赖 GMS / FCM / Google 语音**，全部用自有 HTTPS/WebSocket。未找到 Knox 阻止 ADB 侧载的官方说明。
+- **外版**：有完整 GMS / Play 商店，可用 Google 助手、Gboard、钱包、Maps 等，也可走 FCM 推送；但 Google 服务能否使用还取决于配对手机端有没有 GMS 与网络环境。极限省电时可禁不必要的 Google 应用，**保留 `com.google.android.gms` / `com.google.android.gsf` 核心**。开发上仍建议自有 HTTPS/WebSocket，避免绑定 Google 生态。
 
 ## 3. 后台与常驻录音
 

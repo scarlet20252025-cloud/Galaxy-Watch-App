@@ -17,7 +17,7 @@
 - **开发栈**：Kotlin 2.5 + Compose for Wear OS 1.7.2；AGP 9.5.3 / Gradle 9.9.4；建议 minSdk 34 / target 36 / compile 37；单 `:app` 模块独立应用。
 - **ABI 坑**：国行 Watch 7 实测运行 32 位 armeabi-v7a —— 带 native 库时必须同时打包 arm64-v8a 与 armeabi-v7a。
 - **常驻录音**：必须 `microphone` 类型前台服务 + `RECORD_AUDIO` + `PARTIAL_WAKE_LOCK` + OngoingActivity；Android 14+ 只能在前台启动，开机广播自启会被拒；24/7 录音约 12%/小时，必须实测。
-- **国行限制**：无 Play 商店、GMS 大多不可用；不要依赖 GMS/FCM/Google 语音，全走自建 HTTPS/WebSocket。
+- **国行 vs 外版**：国行无 Play 商店、GMS 大多不可用（不要依赖 GMS/FCM/Google 语音）；**外版有完整 GMS/Play 商店**，可正常用 Google 全家桶（但 GMS/Play 商店常驻耗电，极限省电时可选择性禁用，保留 `com.google.android.gms` 核心）。
 - **语音路线**：先做「按住说话 + WSS/Opus + 自建服务器 ASR/LLM/TTS」半双工 MVP；唤醒词选 sherpa-onnx KWS，二期上；不加 Porcupine（免费层已停用）。
 - **Agent 协议**：可参考 Agents Anywhere 的 AAP（快照+增量、WebSocket）或 ACP；手表端 MVP 聚焦「待审批/运行中/语音续聊」，复杂配置回手机。
 

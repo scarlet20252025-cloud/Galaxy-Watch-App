@@ -102,9 +102,16 @@ ADB="E:/Android/Sdk/platform-tools/adb.exe"
 
 对比：精简前/后各一晚 8h 待机掉电百分比；轻度使用一天的总掉电；再看 RAM（`dumpsys meminfo`）与卡顿感。先小批量（如只删 Bixby + 诊断），验证通知、健康、连接都正常后再下一批。
 
-## 6. 国行 / Watch 7 注意
+## 6. 国行 / 外版 / Watch 7 注意
 
-- 国行无 GMS / Play 商店，国外清单里的 Google 包多数不存在；`pm list packages` 看到的才是你的。
+- **外版（非国行）**：有完整 GMS / Play 商店，可正常使用 Google 助手、Gboard、Google 钱包、Google Maps、Keep 等——第三方替换的选择更多；同时预装 Google 全家桶（Play 商店、Assistant、Chromecast、GoogleCamera、SoundCloud 等）也更多。
+  - 极限省电时，可禁用/卸载不用的 Google 应用（尤其 **Google Assistant 常驻监听**，和自研语音冲突；以及 Play 商店、Chromecast 等），但**要保留 `com.google.android.gms`（Play 服务）与 `com.google.android.gsf` 核心**，否则 Google 账号、Play 相关和部分依赖 GMS 的系统功能会出问题。
+  - 外版同样有三星全家桶（Bixby、Samsung Pay、Galaxy Store、SmartThings 等），按第 2 节分级按需删。
+  - 外版 **LTE 版** eSIM 绑定当地运营商，国内一般开不了三大运营商 eSIM；**蓝牙版无 eSIM**，照旧 Wi-Fi / 蓝牙。
+  - **ABI 不要想当然**：国行 Watch 7 实测是 32 位 armeabi-v7a，但外版需自己 `adb shell getprop ro.product.cpu.abilist` 确认；App 带 native 库时建议 arm64-v8a + armeabi-v7a 都打包。
+  - 闲鱼买外版注意：确认型号后缀/地区版本、是否运营商锁（美版 LTE 尤其）、无前机主账号锁；外版更新通常更快（韩国先行），且没有国行保修。
+  - 外版手表配国行手机：Galaxy Wearable 一般可用，但 Google 服务 / FCM 推送是否能用取决于手机端有没有 GMS 和网络环境；开发上仍然推荐自有 WebSocket/HTTPS 直连服务器。
+- **国行**：无 GMS / Play 商店，国外清单里的 Google 包多数不存在；`pm list packages` 看到的才是你的。
 - 有项目实测国行 Watch 7 是 **32 位 armeabi-v7a**（详见 [02 文档](02-wear-os-dev.md)），装第三方 APK 注意 ABI。
 - 精简后系统更新（FOTA）通常不受影响（APK 仍在 /system），但更新前最好恢复所有包；不要在 OTA 过程中禁用更新组件。
 - 想回滚单个包：`adb shell cmd package install-existing --user 0 <包名>`；禁用恢复：`adb shell pm enable --user 0 <包名>`。完整回滚=恢复上一次的 restore 脚本，或恢复出厂设置（会清数据）。
