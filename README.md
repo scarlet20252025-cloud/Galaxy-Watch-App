@@ -39,6 +39,7 @@
 | [docs/04-agent-protocol.md](docs/04-agent-protocol.md) | Agents Anywhere / ACP / 竞品与手表端功能面 |
 | [docs/05-roadmap.md](docs/05-roadmap.md) | 里程碑、验收项与风险 |
 | [docs/06-debloat-and-battery.md](docs/06-debloat-and-battery.md) | 精简系统分级、第三方替换建议、省电设置与实测方法 |
+| [docs/07-phone-pairing.md](docs/07-phone-pairing.md) | 一加 Ace 2V（ColorOS 16）与外版 Galaxy Watch 7 配对、防断连与已知限制 |
 
 ## 开发环境速查（本机）
 
