@@ -114,3 +114,17 @@ adb shell screenrecord /sdcard/demo.mp4   # 若手表支持
 2. 记住无线 ADB 的配对/连接方式（见 01 文档）；
 3. 每次只改一类；改坏了用 ADB 或恢复出厂；
 4. 关闭 ADB/无线调试后再测续航，否则测出来的是 Wi-Fi 常开的耗电。
+
+## 7. Root 评估（2026-12，Galaxy Watch 7）
+
+**结论：目前不推荐 root。** 无 root 的 ADB/Shizuku 已覆盖当前项目需求；root 属于发烧友选项，代价高、维护麻烦。
+
+- **已有进展**：XDA 2026-05 有 [Galaxy Watch 7 SM-L310 非 LTE 解锁并 root](https://xdaforums.com/t/wear-os-6-bootloader-unlock-and-rooting.4788935/) 的案例（Wear OS 6）；[US retail Wi-Fi 版确认 bootloader 可解锁](https://xdaforums.com/t/an-update-regarding-my-last-post-galaxy-watch-7-bootloader-unlock.4791095)（SM-L310NZGCXAA）；[BakaSU](https://bakasu.org/guide/install) 提供 Wear OS 管理器；[galaxy-watch-bakasu-boot-build](https://github.com/gohj99/galaxy-watch-bakasu-boot-build) 可用 GitHub Actions 从匹配的 stock boot 镜像 + 三星内核源码构建带 root 的 boot 镜像。
+- **难度：中高，不是一键 root。**
+  - 必须 OEM unlock + 解锁 bootloader（清数据）；并非所有地区/运营商版都能解锁。
+  - 需要与型号、地区、存储、蓝牙/LTE 变体、固件版本完全匹配的 stock boot 镜像；自己处理 AVB 签名密钥、刷入 boot 分区。
+  - GW7 用户空间是 32 位（内核 64 位），KernelSU 不支持 32 位用户空间；走 Magisk/BakaSU 路线。有用户 [patched boot.img 后变砖](https://www.reddit.com/r/Magisk/comments/1srxr7l/my_galaxy_watch_7_after_patching_bootimg)。
+  - OTA 更新后通常要还原 stock boot 再更新、重新 root；Wear OS 7 / One UI 9 可能让旧方案失效。
+- **代价**：解锁/root 会触发 **Knox Warranty Void（永久）**；Samsung Health（部分功能）、Health Monitor、Samsung Pay/Wallet、Secure Folder 等可能不可用（KnoxPatch 之类不保证在手表/最新系统有效），保修失效，安全风险上升。
+- **什么时候才值得**：必须改 `/system` 或 hosts（否则用 Private DNS）、改 CPU/温控/内核、彻底移除系统 App、需要内核级调试、刷自定义 ROM/内核。为了装 APK、精简、授权、默认助手、Tile/Complication 去 root——不值。
+- **如果仍要做**：先确认自己是哪种型号/地区能否解锁 → 备份数据 → 找对应固件 boot 镜像 → 准备恢复方案（官方固件/恢复模式）→ 解锁 → 刷入 → 验证；所有步骤逐条对照 XDA 最新帖，不要照抄旧教程。
