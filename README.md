@@ -41,6 +41,7 @@
 | [docs/06-debloat-and-battery.md](docs/06-debloat-and-battery.md) | 精简系统分级、第三方替换建议、省电设置与实测方法 |
 | [docs/07-phone-pairing.md](docs/07-phone-pairing.md) | 一加 Ace 2V（ColorOS 16）与外版 Galaxy Watch 7 配对、防断连与已知限制 |
 | [docs/08-manager-app-design.md](docs/08-manager-app-design.md) | 统一管理 App（体检/引导/保活/连接监控）设计、边界与 MVP |
+| [docs/09-adb-capabilities.md](docs/09-adb-capabilities.md) | ADB 能改到什么程度：无 root 的优化/自定义边界与命令 |
 
 ## 开发环境速查（本机）
 
