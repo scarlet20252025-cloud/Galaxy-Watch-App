@@ -78,3 +78,13 @@
 - 不要频繁手动开关蓝牙；不要对 Wearable 用“强制停止”当日常操作。
 - 记录每次系统更新后的连接表现；更新后先做一次体检。
 - 遇到断连先看“蓝牙已连 vs Wearable 未连”，再按 SOP；避免第一反应重置手表。
+
+## 7. 官方更新有没有修复这些问题？（2026-12-22 查证）
+
+**结论：没有找到官方承认或更新日志中明确“修复非三星手机连接问题”的条目；目前官方仍只给排障步骤，社区也仍有断连报告。**
+
+- **Samsung 官方排障页**（[TSG10007320](https://www.samsung.com/us/support/troubleshoot/TSG10007320)，2026-09-03 更新）仍建议：允许 Google Play services 的全部权限、更新 Galaxy Wearable、确认两端蓝牙开启、重启两台设备；没有“已修复”的说明。
+- **One UI 9 Watch**（[Galaxy Watch7 蓝牙版 2026-12-15 韩国先行](https://www.notebookcheck.net/Samsung-Galaxy-Watch-7-finally-gets-Wear-OS-7-but-most-owners-will-have-to-wait.1479679.0.html)，随后 [LTE/Ultra 海外推送](https://www.androidauthority.com/watch-ultra-wear-os-7-one-ui-9-3748578)）新增的是三星手机专属功能：Heart Health Score、增强睡眠呼吸暂停、Modes and Routines 同步、Kids Mode 等；[2026-12-19 报道](https://tech4you.club/articles/galaxy-watchs-new-one-ui-9-update-adds-more-samsung-phone-only-features)明确指出非三星手机的核心 Wear OS 体验 “largely unchanged”——重点是加独占功能，不是修非三星连接。
+- **社区现状**：2026-10-21 三星 EU 社区仍有 [Galaxy Watch 7 + Sony Xperia 5 IV 用户](https://eu.community.samsung.com/t5/wearables/galaxy-watch7-losing-bluetooth-connection-with-sony-xperia-5-iv/td-p/15560997)报告断连后难重连、耗电异常、重置手表 3 次；三星支持归因于 Sony 后台软件兼容问题，未给永久方案。
+- **One UI 9 排障建议**（[SamUpdater 2026-12-14](https://samupdater.com/fix-galaxy-watch-not-connecting-one-ui-9/)）：重点不在 Wearable 本身，而是给它/插件 **Google Play services 全权限**、**Watch7 Manager 插件（`com.samsung.wearable.watch7plugin`）设为“不限制电池”**、给足附近设备/后台权限；插件声明了 companion device presence + connected-device FGS，但没声明电池优化豁免，容易被 ColorOS/One UI 的电池策略限制。
+- **实用结论**：照常装安全更新/系统更新（兼容性与安全补丁值得），但**不要指望某个版本自动治好断连**；手机侧权限 + 插件保活 + 恢复 SOP + 管理 App 的自动诊断才是更实际的对策。
