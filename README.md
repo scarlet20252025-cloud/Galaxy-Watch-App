@@ -43,6 +43,7 @@
 | [docs/08-manager-app-design.md](docs/08-manager-app-design.md) | 统一管理 App（体检/引导/保活/连接监控）设计、边界与 MVP |
 | [docs/09-adb-capabilities.md](docs/09-adb-capabilities.md) | ADB 能改到什么程度：无 root 的优化/自定义边界与命令 |
 | [docs/10-non-samsung-connection-fixes.md](docs/10-non-samsung-connection-fixes.md) | 非三星手机连接断连的社区症状、恢复 SOP 与管理 App 的修复流程 |
+| [docs/11-github-dsh-watch-projects.md](docs/11-github-dsh-watch-projects.md) | GitHub 上 DSH 手表端项目调研（5 个 DSH 项目 + 2 个 Wear OS 参考） |
 
 ## 开发环境速查（本机）
 
