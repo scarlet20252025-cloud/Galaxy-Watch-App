@@ -36,6 +36,14 @@
 3. 若提示“不支持此手机 / 配对失败”：卸载所有三星组件 → 重启 → 只装官方国际版 Galaxy Wearable → 再试；确认 GMS 能正常登录；配对时不要急着登三星账号（成功后再说）。
 4. 配对完成后等手表插件下载完、更新系统，再检查通知/来电/健康同步。
 
+### 4.1 实测补充（2026-12-24）：拔掉 SIM 卡后配对成功
+
+一加 Ace 2V（ColorOS 16 国行）+ 外版 Galaxy Watch 7（44mm 蓝牙版）+ Play 商店版 Galaxy Wearable 的实测：Wearable 先后出现“该手机不支持该手表”和“设置到 99% 后断开/连接失败”；**拔掉手机里所有 SIM 卡后，重新配对一次成功**。
+
+机制：Galaxy Wearable 会把 **SIM 卡/网络的国家代码**作为判断手机地区/环境是否匹配的依据之一（[WearOS 工具箱「如何判断您的手机是否国行」](https://help.wearosbox.com/faq/device/samsung.html)），国行 SIM 卡 + 外版表可能触发地区检测不符，导致“不支持”或配对最后一步超时。
+
+建议流程：拔掉 SIM 卡（保留 Wi-Fi）→ 打开 Wearable 配对 → 完成设置与插件安装 → 插回 SIM 卡 → 观察 Wearable 是否保持连接；若插卡后再次报“不支持”或卡 99%，重复“拔卡配对 → 完成后插回”。配对期间需要的 Google 账号/Play 服务仍可用 Wi-Fi（必要时配合可访问 Google 的网络）完成。
+
 ## 5. ColorOS 防断连设置
 
 对以下应用逐一设置：**Galaxy Wearable、Galaxy Watch7 Plugin、Samsung Accessory Service、Samsung Health、Google Play 服务、Wear OS by Google**：
