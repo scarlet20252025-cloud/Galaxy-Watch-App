@@ -1,6 +1,7 @@
 # Wear OS 开发栈与系统限制（调研 2026-12-20）
 
 > 面向 Galaxy Watch 7（Wear OS 5→7，Exynos W1000，2GB RAM，32GB，蓝牙版）的独立手表 App。
+> 权威资料筛选与「拾词」APK 分析补充见 [13 文档](13-wearos-dev-guidelines.md)。
 > 结论：Kotlin + Compose for Wear OS 单 Activity；麦克风必须走 `microphone` 类型前台服务且只能在前台启动；**国行 Watch 7 实测运行 32 位 armeabi-v7a**（若带 native 库，必须同时打包 arm64-v8a 与 armeabi-v7a）；不要依赖 GMS/FCM。
 
 ## 1. 版本与工程配置（截至 2026-12）
