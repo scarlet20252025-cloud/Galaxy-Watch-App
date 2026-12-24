@@ -46,6 +46,8 @@
 | [docs/11-github-dsh-watch-projects.md](docs/11-github-dsh-watch-projects.md) | GitHub 上 DSH 手表端项目调研（5 个 DSH 项目 + 2 个 Wear OS 参考） |
 | [docs/12-more-wear-voice-agent-projects.md](docs/12-more-wear-voice-agent-projects.md) | 第二轮：Wear OS 语音 Agent/唤醒词/自托管项目与目标匹配矩阵 |
 | [docs/13-wearos-dev-guidelines.md](docs/13-wearos-dev-guidelines.md) | 拾词仓库分析 + 官方/开源 Wear OS 开发资料筛选与规范清单 |
+| [docs/14-watchface-resources-and-design.md](docs/14-watchface-resources-and-design.md) | 表盘资源、Watch Face Format 规则与 4 套 Agent 表盘设计方案 |
+| [docs/15-agent-communication-capabilities.md](docs/15-agent-communication-capabilities.md) | 表盘/手表与 Agent 的通信通道、能力清单、控制面/语音面协议与验收 |
 
 ## 开发环境速查（本机）
 
