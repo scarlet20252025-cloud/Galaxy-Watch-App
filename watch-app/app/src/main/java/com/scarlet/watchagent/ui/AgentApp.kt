@@ -13,10 +13,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -42,6 +45,9 @@ import com.scarlet.watchagent.model.ApprovalRequest
 import com.scarlet.watchagent.model.ChatMessage
 import com.scarlet.watchagent.model.MessageRole
 import com.scarlet.watchagent.model.RunState
+import com.scarlet.watchagent.network.AgentClient
+import com.scarlet.watchagent.network.AgentStore
+import com.scarlet.watchagent.network.ConnectionState
 
 private val Bg = Color(0xFF0B0F14)
 private val CardBg = Color(0xFF151C25)
@@ -60,6 +66,13 @@ private sealed interface Screen {
     data class SessionDetail(val id: String) : Screen
     data object Approvals : Screen
     data class ApprovalDetail(val id: String) : Screen
+    data object Settings : Screen
+}
+
+private fun connectionColor(state: ConnectionState): Color = when (state) {
+    ConnectionState.CONNECTED -> Green
+    ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> Amber
+    ConnectionState.DISCONNECTED -> TextMuted
 }
 
 private fun stateColor(state: RunState): Color = when (state) {
@@ -72,12 +85,14 @@ private fun stateColor(state: RunState): Color = when (state) {
 
 @Composable
 fun AgentApp() {
-    val sessions = remember {
-        mutableStateListOf<AgentSession>().apply { addAll(MockData.sessions) }
+    val store = remember { AgentStore() }
+    val client = remember { AgentClient(store) }
+    DisposableEffect(Unit) {
+        client.connect()
+        onDispose { client.shutdown() }
     }
-    val approvals = remember {
-        mutableStateListOf<ApprovalRequest>().apply { addAll(MockData.approvals) }
-    }
+    val sessions = store.sessions
+    val approvals = store.approvals
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     BackHandler(enabled = screen != Screen.Home) { screen = Screen.Home }
 
@@ -86,8 +101,24 @@ fun AgentApp() {
             Screen.Home -> HomeScreen(
                 sessions = sessions,
                 approvals = approvals,
+                connection = store.connection,
+                statusLine = store.statusLine,
                 onOpenSession = { screen = Screen.SessionDetail(it) },
                 onOpenApprovals = { screen = Screen.Approvals },
+                onOpenSettings = { screen = Screen.Settings },
+            )
+
+            Screen.Settings -> SettingsScreen(
+                connection = store.connection,
+                statusLine = store.statusLine,
+                endpoint = store.endpoint,
+                onBack = { screen = Screen.Home },
+                onReconnect = { client.reconnect() },
+                onDisconnect = { client.disconnect() },
+                onUseEndpoint = { url ->
+                    store.updateEndpoint(url)
+                    client.reconnect()
+                },
             )
 
             is Screen.SessionDetail -> {
@@ -120,20 +151,12 @@ fun AgentApp() {
                         approval = approval,
                         onBack = { screen = Screen.Approvals },
                         onDecision = { allowed ->
-                            approvals.removeAll { it.id == approval.id }
-                            val index = sessions.indexOfFirst { it.id == approval.sessionId }
-                            if (index >= 0) {
-                                val session = sessions[index]
-                                val remaining = approvals.count { it.sessionId == session.id && it.id != approval.id }
-                                sessions[index] = session.copy(
-                                    pendingApprovals = remaining,
-                                    state = if (remaining > 0) RunState.WAITING_APPROVAL else RunState.WORKING,
-                                    preview = if (allowed) "已允许：${approval.summary}" else "已拒绝：${approval.summary}",
-                                )
-                                screen = Screen.SessionDetail(session.id)
-                            } else {
-                                screen = Screen.Home
+                            val decision = if (allowed) "allow_once" else "deny"
+                            if (store.connection == ConnectionState.CONNECTED) {
+                                client.sendApproval(approval.id, decision)
                             }
+                            store.resolveApproval(0L, approval.id, decision)
+                            screen = Screen.SessionDetail(approval.sessionId)
                         },
                     )
                 }
@@ -146,8 +169,11 @@ fun AgentApp() {
 private fun HomeScreen(
     sessions: List<AgentSession>,
     approvals: List<ApprovalRequest>,
+    connection: ConnectionState,
+    statusLine: String,
     onOpenSession: (String) -> Unit,
     onOpenApprovals: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
     Box(Modifier.fillMaxSize().background(Bg)) {
@@ -164,11 +190,33 @@ private fun HomeScreen(
                 ) {
                     Text("Agent Watch", color = TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "${sessions.size} 会话 · ${approvals.size} 待审批 · 本地模拟",
+                        "${sessions.size} 会话 · ${approvals.size} 待审批",
                         color = TextSecondary,
                         fontSize = 11.sp,
                         textAlign = TextAlign.Center,
                     )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CardBgAlt)
+                            .clickable(onClick = onOpenSettings)
+                            .padding(horizontal = 10.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(connectionColor(connection)),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            "${connection.label} · ${statusLine}",
+                            color = TextSecondary,
+                            fontSize = 10.sp,
+                        )
+                    }
                 }
             }
             if (approvals.isNotEmpty()) {
@@ -510,6 +558,103 @@ private fun ApprovalDetailScreen(
             item {
                 Text(
                     "只影响本次请求；不提供「总是允许」。",
+                    color = TextMuted,
+                    fontSize = 10.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                )
+            }
+        }
+        TimeText(Modifier.align(Alignment.TopCenter))
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    connection: ConnectionState,
+    statusLine: String,
+    endpoint: String,
+    onBack: () -> Unit,
+    onReconnect: () -> Unit,
+    onDisconnect: () -> Unit,
+    onUseEndpoint: (String) -> Unit,
+) {
+    val listState = rememberScalingLazyListState()
+    Box(Modifier.fillMaxSize().background(Bg)) {
+        ScalingLazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(top = 28.dp, bottom = 26.dp, start = 10.dp, end = 10.dp),
+        ) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onBack)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("← 返回", color = Accent, fontSize = 12.sp)
+                    Text("网关连接", color = TextPrimary, fontSize = 12.sp)
+                }
+            }
+            item {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(connectionColor(connection)))
+                        Spacer(Modifier.width(6.dp))
+                        Text("${connection.label} · ${statusLine}", color = TextSecondary, fontSize = 11.sp)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        endpoint,
+                        color = TextMuted,
+                        fontSize = 10.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CardBg)
+                        .clickable { onUseEndpoint(AgentStore.DEFAULT_ENDPOINT) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text("本机反向（ADB reverse）", color = TextPrimary, fontSize = 12.sp)
+                    Text("ws://127.0.0.1:8765/ws/agent", color = TextMuted, fontSize = 10.sp)
+                }
+            }
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CardBg)
+                        .clickable { onUseEndpoint(AgentStore.LAN_ENDPOINT) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text("PC 热点局域网", color = TextPrimary, fontSize = 12.sp)
+                    Text("ws://192.168.137.1:8765/ws/agent", color = TextMuted, fontSize = 10.sp)
+                }
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PillButton("重新连接", Green, Modifier.weight(1f)) { onReconnect() }
+                    PillButton("断开", Danger, Modifier.weight(1f)) { onDisconnect() }
+                }
+            }
+            item {
+                Text(
+                    "网关运行在电脑上；手表经 Wi-Fi 或 ADB 反向通道连接。审批决定只作用于本次请求。",
                     color = TextMuted,
                     fontSize = 10.sp,
                     textAlign = TextAlign.Center,

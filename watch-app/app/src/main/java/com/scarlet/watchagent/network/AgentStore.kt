@@ -1,0 +1,119 @@
+package com.scarlet.watchagent.network
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.scarlet.watchagent.data.MockData
+import com.scarlet.watchagent.model.AgentSession
+import com.scarlet.watchagent.model.ApprovalRequest
+import com.scarlet.watchagent.model.RunState
+
+enum class ConnectionState(val label: String) {
+    DISCONNECTED("未连接"),
+    CONNECTING("连接中"),
+    CONNECTED("已连接"),
+    RECONNECTING("重连中"),
+}
+
+class AgentStore(useMockInitially: Boolean = true) {
+    val sessions = mutableStateListOf<AgentSession>()
+    val approvals = mutableStateListOf<ApprovalRequest>()
+
+    var connection by mutableStateOf(ConnectionState.DISCONNECTED)
+        private set
+    var lastSeq by mutableStateOf(0L)
+        private set
+    var statusLine by mutableStateOf("本地模拟数据")
+        private set
+    var endpoint by mutableStateOf(DEFAULT_ENDPOINT)
+        private set
+
+    init {
+        if (useMockInitially) {
+            sessions.addAll(MockData.sessions)
+            approvals.addAll(MockData.approvals)
+        }
+    }
+
+    fun updateEndpoint(url: String) {
+        endpoint = url
+    }
+
+    fun setConnecting() {
+        connection = ConnectionState.CONNECTING
+        statusLine = "正在连接网关…"
+    }
+
+    fun setConnected() {
+        connection = ConnectionState.CONNECTED
+        statusLine = "已连接网关"
+    }
+
+    fun setDisconnected(reason: String = "") {
+        connection = ConnectionState.DISCONNECTED
+        statusLine = if (reason.isBlank()) "未连接" else "未连接：$reason"
+    }
+
+    fun setReconnecting() {
+        connection = ConnectionState.RECONNECTING
+        statusLine = "连接断开，自动重连中…"
+    }
+
+    fun applySnapshot(seq: Long, newSessions: List<AgentSession>, newApprovals: List<ApprovalRequest>) {
+        // A snapshot is authoritative: it may come from a restarted server with a reset sequence.
+        lastSeq = seq
+        sessions.clear()
+        sessions.addAll(newSessions)
+        approvals.clear()
+        approvals.addAll(newApprovals)
+    }
+
+    fun upsertSession(seq: Long, session: AgentSession) {
+        if (seq > lastSeq) lastSeq = seq
+        val index = sessions.indexOfFirst { it.id == session.id }
+        if (index >= 0) sessions[index] = session else sessions.add(session)
+    }
+
+    fun addApproval(seq: Long, approval: ApprovalRequest) {
+        if (seq > lastSeq) lastSeq = seq
+        val index = approvals.indexOfFirst { it.id == approval.id }
+        if (index >= 0) approvals[index] = approval else approvals.add(approval)
+        refreshPendingState(approval.sessionId)
+    }
+
+    /** Used for both server `approval.resolved` and local optimistic decisions (seq = 0). */
+    fun resolveApproval(seq: Long, requestId: String, decision: String) {
+        if (seq > lastSeq) lastSeq = seq
+        val approval = approvals.firstOrNull { it.id == requestId } ?: return
+        approvals.removeAll { it.id == requestId }
+        val index = sessions.indexOfFirst { it.id == approval.sessionId }
+        if (index < 0) return
+        val session = sessions[index]
+        val remaining = approvals.count { it.sessionId == approval.sessionId }
+        sessions[index] = session.copy(
+            pendingApprovals = remaining,
+            state = if (remaining > 0) RunState.WAITING_APPROVAL else RunState.WORKING,
+            preview = if (decision.startsWith("allow")) {
+                "已允许：${approval.summary}"
+            } else {
+                "已拒绝：${approval.summary}"
+            },
+        )
+    }
+
+    private fun refreshPendingState(sessionId: String) {
+        val index = sessions.indexOfFirst { it.id == sessionId }
+        if (index < 0) return
+        val pending = approvals.count { it.sessionId == sessionId }
+        sessions[index] = sessions[index].copy(
+            pendingApprovals = pending,
+            state = if (pending > 0) RunState.WAITING_APPROVAL else sessions[index].state,
+        )
+    }
+
+    companion object {
+        const val DEFAULT_ENDPOINT = "ws://127.0.0.1:8765/ws/agent"
+        const val LAN_ENDPOINT = "ws://192.168.137.1:8765/ws/agent"
+    }
+}

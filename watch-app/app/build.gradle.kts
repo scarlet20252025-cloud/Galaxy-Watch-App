@@ -43,4 +43,5 @@ dependencies {
     implementation("androidx.wear.compose:compose-material:1.4.0")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.compose.ui:ui")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }

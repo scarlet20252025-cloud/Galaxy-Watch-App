@@ -50,9 +50,19 @@ ADB="E:/Android/Sdk/platform-tools/adb.exe"
 
 > 不要用 `C:\Windows\System32\adb.exe`（1.0.26，不支持 `adb pair`）。无线调试端口在息屏/重启/开关后会变化；当前我们通过 `android.overridePathCheck` + 保持屏幕常亮（`svc power stayon true` + `settings put system screen_off_timeout 1800000`）来维持连接。
 
+## 控制面（2026-12-25 实现）
+
+- 源码：`network/AgentProtocol.kt`（JSON 协议解析/构造）、`network/AgentClient.kt`（OkHttp WebSocket、hello/snapshot/delta、审批回传、心跳 15s、1/2/4/8/15s 退避重连）、`network/AgentStore.kt`（Compose 状态存储，`applySnapshot` 为权威快照）。
+- 主页顶部连接状态条可点开「网关连接」设置页：两个预设端点（`ws://127.0.0.1:8765/ws/agent` 经 ADB reverse；`ws://192.168.137.1:8765/ws/agent` PC 热点）、重新连接、断开。
+- 本地 Mock 网关：`../tools/mock-gateway/server.py`（纯 Python 标准库，RFC6455；`hello` 后发 `snapshot`，4s 后 `session.delta`、8s 后 `approval.requested`，`approval.respond` 后广播 `approval.resolved` + `session.delta`）。
+- 联调流程：启动 mock 网关 → `adb -s <手表IP>:<端口> reverse tcp:8765 tcp:8765`（需保持 adb server 存活）→ 安装启动 App → 默认端点自动连接。真机已实测快照、delta、审批回传、断线重连与设置页，详见 `../docs/18-control-plane-ws-client.md`。
+- 已知限制：会话详情消息气泡仍读本地 MockData（协议暂未同步 messages）；端点不能任意编辑/不持久化；`ws://` 明文仅开发用；尚无认证/`client_msg_id` 去重。
+
+> 注意：`adb reverse` 依赖 adb server 存活；本机调试时用后台常驻进程保持。不要在其他命令末尾执行 `adb kill-server`，否则反向隧道会断。
+
 ## 当前界面（2026-12-25）
 
-入口 `com.scarlet.watchagent/.MainActivity` 渲染 `ui/AgentApp.kt`（本地 `MockData`，无网络）：
+入口 `com.scarlet.watchagent/.MainActivity` 渲染 `ui/AgentApp.kt`（已接入控制面 WebSocket + AgentStore；启动时先用本地 `MockData` 兜底，连接成功后由网关 `snapshot` 替换）：
 
 - **主页**：4 个 Mock 会话（状态 + 摘要 + 工作区 + 时间）+ 待审批横幅；顶部 `TimeText`、`ScalingLazyList` 滚动。
 - **会话详情**：消息气泡（用户/Agent/系统）、状态、待审批入口，底部“语音输入（即将接入）”。
@@ -63,7 +73,7 @@ ADB="E:/Android/Sdk/platform-tools/adb.exe"
 
 ## 下一步
 
-1. 接入控制面 WebSocket：`AgentClient` + `AgentStateStore`（替换 `MockData`；先本地 mock server，再对接真实网关）。
+1. ~~接入控制面 WebSocket：`AgentClient` + `AgentStateStore`（先本地 mock server）~~ ✅ 2026-12-25 已完成并真机联调（见上）；下一步：把 `messages` 纳入 snapshot/delta、端点持久化/自定义、认证/配对码、对接真实网关（DSH relay/AAP 适配）。
 2. 升级工具链到 docs/02 推荐版本（Gradle 9.9.4 下载完成后）。
 3. 做 WFF 表盘原型 + `ComplicationDataSourceService`（Agent 状态 / 待审批数）。
 4. 语音：`AudioRecord` 16k + Opus + WSS（先半双工）。
