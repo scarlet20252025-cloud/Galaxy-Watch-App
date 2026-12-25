@@ -28,7 +28,13 @@
 - 结论：**不 root / 不改系统分区的前提下，第三方应用无法做到系统应用那样的完全静默热词唤醒**。
   可选的非标准路线（均未实施）：
   1. 修改/替换 `/system/app/BixbyWakeup` 等系统应用（需要解锁/root 或刷机，Knox/保修/支付/OTA 风险，docs/09 已评估不推荐）；
-  2. Shizuku 以 shell UID 运行独立热词进程（需在手表安装/启动 Shizuku；shell 是否具备可用麦克风权限与长期存活未验证，复杂且脆弱）；
+  2. Shizuku 以 shell UID 运行独立热词进程（见下方实测：shell 已有权限，但 Shizuku 未安装、服务未实现）；
+     2026-12-25 21:36 实测 `com.android.shell`：`CAPTURE_AUDIO_HOTWORD: granted=true`、
+     `RECORD_AUDIO: granted=true, flags=[ SYSTEM_FIXED|GRANTED_BY_DEFAULT ]`，`appops get com.android.shell RECORD_AUDIO`
+     为默认 allow；设备未装 Shizuku（`pm list packages` 无 shizuku/rikka），也没有 tinycap。
+     因此“Shizuku user service 以 shell UID 跑 KWS”在权限上可行，理论上不需要 FGS 通知/麦克风隐私指示，
+     但需安装并启动 Shizuku、把 KWS 放进 user service 进程（32 位 armeabi-v7a 的 sherpa-onnx AAR 已具备），
+     并验证后台存活/耗电；本轮未实现；
   3. 用 AccessibilityService 的 `TYPE_ACCESSIBILITY_OVERLAY` 替代 `SYSTEM_ALERT_WINDOW`，可去掉系统 AlertWindow 通知，但仍无法去掉麦克风 FGS 通知；
   4. 接受系统限制：仅在用户打开 WatchAgent（Activity 可见）时启动监听，或使用用户手动点按说话，避免常驻麦克风与通知。
 
