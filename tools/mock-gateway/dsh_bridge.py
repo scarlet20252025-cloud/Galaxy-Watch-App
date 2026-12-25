@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Bridge DSH Watch relay REST API into the WatchAgent WebSocket protocol.
+
+The DSH relay (DING-HAO-RAN/dsh-watch) signs DSH cookies, trims the huge DSH
+session payloads and exposes simple REST endpoints.  This module polls those
+endpoints and maps real DSH sessions/messages/approvals into the JSON shape the
+watch expects.  It is intentionally poll-based for the MVP: DSH event streams
+stay inside the relay; the watch gets full snapshots whenever state changes.
+
+Supported relay endpoints used here:
+  GET  /api/sessions
+  GET  /api/session?id=<sessionId>
+  GET  /api/approvals
+  POST /api/send              {"sessionId", "text"}
+  POST /api/approval          {"eventId", "decision": "allowed-once"|"rejected"}
+"""
+import asyncio
+import datetime
+import json
+import os
+import time
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+
+class DshRelayError(RuntimeError):
+    pass
+
+
+class DshRelayClient:
+    def __init__(self, base_url, token):
+        self.base_url = base_url.rstrip("/")
+        self.token = token
+
+    def _request(self, method, path, body=None, timeout=30):
+        url = self.base_url + path
+        headers = {"Authorization": "Bearer " + self.token, "Accept": "application/json"}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw = r.read().decode("utf-8")
+                return json.loads(raw) if raw else {}
+        except Exception as e:
+            raise DshRelayError("%s %s failed: %s" % (method, path, e))
+
+    def get(self, path):
+        return self._request("GET", path)
+
+    def post(self, path, body):
+        return self._request("POST", path, body)
+
+    def get_sessions(self):
+        return self.get("/api/sessions")
+
+    def get_session(self, sid):
+        return self.get("/api/session?id=" + urllib.parse.quote(str(sid), safe=""))
+
+    def get_approvals(self):
+        return self.get("/api/approvals")
+
+    def send_prompt(self, sid, text):
+        return self.post("/api/send", {"sessionId": sid, "text": text})
+
+    def resolve_approval(self, event_id, allowed):
+        decision = "allowed-once" if allowed else "rejected"
+        return self.post("/api/approval", {"eventId": event_id, "decision": decision})
+
+
+def load_token(token_file="", token="", base_url="", code="", log=print):
+    """Resolve a relay token from file/env/argument, optionally pairing with code."""
+    if token:
+        return token.strip()
+    token_file = token_file or os.environ.get("DSH_RELAY_TOKEN_FILE", "")
+    if token_file and os.path.isfile(token_file):
+        value = open(token_file, encoding="utf-8").read().strip()
+        if value:
+            return value
+    env_token = os.environ.get("DSH_RELAY_TOKEN", "").strip()
+    if env_token:
+        return env_token
+    pair_code = code or os.environ.get("DSH_RELAY_CODE", "")
+    if base_url and pair_code:
+        body = json.dumps({"code": pair_code}).encode("utf-8")
+        req = urllib.request.Request(
+            base_url.rstrip("/") + "/api/pair", data=body,
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        if not data.get("ok") or not data.get("token"):
+            raise DshRelayError("relay pairing failed: %s" % data)
+        value = data["token"].strip()
+        if token_file:
+            try:
+                with open(token_file, "w", encoding="utf-8") as f:
+                    f.write(value)
+            except OSError as e:
+                log("could not save relay token:", e)
+        return value
+    raise DshRelayError("no DSH relay token: provide --dsh-token-file, DSH_RELAY_TOKEN, or --dsh-code")
+
+
+def _fmt_time(ms):
+    try:
+        if ms:
+            return time.strftime("%H:%M", time.localtime(float(ms) / 1000.0))
+    except Exception:
+        pass
+    return ""
+
+
+def _collapse(text, limit):
+    return " ".join((text or "").split())[:limit]
+
+
+class DshBridge:
+    def __init__(self, gateway, base_url, token="", token_file="", session_limit=8, poll_seconds=3.0,
+                 code="", log=print):
+        self.gateway = gateway
+        self.log = log
+        self.session_limit = max(1, int(session_limit))
+        self.poll_seconds = max(1.0, float(poll_seconds))
+        token = load_token(token_file=token_file, token=token, base_url=base_url, code=code, log=log)
+        self.client = DshRelayClient(base_url, token)
+        self.last_key = None
+        self._polling = False
+        self._wake = None
+
+    def _fetch_session(self, sid):
+        try:
+            return self.client.get_session(sid)
+        except Exception as e:
+            self.log("DSH session fetch failed for", sid, ":", e)
+            return None
+
+    def _poll_once(self):
+        sessions_raw = self.client.get_sessions()
+        raw_list = sessions_raw.get("sessions") or []
+        # Show the most useful, non-subagent sessions first; /api/sessions is
+        # already ordered by running/updatedAt.
+        visible = [s for s in raw_list if not s.get("subagent") and not s.get("blank") and s.get("id")]
+        selected = visible[: self.session_limit]
+        sids = [s["id"] for s in selected]
+
+        details = {}
+        if sids:
+            with ThreadPoolExecutor(max_workers=min(4, len(sids))) as pool:
+                results = pool.map(self._fetch_session, sids)
+                for sid, detail in zip(sids, results):
+                    if detail:
+                        details[sid] = detail
+
+        approvals_raw = (self.client.get_approvals() or {}).get("approvals") or []
+        approvals = []
+        pending_by_session = {}
+        now = time.time()
+        for a in approvals_raw:
+            rid = str(a.get("eventId") or "")
+            if not rid:
+                continue
+            sid = str(a.get("sessionId") or "")
+            tool = str(a.get("toolName") or "tool")
+            reason = str(a.get("reason") or a.get("displayReason") or tool)
+            summary = str(a.get("displayReason") or reason or tool)
+            age_ms = a.get("ageMs")
+            at = time.strftime("%H:%M", time.localtime(now - float(age_ms) / 1000.0)) if isinstance(age_ms, (int, float)) else ""
+            approvals.append({
+                "id": rid,
+                "session_id": sid,
+                "tool": tool,
+                "summary": _collapse(summary, 120),
+                "detail": reason,
+                "requested_at": at,
+            })
+            pending_by_session[sid] = pending_by_session.get(sid, 0) + 1
+
+        sessions = []
+        messages = []
+        for s in selected:
+            sid = s["id"]
+            detail = details.get(sid) or {}
+            msgs_raw = detail.get("messages") or []
+            last_preview = ""
+            for msg in msgs_raw[-40:]:
+                text = msg.get("text") or ""
+                if text.strip():
+                    last_preview = _collapse(text, 110)
+                role = str(msg.get("role") or "assistant").lower()
+                if role in ("user", "human"):
+                    role = "user"
+                elif role in ("assistant", "agent"):
+                    role = "agent"
+                else:
+                    role = "system"
+                seq = msg.get("seq", len(messages))
+                messages.append({
+                    "id": "dsh-%s-%s" % (sid, seq),
+                    "session_id": sid,
+                    "role": role,
+                    "text": text[:6000],
+                    "time": _fmt_time(msg.get("time") or s.get("updatedAt")),
+                })
+            pending = pending_by_session.get(sid, 0)
+            running = bool(s.get("running"))
+            state = "waiting_approval" if pending else ("working" if running else "idle")
+            sessions.append({
+                "id": sid,
+                "title": str(s.get("title") or "未命名会话")[:80],
+                "workspace": str(s.get("project") or s.get("cwd") or ""),
+                "state": state,
+                "preview": last_preview or (
+                    str(s.get("model") or "").strip() or "点击查看会话"),
+                "updated_at": _fmt_time(s.get("updatedAt")),
+                "pending_approvals": pending,
+            })
+
+        new_key = json.dumps([sessions, approvals, messages], ensure_ascii=False, sort_keys=True)
+        if new_key != self.last_key:
+            self.last_key = new_key
+            return {"sessions": sessions, "approvals": approvals, "messages": messages, "changed": True}
+        return {"sessions": sessions, "approvals": approvals, "messages": messages, "changed": False}
+
+    def refresh_once(self, broadcast=True):
+        state = self._poll_once()
+        self.gateway.sessions = state["sessions"]
+        self.gateway.approvals = state["approvals"]
+        self.gateway.messages = state["messages"]
+        if state["changed"]:
+            self.log("DSH sync: sessions=%d approvals=%d messages=%d" % (
+                len(state["sessions"]), len(state["approvals"]), len(state["messages"])))
+        return state["changed"]
+
+    def request_refresh(self):
+        """Called from the event loop to wake the poller early."""
+        if self._wake is not None:
+            try:
+                self._wake.set()
+            except Exception:
+                pass
+
+    async def run(self):
+        self._wake = asyncio.Event()
+        self.log("DSH bridge polling every %.1fs (limit=%d sessions)" % (self.poll_seconds, self.session_limit))
+        while True:
+            try:
+                changed = await asyncio.to_thread(self.refresh_once)
+                if changed:
+                    self.gateway.seq += 1
+                    await self.gateway.broadcast(self.gateway.snapshot())
+            except Exception as e:
+                self.log("DSH poll failed:", e)
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=self.poll_seconds)
+            except asyncio.TimeoutError:
+                pass
+            self._wake.clear()
+
+    async def async_refresh(self):
+        changed = await asyncio.to_thread(self.refresh_once)
+        if changed:
+            self.gateway.seq += 1
+            await self.gateway.broadcast(self.gateway.snapshot())
+        return changed
+
+    def send_prompt(self, sid, text):
+        self.client.send_prompt(sid, text)
+        return True
+
+    def resolve_approval(self, event_id, allowed):
+        self.client.resolve_approval(event_id, allowed)
+        return True

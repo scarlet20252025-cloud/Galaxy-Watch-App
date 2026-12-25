@@ -33,6 +33,7 @@ import sys
 import time
 
 from voice_pipeline import make_reply, synth_tts_pcm, transcribe
+from dsh_bridge import DshBridge
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -83,10 +84,13 @@ def make_messages():
 
 class Gateway:
     def __init__(self, voice_mode="tts", vosk_model="", llm_url="", llm_model="gpt-4o-mini", llm_api_key="",
-                 tts_backend="sapi", coopanion_runtime=""):
-        self.sessions = make_sessions()
-        self.approvals = make_approvals()
-        self.messages = make_messages()
+                 tts_backend="sapi", coopanion_runtime="", dsh_relay="", dsh_token="", dsh_token_file="",
+                 dsh_code="", dsh_session_limit=8, dsh_poll_seconds=3.0):
+        self.dsh_relay = dsh_relay
+        self.dsh = None
+        self.sessions = [] if dsh_relay else make_sessions()
+        self.approvals = [] if dsh_relay else make_approvals()
+        self.messages = [] if dsh_relay else make_messages()
         self.seq = 1
         self.clients = set()
         self.sim_started = False
@@ -97,6 +101,11 @@ class Gateway:
         self.llm_api_key = llm_api_key
         self.tts_backend = tts_backend
         self.coopanion_runtime = coopanion_runtime
+        if dsh_relay:
+            self.dsh = DshBridge(
+                self, dsh_relay, token=dsh_token, token_file=dsh_token_file, code=dsh_code,
+                session_limit=dsh_session_limit, poll_seconds=dsh_poll_seconds, log=log,
+            )
 
     def session(self, sid):
         for s in self.sessions:
@@ -136,13 +145,21 @@ class Gateway:
         if typ == "hello":
             log("hello from", obj.get("client"), "last_seq", obj.get("last_seq"))
             await self.send(client, self.snapshot())
-            if not self.sim_started:
+            if not self.sim_started and self.dsh is None:
                 self.sim_started = True
                 asyncio.create_task(self.simulate())
         elif typ == "approval.respond":
             payload = obj.get("payload") or {}
             rid = payload.get("request_id")
             decision = payload.get("decision", "deny")
+            if self.dsh is not None:
+                try:
+                    await asyncio.to_thread(self.dsh.resolve_approval, rid, decision.startswith("allow"))
+                    log("dsh approval resolved", rid, decision)
+                    await self.dsh.async_refresh()
+                except Exception as e:
+                    log("dsh approval failed:", e)
+                return
             approval = next((a for a in self.approvals if a["id"] == rid), None)
             if not approval:
                 log("approval not found:", rid)
@@ -168,6 +185,14 @@ class Gateway:
             sid = payload.get("session_id")
             text = payload.get("text", "")
             cid = obj.get("client_msg_id") or ("u-%d" % self.seq)
+            if self.dsh is not None:
+                try:
+                    await asyncio.to_thread(self.dsh.send_prompt, sid, text)
+                    log("dsh prompt sent:", sid, repr(text)[:160])
+                    await self.dsh.async_refresh()
+                except Exception as e:
+                    log("dsh prompt failed:", e)
+                return
             s = self.session(sid)
             if s is None:
                 log("prompt for unknown session:", sid)
@@ -422,10 +447,18 @@ async def main():
     ap.add_argument("--llm-url", default=os.environ.get("WATCH_LLM_URL", ""), help="OpenAI-compatible base URL or full /chat/completions URL")
     ap.add_argument("--llm-model", default=os.environ.get("WATCH_LLM_MODEL", "gpt-4o-mini"))
     ap.add_argument("--llm-api-key", default=os.environ.get("WATCH_LLM_API_KEY", ""))
-    ap.add_argument("--tts-backend", choices=["sapi", "qwen"], default="sapi",
-                    help="sapi=Windows Huihui; qwen=local coopanion-soft-voice Qwen3-TTS")
+    ap.add_argument("--tts-backend", choices=["sapi", "qwen", "none"], default="sapi",
+                    help="sapi=Windows Huihui; qwen=local coopanion-soft-voice Qwen3-TTS; none=text only (watch-side TTS)")
     ap.add_argument("--coopanion-runtime", default=os.environ.get("COOPANION_TTS_RUNTIME", ""),
                     help="portable coopanion-soft-voice runtime directory (required for qwen backend)")
+    ap.add_argument("--dsh-relay", default=os.environ.get("WATCH_DSH_RELAY", ""),
+                    help="DSH watch relay base URL, e.g. http://127.0.0.1:19390; enables real DSH mode")
+    ap.add_argument("--dsh-token", default=os.environ.get("WATCH_DSH_TOKEN", ""))
+    ap.add_argument("--dsh-token-file", default=os.environ.get("WATCH_DSH_TOKEN_FILE", ""))
+    ap.add_argument("--dsh-code", default=os.environ.get("WATCH_DSH_CODE", ""),
+                    help="relay pairing code when no token is available")
+    ap.add_argument("--dsh-session-limit", type=int, default=8)
+    ap.add_argument("--dsh-poll-seconds", type=float, default=3.0)
     args = ap.parse_args()
     if args.tts_backend == "qwen" and not args.coopanion_runtime:
         ap.error("--tts-backend qwen requires --coopanion-runtime or COOPANION_TTS_RUNTIME")
@@ -437,9 +470,24 @@ async def main():
         llm_api_key=args.llm_api_key,
         tts_backend=args.tts_backend,
         coopanion_runtime=args.coopanion_runtime,
+        dsh_relay=args.dsh_relay,
+        dsh_token=args.dsh_token,
+        dsh_token_file=args.dsh_token_file,
+        dsh_code=args.dsh_code,
+        dsh_session_limit=args.dsh_session_limit,
+        dsh_poll_seconds=args.dsh_poll_seconds,
     )
+    if gateway.dsh is not None:
+        try:
+            changed = await asyncio.to_thread(gateway.dsh.refresh_once, False)
+            log("DSH initial state: sessions=%d approvals=%d messages=%d changed=%s" % (
+                len(gateway.sessions), len(gateway.approvals), len(gateway.messages), changed))
+        except Exception as e:
+            log("DSH initial refresh failed:", e)
     server = await asyncio.start_server(make_handler(gateway), "127.0.0.1", args.port)
-    log("mock gateway listening ws://127.0.0.1:%d/ws/agent (voice-mode=%s)" % (args.port, args.voice_mode))
+    log("mock gateway listening ws://127.0.0.1:%d/ws/agent (voice-mode=%s%s)" % (
+        args.port, args.voice_mode, ", dsh=" + args.dsh_relay if gateway.dsh is not None else ""))
+    dsh_task = asyncio.create_task(gateway.dsh.run()) if gateway.dsh is not None else None
     async with server:
         await server.serve_forever()
 

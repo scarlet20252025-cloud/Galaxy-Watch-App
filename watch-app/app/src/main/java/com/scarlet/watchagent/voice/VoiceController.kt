@@ -39,6 +39,7 @@ class VoiceController(
     private val onState: (VoiceUiState) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
+    private val localTts = LocalTts(context)
     private val http = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
@@ -84,6 +85,7 @@ class VoiceController(
 
     fun start(sessionId: String = "") {
         if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) return
+        localTts.stop()
         stopRequested = false
         bytesSent = 0
         this.sessionId = sessionId
@@ -158,10 +160,13 @@ class VoiceController(
                 }
                 "voice.reply" -> {
                     lastReply = obj.optString("text")
+                    // Text is synthesized locally on the watch (Sherpa-ONNX TTS engine),
+                    // no PC-side TTS and no server PCM dependency.
+                    localTts.speak(lastReply ?: "")
                     main.post {
                         onState(
                             VoiceUiState(
-                                phase = phase,
+                                phase = VoicePhase.PLAYING,
                                 label = "正在播放回复…",
                                 transcript = lastTranscript,
                                 reply = lastReply,
@@ -372,6 +377,7 @@ class VoiceController(
     fun release() {
         released = true
         stopRequested = true
+        localTts.shutdown()
         try {
             recordThread?.interrupt()
         } catch (_: Exception) {

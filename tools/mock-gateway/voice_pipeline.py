@@ -242,6 +242,9 @@ def synth_tts_pcm(text, voice="Microsoft Huihui Desktop", backend="sapi", coopan
     """
     if backend == "qwen":
         return synth_coopanion_pcm(text, coopanion_runtime)
+    if backend == "none":
+        # Text-only reply: the watch will synthesize speech locally.
+        return b""
     return _synth_sapi_pcm(text, voice)
 
 
