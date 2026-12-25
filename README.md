@@ -125,3 +125,4 @@
 | [docs/61-incremental-sync-tests.md](docs/61-incremental-sync-tests.md) | 增量投影与按会话消息订阅的网关单测（快照/增量/审批/结构变化）；32 项单测通过 |
 | [docs/62-performance-pass.md](docs/62-performance-pass.md) | 一轮全链路性能优化：手表 ping/通知去抖/摘要去重、网关 SSE 60s 兜底与事件合并；冷启动 3.03s、PSS 72.6MB |
 | [docs/63-gesture-control-pc.md](docs/63-gesture-control-pc.md) | 手势控制 PC 研究：五类方案、官方/非官方边界、WatchAgent 三条落地路线与限制清单 |
+| [docs/64-voice-volume-stream-fix.md](docs/64-voice-volume-stream-fix.md) | 语音音量指令修复：从 STREAM_MUSIC 改为隐藏 STREAM_ASSISTANT(11)，避免助手语音音量无响应 |

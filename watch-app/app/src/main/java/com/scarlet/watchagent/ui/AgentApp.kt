@@ -411,13 +411,18 @@ fun AgentApp() {
                 "volume_up", "volume_down", "volume_set" -> {
                     val am = context.getSystemService(AudioManager::class.java)
                     if (am != null) {
+                        // Voice replies are played with USAGE_ASSISTANT, which maps to
+                        // the hidden STREAM_ASSISTANT stream (index 11, not public SDK
+                        // as AudioManager.STREAM_ASSISTANT). Adjusting STREAM_MUSIC made
+                        // spoken "音量大一点/小一点" have no audible effect.
+                        val stream = 11
                         when (act) {
-                            "volume_up" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
-                            "volume_down" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
+                            "volume_up" -> am.adjustStreamVolume(stream, AudioManager.ADJUST_RAISE, 0)
+                            "volume_down" -> am.adjustStreamVolume(stream, AudioManager.ADJUST_LOWER, 0)
                             else -> {
                                 val pct = a.optString("target").toIntOrNull()?.coerceIn(0, 100) ?: 50
-                                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                                am.setStreamVolume(AudioManager.STREAM_MUSIC, (max * pct + 50) / 100, 0)
+                                val max = am.getStreamMaxVolume(stream)
+                                am.setStreamVolume(stream, (max * pct + 50) / 100, 0)
                             }
                         }
                     }
