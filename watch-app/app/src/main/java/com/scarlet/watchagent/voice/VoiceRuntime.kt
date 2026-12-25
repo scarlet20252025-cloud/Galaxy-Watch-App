@@ -28,6 +28,15 @@ object VoiceRuntime {
     /** Structured watch-control actions returned by the assistant (voice.reply.action). */
     private val _actions = MutableSharedFlow<JSONObject>(extraBufferCapacity = 8)
     val actions: SharedFlow<JSONObject> = _actions.asSharedFlow()
+    /** Pending screen request from a notification/deep link (approvals/settings/home). */
+    private val _navRequest = MutableStateFlow<String?>(null)
+    val navRequest: StateFlow<String?> = _navRequest.asStateFlow()
+    fun requestNavigation(target: String) {
+        _navRequest.value = target
+    }
+    fun clearNavigation() {
+        _navRequest.value = null
+    }
     /** Latest watch UI/DSH context attached to assistant voice.start requests. */
     @Volatile var watchContext: JSONObject? = null
     /**

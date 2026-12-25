@@ -67,7 +67,7 @@ class AgentConnectionService : Service() {
         if (text == lastText) return
         lastText = text
         val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIFICATION_ID, buildNotification(text))
+        nm.notify(NOTIFICATION_ID, buildNotification(text, pending))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -93,7 +93,8 @@ class AgentConnectionService : Service() {
     }
 
     private fun startAsForeground() {
-        val notification: Notification = buildNotification("已连接网关，保持后台值守")
+        val pending = AgentRuntime.store.approvals.size
+        val notification: Notification = buildNotification("已连接网关，保持后台值守", pending)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
@@ -105,7 +106,7 @@ class AgentConnectionService : Service() {
         }
     }
 
-    private fun buildNotification(text: String): Notification {
+    private fun buildNotification(text: String, pending: Int = 0): Notification {
         val open = PendingIntent.getActivity(
             this,
             0,
@@ -121,7 +122,16 @@ class AgentConnectionService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val approvals = PendingIntent.getActivity(
+            this,
+            3,
+            Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(MainActivity.EXTRA_OPEN_TARGET, "approvals")
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle("WatchAgent")
             .setContentText(text)
@@ -131,7 +141,10 @@ class AgentConnectionService : Service() {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(open)
             .addAction(android.R.drawable.ic_btn_speak_now, "说句话", voice)
-            .build()
+        if (pending > 0) {
+            builder.addAction(android.R.drawable.ic_menu_agenda, "查看审批", approvals)
+        }
+        return builder.build()
     }
 
     companion object {

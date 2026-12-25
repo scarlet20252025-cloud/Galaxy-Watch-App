@@ -337,6 +337,23 @@ fun AgentApp() {
         }
     }
 
+    // Notification/deep-link navigation requests (e.g. "查看审批" action).
+    LaunchedEffect(Unit) {
+        VoiceRuntime.navRequest.collect { target ->
+            if (target != null) {
+                when (target) {
+                    "approvals" -> screen = Screen.Approvals
+                    "settings" -> screen = Screen.Settings
+                    "home" -> {
+                        currentSessionId = ""
+                        screen = Screen.Home
+                    }
+                }
+                VoiceRuntime.clearNavigation()
+            }
+        }
+    }
+
     // Execute real watch/DSH actions returned by the voice assistant.
     LaunchedEffect(Unit) {
         VoiceRuntime.actions.collect { a ->

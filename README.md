@@ -129,3 +129,4 @@
 | [docs/65-message-copy-and-approval-safety.md](docs/65-message-copy-and-approval-safety.md) | 消息长按复制到剪贴板；语音审批动作离线不误判、无待审批时明确提示 |
 | [docs/66-dsh-detail-cache.md](docs/66-dsh-detail-cache.md) | DSH 会话详情缓存：仅拉取 seq/updatedAt 变化的会话，8 次重复请求降为 0（1.83s→0.03s） |
 | [docs/67-voice-session-search.md](docs/67-voice-session-search.md) | 语音筛选会话 session_search：服务端快速指令/LLM 动作 + 手表首页搜索标签与过滤 |
+| [docs/68-notification-approval-action.md](docs/68-notification-approval-action.md) | 常驻通知「查看审批」直达 + open_target 深链导航（approvals/settings/home） |

@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
         }
         setContent { AgentApp() }
         handleStartVoice(intent)
+        handleOpenTarget(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -44,6 +45,14 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         handleDebugTts(intent)
         handleStartVoice(intent)
+        handleOpenTarget(intent)
+    }
+
+    /** Notification/deep-link entry, e.g. "approvals" from the ongoing notification. */
+    private fun handleOpenTarget(intent: Intent?) {
+        val target = intent?.getStringExtra(EXTRA_OPEN_TARGET)?.takeIf { it.isNotBlank() } ?: return
+        intent.removeExtra(EXTRA_OPEN_TARGET)
+        VoiceRuntime.requestNavigation(target)
     }
 
     /** Tile / complication / notification action deep entry: start voice listening once. */
@@ -103,5 +112,6 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_START_VOICE = "start_voice"
+        const val EXTRA_OPEN_TARGET = "open_target"
     }
 }
