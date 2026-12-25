@@ -35,6 +35,13 @@
      因此“Shizuku user service 以 shell UID 跑 KWS”在权限上可行，理论上不需要 FGS 通知/麦克风隐私指示，
      但需安装并启动 Shizuku、把 KWS 放进 user service 进程（32 位 armeabi-v7a 的 sherpa-onnx AAR 已具备），
      并验证后台存活/耗电；本轮未实现；
+     **PoC 实测（21:38）**：`tools/deploy/TestRecorder.java` 编译成 dex 后用
+     `adb shell CLASSPATH=/data/local/tmp/shellrec.dex app_process /system/bin TestRecorder` 运行，
+     进程 `uid=2000`（shell），`AudioRecord(VOICE_RECOGNITION)` 初始化成功并 2 秒录到 64,000 字节
+     （RMS 约 165–227），全程没有启动任何 FGS/通知；
+     `AudioSource.HOTWORD`（199）在该 API 上抛 `IllegalArgumentException: Invalid audio source -1`，
+     所以 shell 方案应使用 `VOICE_RECOGNITION`。这证明 Shizuku user service 路线在权限上可行，
+     但 Shizuku 仍未安装，KWS 尚未移植进该进程；
   3. 用 AccessibilityService 的 `TYPE_ACCESSIBILITY_OVERLAY` 替代 `SYSTEM_ALERT_WINDOW`，可去掉系统 AlertWindow 通知，但仍无法去掉麦克风 FGS 通知；
   4. 接受系统限制：仅在用户打开 WatchAgent（Activity 可见）时启动监听，或使用用户手动点按说话，避免常驻麦克风与通知。
 
