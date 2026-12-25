@@ -88,7 +88,7 @@ class WakeWordService : Service() {
         }
         val buf = ShortArray(1600) // 100 ms @ 16 kHz
         val preRoll = ArrayDeque<ShortArray>()
-        val preRollFrames = 10
+        val preRollFrames = 20
         var kwsActive = false
         var lastLoudAt = 0L
         var noiseFloor = 80.0
@@ -127,46 +127,46 @@ class WakeWordService : Service() {
                 var hit: String? = null
                 kwsActive = false
                 preRoll.clear()
-                engine.resetStream()
+                engine.newStream()
                 try {
                     recorder.startRecording()
                     while (running && !WakeWordBus.voiceActive) {
                         val n = recorder.read(buf, 0, buf.size)
                         if (n <= 0) continue
                         // Low-cost energy gate: only run the zipformer KWS while
-                        // sound is present (1s pre-roll + 1.2s hangover). This is
-                        // the version verified to still detect the wake word on
-                        // 2026-12-25 20:25; higher gates / Silero gating missed the
-                        // wake phrase in tests (pre-roll replay was not enough).
+                        // sound is present (2s pre-roll + 1.2s hangover). A fresh
+                        // KwsEngine stream is created at each gate open; reusing a
+                        // reset()ed stream with pre-roll never triggered on host.
                         var sumSq = 0.0
                         for (i in 0 until n) {
                             val v = buf[i].toDouble()
                             sumSq += v * v
                         }
                         val rms = kotlin.math.sqrt(sumSq / n)
-                        val gate = maxOf(150.0, noiseFloor * 1.6)
-                        val keepGate = maxOf(100.0, gate * 0.55)
+                        val gate = maxOf(280.0, noiseFloor * 1.8)
+                        val keepGate = maxOf(140.0, gate * 0.5)
                         val now = android.os.SystemClock.elapsedRealtime()
-                        if (rms < keepGate) {
-                            noiseFloor = noiseFloor * 0.97 + rms * 0.03
+                        if (rms < gate) {
+                            // Adapt to room level so ambient noise does not keep
+                            // the KWS continuously active.
+                            noiseFloor = noiseFloor * 0.92 + rms * 0.08
                         }
                         val loud = rms >= gate
                         if (loud) lastLoudAt = now
                         var k: String? = null
                         if (!kwsActive && loud) {
-                            engine.resetStream()
+                            engine.newStream()
                             for (c in preRoll) {
                                 k = engine.accept(c, c.size)
                                 if (k != null) break
                             }
                             if (k == null) k = engine.accept(buf, n)
                             kwsActive = true
-                            Log.i(TAG, "KWS gate open rms=%.0f preRoll=%d".format(rms, preRoll.size))
+                            Log.i(TAG, "KWS gate open rms=%.0f noise=%.0f preRoll=%d".format(rms, noiseFloor, preRoll.size))
                         } else if (kwsActive) {
                             k = engine.accept(buf, n)
-                            if (now - lastLoudAt > 1200) {
+                            if (rms < keepGate && now - lastLoudAt > 1200) {
                                 kwsActive = false
-                                engine.resetStream()
                                 Log.i(TAG, "KWS gate idle")
                             }
                         }

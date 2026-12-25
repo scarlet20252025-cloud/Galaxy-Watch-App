@@ -47,9 +47,31 @@
   `wake word: 你好小智` → `VoiceOverlay: system overlay shown`。
 - 补充验证（20:45，手表自身 TTS 回放“你好，小智”）：KWS gate 打开后稳定触发 `wake word: 你好小智`，
   随后 ACK 缓存 0.66s 播完并显示悬浮球；说明能量门控/唤醒词在当前版本可用（PC 扬声器某次未触发更可能是音量低/时序）。
-- 失败尝试：把 gate 提到 280、缩短 hangover、或改用 Silero VAD 门控后，出现 gate 开但无
-  `wake word` 日志（预录音回放无法让 zipformer 重新累积到关键词）。因此当前保留低 gate
-  能量门，不采用 VAD 门控。
+- 失败尝试（已定位根因并修复，见 2.2）：把 gate 提到 280、缩短 hangover、或改用 Silero VAD 门控后，
+  曾出现 gate 开但无 `wake word` 日志。当时误以为 pre-roll 回放无效；实际根因是**复用了
+  `reset()` 过的同一个 KWS stream**，而不是 gate/pre-roll。
+
+## 2.2 根因修复：gate 打开时新建 KwsEngine stream（2026-12-25 20:51）
+
+- 在主机上用 `wake-test-prompt.wav` 复现：
+  - 全音频连续输入 → 命中「你好小智」；
+  - 复用 `reset_stream(stream)` 后喂 pre-roll + 当前音频 → **任何 gate（150/180/220/280）都检测不到**；
+  - gate 打开时改为 `kws.create_stream()` 新建 stream，再喂 pre-roll + 当前音频 →
+    **gate 150/220/250/280/320/400、pre-roll 1s/2s 全部命中**。
+- 代码修改：`KwsEngine.newStream()` 释放旧 stream 并 `createStream()`；`WakeWordService`
+  在每次 gate 打开、以及每次 `listen start` 时调用 `newStream()`。门控参数更新为
+  `gate = max(280, noiseFloor*1.8)`、`keepGate = max(140, gate*0.5)`、2s pre-roll、
+  1.2s hangover，`noiseFloor` 在 `rms < gate` 时自适应（0.92/0.08）。
+- 真机验证（20:51，自身 TTS 回放「你好，小智」）：
+  `KWS gate open rms=1732 noise=113 preRoll=20` → `LocalTts: utterance done` →
+  `wake word: 你好小智` 20:51:09.841 → ACK `utterance start` 09.864 → `done` 10.513（**0.649s**）
+  → `VoiceOverlay: system overlay shown`。检测成功。
+- 空闲 CPU 观察（20:50:06–20:51:58，Dozing）：`dumpsys cpuinfo` 前五名
+  `android.hardware.audio.service 17%`、`system_server 8.7%`、`audioserver 7.4%`、
+  `surfaceflinger 6%`、`adbd 3.1%`，**`com.scarlet.watchagent` 已跌出前五（<3.1%）**，
+  相比连续 KWS 时的 42–43% 明显下降（该窗口含真机唤醒测试）。
+- 待办：手表当前在充电（status=2），**无法测 mA 放电**；拔充电后需重做 5 分钟 Dozing 测试，
+  验证新门控的实际 mA 与误唤醒频率。低电量暂停分支也仍未在 <10% 触发过。
 
 ## 2.1 低电量暂停唤醒（2026-12-25 20:46 实现）
 

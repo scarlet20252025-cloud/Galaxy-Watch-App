@@ -68,11 +68,20 @@ class KwsEngine(context: Context) {
         return null
     }
 
-    /** Clear decoder state when audio gating pauses/resumes the stream. */
-    fun resetStream() {
+    /**
+     * Create a fresh decoder stream. Importantly, reusing a reset()ed stream
+     * after feeding a pre-roll excerpt did NOT detect the keyword (verified on
+     * host with wake-test-prompt.wav); a brand-new stream does. Call this when
+     * the energy gate opens so the KWS is in a clean initial state.
+     */
+    fun newStream() {
         val k = spotter ?: return
-        val s = stream ?: return
-        try { k.reset(s) } catch (_: Exception) {}
+        try { stream?.release() } catch (_: Exception) {}
+        try {
+            stream = k.createStream()
+        } catch (t: Throwable) {
+            Log.w(TAG, "createStream failed: ${t.message}")
+        }
     }
 
     fun release() {
