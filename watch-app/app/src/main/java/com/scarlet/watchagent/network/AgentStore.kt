@@ -144,6 +144,9 @@ class AgentStore(useMockInitially: Boolean = true) {
         refreshSummary()
     }
 
+    private var lastSummaryKey: String = ""
+    private var lastNotifyKey: String = ""
+
     private fun refreshSummary() {
         val online = connection == ConnectionState.CONNECTED
         pendingCount = if (online && snapshotReceived) approvals.size else 0
@@ -155,8 +158,21 @@ class AgentStore(useMockInitially: Boolean = true) {
             sessions.any { it.state == RunState.ERROR } -> "出错"
             else -> "空闲"
         }
-        onSummaryChanged?.invoke()
-        onNotificationSummary?.invoke()
+        // Only propagate when the displayed summary actually changes; message
+        // deltas can arrive many times per turn without affecting the watch face.
+        val summaryKey = "$agentSummary|$pendingCount"
+        if (summaryKey != lastSummaryKey) {
+            lastSummaryKey = summaryKey
+            onSummaryChanged?.invoke()
+        }
+        val runningCount = sessions.count {
+            it.state == RunState.WORKING || it.state == RunState.WAITING_APPROVAL
+        }
+        val notifyKey = "$pendingCount|$runningCount|$connection"
+        if (notifyKey != lastNotifyKey) {
+            lastNotifyKey = notifyKey
+            onNotificationSummary?.invoke()
+        }
     }
 
     fun applySnapshot(

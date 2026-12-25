@@ -499,6 +499,10 @@ class DshBridge:
                                     loop.call_soon_threadsafe(self._wake.set)
                                 except Exception:
                                     pass
+                            # Coalesce event bursts: DSH emits many frames while a
+                            # turn streams; one refresh per ~0.6s is plenty and
+                            # avoids rebuilding 8 sessions of history per token.
+                            time.sleep(0.6)
             except Exception as e:
                 if self._events_connected:
                     self._events_connected = False
@@ -509,10 +513,11 @@ class DshBridge:
     async def run(self):
         self._wake = asyncio.Event()
         self._loop = asyncio.get_running_loop()
+        fallback = max(self.poll_seconds, 60.0) if self.use_events else self.poll_seconds
         if self.use_events:
             threading.Thread(target=self._event_stream_loop, daemon=True, name="dsh-events").start()
             self.log("DSH bridge events + fallback poll every %.1fs (limit=%d sessions)" % (
-                self.poll_seconds, self.session_limit))
+                fallback, self.session_limit))
         else:
             self.log("DSH bridge polling every %.1fs (limit=%d sessions)" % (self.poll_seconds, self.session_limit))
         while True:
@@ -525,8 +530,11 @@ class DshBridge:
                     await self.gateway.broadcast(self.gateway.snapshot())
             except Exception as e:
                 self.log("DSH poll failed:", e)
+            # With SSE events enabled the poll is only a safety net; idle
+            # refreshes every few seconds would keep rebuilding 8 sessions of
+            # history for nothing. Events wake the loop immediately.
             try:
-                await asyncio.wait_for(self._wake.wait(), timeout=self.poll_seconds)
+                await asyncio.wait_for(self._wake.wait(), timeout=fallback)
             except asyncio.TimeoutError:
                 pass
             self._wake.clear()

@@ -22,7 +22,9 @@ class AgentClient(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder()
-        .pingInterval(15, TimeUnit.SECONDS)
+        // Protocol-level keepalive only; the app-level ping below is for RTT
+        // diagnostics and runs less often to avoid unnecessary radio wakeups.
+        .pingInterval(30, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
@@ -42,11 +44,11 @@ class AgentClient(
                     ws.send(AgentProtocol.ping(System.currentTimeMillis()))
                 } catch (_: Exception) {
                 }
-                main.postDelayed(this, 15_000L)
+                main.postDelayed(this, 60_000L)
             }
         }
         pingRunnable = runnable
-        main.postDelayed(runnable, 5_000L)
+        main.postDelayed(runnable, 10_000L)
     }
 
     private fun stopPing() {

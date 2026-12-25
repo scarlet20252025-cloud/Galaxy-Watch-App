@@ -26,6 +26,7 @@ import com.scarlet.watchagent.network.AgentRuntime
 class AgentConnectionService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private var lastText: String = ""
+    private val refreshNotification = Runnable { refreshNotificationText() }
 
     override fun onCreate() {
         super.onCreate()
@@ -33,15 +34,19 @@ class AgentConnectionService : Service() {
         startAsForeground()
         AgentRuntime.ensureStarted(applicationContext)
         AgentRuntime.store.onNotificationSummary = {
-            main.post { refreshNotificationText() }
+            // Coalesce bursts of snapshot/delta updates into one notification
+            // refresh; notification updates are relatively expensive on Wear OS.
+            main.removeCallbacks(refreshNotification)
+            main.postDelayed(refreshNotification, 600L)
         }
-        main.postDelayed({ refreshNotificationText() }, 800L)
+        main.postDelayed(refreshNotification, 800L)
     }
 
     override fun onDestroy() {
         if (AgentRuntime.store.onNotificationSummary != null) {
             AgentRuntime.store.onNotificationSummary = null
         }
+        main.removeCallbacks(refreshNotification)
         main.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
