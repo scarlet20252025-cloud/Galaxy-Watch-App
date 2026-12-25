@@ -38,3 +38,17 @@ when (act) {
   需等用户醒来后在没有静音干扰的情况下复测。
 - 仍未改动服务器端 `voice_actions.py` 的返回协议：`volume_up` / `volume_down` / `volume_set`
   与之前一致；只改手表端作用于哪个音频流。
+
+## 补充（04:22）：声明 MODIFY_AUDIO_SETTINGS
+
+`AndroidManifest.xml` 原先没有声明 `android.permission.MODIFY_AUDIO_SETTINGS`。`AudioManager.adjustStreamVolume()`
+与 `setStreamVolume()` 修改助手/媒体音量需要该普通权限（否则在部分版本抛 `SecurityException` 或被静默拒绝）。
+已补：
+
+```xml
+<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+```
+
+重新构建安装后 `dumpsys package com.scarlet.watchagent` 应显示
+`android.permission.MODIFY_AUDIO_SETTINGS: granted=true`。实际语音“音量大一点/小一点”的出声变化仍需
+环境安静时复测。
