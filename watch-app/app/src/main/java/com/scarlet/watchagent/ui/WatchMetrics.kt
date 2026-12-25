@@ -70,12 +70,11 @@ fun watchMetrics(): WatchMetrics {
     // text + a compact button row); it stretches upward as text wraps to 4 lines.
     val composerPad = sz(8f)
     val composerFieldMin = sz(22f)
-    val composerBarH = sz(32f)
-    val composerInternalGap = sz(6f)
-    val composerCollapsedH = composerPad * 2f + composerFieldMin + composerInternalGap + composerBarH
-    // The composer must sit above the curved bottom bezel; keep enough bottom
-    // room for the chord width to stay comfortable and for the bezel not to clip.
-    val bottomGap = sz(38f)
+    // Collapsed composer is a single slim row (text + inline mic/send buttons);
+    // it only grows upward when the text actually wraps (adaptive layout).
+    val composerCollapsedH = composerPad * 2f + composerFieldMin
+    // Keep the composer close to the bottom edge while staying clear of the bezel.
+    val bottomGap = sz(32f)
     val inputBottom = h - bottomGap
     val composerWidth = min(sz(180f), w - 2f * insetForBand(inputBottom - composerCollapsedH, inputBottom))
     val modelWidth = sz(80f)

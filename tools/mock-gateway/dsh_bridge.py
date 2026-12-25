@@ -179,6 +179,10 @@ class DshBridge:
         self._events_stop = threading.Event()
         self._events_connected = False
         self._events_seen = 0
+        # Newly-created blank DSH sessions are normally filtered out by the
+        # `blank` check; keep them visible until their first message so voice
+        # commands like "新建会话" can navigate straight into the new session.
+        self._created_sessions = []
 
     def _fetch_session(self, sid):
         try:
@@ -272,8 +276,28 @@ class DshBridge:
         sessions_raw = self.client.get_sessions()
         raw_list = sessions_raw.get("sessions") or []
         # Show the most useful, non-subagent sessions first; /api/sessions is
-        # already ordered by running/updatedAt.
-        visible = [s for s in raw_list if not s.get("subagent") and not s.get("blank") and s.get("id")]
+        # already ordered by running/updatedAt. Keep freshly created blank
+        # sessions (from session.create) pinned at the top until they get content.
+        by_id = {str(s.get("id")): s for s in raw_list if s.get("id")}
+        created_blank = []
+        keep_created = []
+        for csid in self._created_sessions:
+            row = by_id.get(csid)
+            if row is None:
+                # Relay session index can lag a poll behind; keep the id briefly.
+                keep_created.append(csid)
+                continue
+            if row.get("blank") and not row.get("subagent"):
+                keep_created.append(csid)
+                created_blank.append(row)
+            # Non-blank now: normal visible ordering takes over.
+        self._created_sessions = keep_created[:5]
+        created_ids = set(self._created_sessions)
+        visible = created_blank + [
+            s for s in raw_list
+            if not s.get("subagent") and not s.get("blank") and s.get("id")
+            and str(s.get("id")) not in created_ids
+        ]
         selected = visible[: self.session_limit]
         sids = [s["id"] for s in selected]
 
@@ -383,7 +407,7 @@ class DshBridge:
                     activity = "正在处理…"
             sessions.append({
                 "id": sid,
-                "title": str(s.get("title") or "未命名会话")[:80],
+                "title": "新会话" if s.get("blank") else str(s.get("title") or "未命名会话")[:80],
                 "workspace": str(s.get("project") or s.get("cwd") or ""),
                 "state": state,
                 "preview": last_preview or (
@@ -500,7 +524,14 @@ class DshBridge:
 
     def create_session(self):
         result = self.client.create_session()
-        return str(result.get("sessionId") or "")
+        sid = str(result.get("sessionId") or result.get("session_id") or result.get("id") or "")
+        if sid:
+            if sid in self._created_sessions:
+                self._created_sessions.remove(sid)
+            self._created_sessions.insert(0, sid)
+            self._created_sessions = self._created_sessions[:5]
+            self.log("DSH session created (visible until first message):", sid)
+        return sid
 
     def set_model(self, sid, provider, model, effort=""):
         self.client.set_model(sid, provider, model, effort)

@@ -311,6 +311,16 @@ class Gateway:
             sid = str(payload.get("session_id") or "")
             self.watch_targets[client] = sid
             log("watch.session ->", sid or "(none)")
+            if sid and self.session(sid) is None:
+                # A newly-created session may reach the watch before the next DSH
+                # poll; keep a placeholder so navigation does not bounce back Home.
+                placeholder = {
+                    "id": sid, "title": "新会话", "workspace": "", "state": "idle",
+                    "preview": "点击查看会话", "updated_at": time.strftime("%H:%M"),
+                    "pending_approvals": 0, "has_more": False, "before_seq": 0,
+                    "pinned": False, "archived": False,
+                }
+                self.sessions.insert(0, placeholder)
             # Entering a session: deliver one full snapshot so its messages are
             # guaranteed present; subsequent changes are incremental upserts.
             await self.send(client, self.snapshot())
@@ -333,6 +343,22 @@ class Gateway:
                     log("dsh session created:", new_sid)
                     payload = dict(payload)
                     payload["session_id"] = new_sid
+                    if new_sid:
+                        # Optimistic placeholder so the watch can navigate into the
+                        # new session immediately, before the next DSH poll arrives.
+                        self.seq += 1
+                        placeholder = {
+                            "id": new_sid, "title": "新会话", "workspace": "",
+                            "state": "idle", "preview": "点击查看会话",
+                            "updated_at": time.strftime("%H:%M"), "pending_approvals": 0,
+                            "has_more": False, "before_seq": 0, "pinned": False, "archived": False,
+                        }
+                        # Also put it into the gateway's session list right away so a
+                        # watch.session snapshot triggered by navigation does not drop it.
+                        self.sessions = [x for x in self.sessions if x.get("id") != new_sid]
+                        self.sessions.insert(0, placeholder)
+                        await self.send(client, {"v": 1, "type": "session.delta", "seq": self.seq,
+                                                 "payload": {"session": placeholder}})
                 else:
                     await asyncio.to_thread(
                         self.dsh.set_model, sid,

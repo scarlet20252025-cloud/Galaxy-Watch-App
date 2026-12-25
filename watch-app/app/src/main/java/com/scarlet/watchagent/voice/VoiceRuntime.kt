@@ -47,7 +47,15 @@ object VoiceRuntime {
                     // Tag states from the conversation-input module so the assistant
                     // orb never appears for them (clean separation of the two modules).
                     val wasConversation = conversationMode
-                    val tagged = if (wasConversation) state.copy(conversation = true) else state
+                    val hint = if (!wasConversation &&
+                        (state.phase == VoicePhase.CONNECTING || state.phase == VoicePhase.RECORDING) &&
+                        state.transcript.isNullOrBlank()
+                    ) proactiveHint() else null
+                    val tagged = when {
+                        wasConversation -> state.copy(conversation = true)
+                        hint != null -> state.copy(transcript = hint)
+                        else -> state
+                    }
                     _state.value = tagged
                     // VoiceController now owns the microphone during TTS playback too
                     // (early listening/barge-in with echo gate), so pause KWS for every
@@ -67,6 +75,18 @@ object VoiceRuntime {
                 },
                 onVoiceAction = { action -> _actions.tryEmit(action) },
             )
+        }
+    }
+
+    /** Proactive status line shown in the assistant orb while it listens. */
+    private fun proactiveHint(): String? {
+        val c = watchContext ?: return null
+        val pending = c.optInt("pending_approvals", 0)
+        val running = c.optInt("running_sessions", 0)
+        return when {
+            pending > 0 -> "有 $pending 项待审批，说“允许”"
+            running > 0 -> "有 $running 个任务运行中"
+            else -> null
         }
     }
 

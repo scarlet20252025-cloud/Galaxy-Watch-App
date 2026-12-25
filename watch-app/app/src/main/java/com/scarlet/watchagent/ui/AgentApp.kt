@@ -265,12 +265,14 @@ fun AgentApp() {
             .put("sessions", listed)
     }
 
-    // Navigate to a session created by the assistant once it appears in the snapshot.
-    LaunchedEffect(store.lastCreatedSession, sessions.size) {
-        val id = store.lastCreatedSession ?: return@LaunchedEffect
-        if (sessions.any { it.id == id }) {
-            currentSessionId = id
-            screen = Screen.SessionDetail(id)
+    // Navigate to a session created by the assistant as soon as it appears in the
+    // session list (including an optimistic placeholder sent right after create).
+    val createdId = store.lastCreatedSession
+    val createdReady = createdId != null && sessions.any { it.id == createdId }
+    LaunchedEffect(createdId, createdReady) {
+        if (createdId != null && createdReady) {
+            currentSessionId = createdId
+            screen = Screen.SessionDetail(createdId)
             store.clearCreatedSession()
         }
     }
@@ -618,7 +620,14 @@ private fun HomeScreen(
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text("说句话", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text("点按即说 · 不常驻", color = TextSecondary, fontSize = 10.sp)
+                        val pendingCount = approvals.size
+                        val runningCount = sessions.count { it.state == RunState.WORKING || it.state == RunState.WAITING_APPROVAL }
+                        val voiceHint = when {
+                            pendingCount > 0 -> "$pendingCount 项待审批 · 说“允许”"
+                            runningCount > 0 -> "$runningCount 个任务运行中 · 可语音切换"
+                            else -> "可操作会话 · 审批 · 设置"
+                        }
+                        Text(voiceHint, color = TextSecondary, fontSize = 10.sp)
                     }
                     GlyphIcon("send", Accent, Modifier.size(16.dp), "语音")
                 }
@@ -847,9 +856,12 @@ private fun SessionDetailScreen(
     }
     // The composer grows upward as text wraps (up to 4 lines). Reserve matching
     // bottom content padding so the last message stays reachable above it.
-    val composerExpanded = draft.length > 14 || draft.contains('\n') || conversationListening
+    // Compact single-line pill by default; expands into a multi-line card only
+    // when there is enough text to wrap (keeps the empty composer slim and low).
+    val composerExpanded = draft.length > 4 || draft.contains('\n') ||
+        (conversationListening && (voiceState.transcript?.length ?: 0) > 4)
     val composerExtra by animateDpAsState(
-        targetValue = if (composerExpanded) 56.dp else 0.dp,
+        targetValue = if (composerExpanded) 42.dp else 0.dp,
         animationSpec = tween(200, easing = FastOutSlowInEasing),
         label = "composerExtra",
     )
@@ -1035,6 +1047,7 @@ private fun SessionDetailScreen(
                     ),
                 ),
         )
+        val compactComposer = !composerExpanded
         val composerBorder by animateColorAsState(
             if (conversationListening) Accent.copy(alpha = 0.85f) else WatchColors.SurfaceBorder,
             animationSpec = tween(180), label = "composerBorder",
@@ -1043,52 +1056,15 @@ private fun SessionDetailScreen(
             if (conversationListening) Accent else Color.Transparent,
             animationSpec = tween(180), label = "micBg",
         )
-        Column(
-            modifier = Modifier.align(Alignment.BottomCenter)
-                .padding(bottom = m.composerBottomGap)
-                .width(m.composerWidth)
-                .animateContentSize(animationSpec = tween(200, easing = FastOutSlowInEasing))
-                .clip(RoundedCornerShape(24.dp))
-                .background(Color(0xEE102535))
-                .border(1.dp, composerBorder, RoundedCornerShape(24.dp))
-                .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 7.dp),
-        ) {
-            val liveText = if (conversationListening) voiceState.transcript.orEmpty() else draft
-            BasicTextField(
-                value = liveText,
-                onValueChange = { newText ->
-                    // Never block the native IME: if the user starts typing while
-                    // conversation voice input is listening, end voice input and
-                    // keep the typed text.
-                    if (conversationListening) VoiceRuntime.stop()
-                    draft = newText
-                },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = false,
-                maxLines = 4,
-                textStyle = TextStyle(color = TextPrimary, fontSize = 13.5.sp, lineHeight = 18.sp),
-                cursorBrush = SolidColor(Accent),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-                decorationBox = { inner ->
-                    Box(contentAlignment = Alignment.CenterStart) {
-                        if (liveText.isEmpty()) {
-                            Text(if (conversationListening) "语音输入…" else "发消息…", color = TextMuted, fontSize = 12.5.sp)
-                        }
-                        inner()
-                    }
-                },
-            )
-            Spacer(Modifier.height(5.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (conversationListening) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(Accent))
-                    Spacer(Modifier.width(5.dp))
-                    Text("语音输入中…", color = Accent, fontSize = 10.sp)
-                }
-                Spacer(Modifier.weight(1f))
+        val sendEnabled = if (working) connected && canStop else connected && draft.isNotBlank()
+        val sendBg by animateColorAsState(
+            if (sendEnabled) Accent else AccentDim.copy(alpha = 0.6f),
+            animationSpec = tween(180), label = "sendBg",
+        )
+        val composerShape = RoundedCornerShape(if (compactComposer) 22.dp else 24.dp)
+        val liveText = if (conversationListening) voiceState.transcript.orEmpty() else draft
+        val iconButtons: @Composable () -> Unit = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier.size(30.dp).clip(CircleShape).background(micBg)
                         .clickable(onClick = onVoiceInput),
@@ -1101,11 +1077,6 @@ private fun SessionDetailScreen(
                     }
                 }
                 Spacer(Modifier.width(6.dp))
-                val sendEnabled = if (working) connected && canStop else connected && draft.isNotBlank()
-                val sendBg by animateColorAsState(
-                    if (sendEnabled) Accent else AccentDim.copy(alpha = 0.6f),
-                    animationSpec = tween(180), label = "sendBg",
-                )
                 Box(
                     modifier = Modifier.size(30.dp).clip(CircleShape)
                         .background(sendBg)
@@ -1122,6 +1093,69 @@ private fun SessionDetailScreen(
                     } else {
                         GlyphIcon("send", Color(0xFF061117), Modifier.size(14.dp), "发送")
                     }
+                }
+            }
+        }
+        Box(
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .padding(bottom = m.composerBottomGap)
+                .width(m.composerWidth)
+                .animateContentSize(animationSpec = tween(220, easing = FastOutSlowInEasing))
+                .clip(composerShape)
+                .background(Color(0xEE102535))
+                .border(1.dp, composerBorder, composerShape),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                // Kept at the same position in the Column tree so the BasicTextField
+                // node (and IME focus) survives the compact <-> expanded transition.
+                BasicTextField(
+                    value = liveText,
+                    onValueChange = { newText ->
+                        // Never block the native IME: if the user starts typing while
+                        // conversation voice input is listening, end voice input and
+                        // keep the typed text.
+                        if (conversationListening) VoiceRuntime.stop()
+                        draft = newText
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(
+                        start = 12.dp,
+                        end = if (compactComposer) 74.dp else 10.dp,
+                        top = 8.dp,
+                        bottom = if (compactComposer) 8.dp else 0.dp,
+                    ),
+                    singleLine = false,
+                    maxLines = 4,
+                    textStyle = TextStyle(color = TextPrimary, fontSize = 13.5.sp, lineHeight = 18.sp),
+                    cursorBrush = SolidColor(Accent),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (liveText.isEmpty()) {
+                                Text(if (conversationListening) "语音输入…" else "发消息…", color = TextMuted, fontSize = 12.5.sp)
+                            }
+                            inner()
+                        }
+                    },
+                )
+                if (!compactComposer) {
+                    Spacer(Modifier.height(5.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 8.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (conversationListening) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(Accent))
+                            Spacer(Modifier.width(5.dp))
+                            Text("语音输入中…", color = Accent, fontSize = 10.sp)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        iconButtons()
+                    }
+                }
+            }
+            if (compactComposer) {
+                Box(Modifier.align(Alignment.CenterEnd).padding(end = 6.dp)) {
+                    iconButtons()
                 }
             }
         }

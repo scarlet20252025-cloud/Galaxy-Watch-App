@@ -115,3 +115,4 @@
 | [docs/51-fullbleed-chat-vignette.md](docs/51-fullbleed-chat-vignette.md) | 全屏穿透式对话列表：内容在浮动顶钮/输入条下方自由滚动，柔和上下渐隐替代硬裁切/黑条 |
 | [docs/52-aap-style-incremental-sync.md](docs/52-aap-style-incremental-sync.md) | 借鉴 Agents Anywhere：watch.session 订阅、会话增量投影、按订阅者过滤 message.upsert |
 | [docs/53-voice-native-upgrades.md](docs/53-voice-native-upgrades.md) | 会话内语音输入（转写→草稿→DSH 发送）与语音助手严格区分；助手控制手表/DSH、动态多行输入框与动效 |
+| [docs/54-proactive-control-and-session-nav.md](docs/54-proactive-control-and-session-nav.md) | 自适应输入框（默认贴底单行→长文本平滑展开）、新建会话即时进入、首页/浮层主动提示、LLM watch_action 回归 |
