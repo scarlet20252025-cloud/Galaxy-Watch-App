@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -101,29 +103,24 @@ fun AgentApp() {
     var voiceState by remember { mutableStateOf(VoiceUiState()) }
     val voice = remember { VoiceController(context) { voiceState = it } }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
-            voice.start()
+        voiceState = if (granted) {
+            VoiceUiState(label = "麦克风已授权，请按住说话")
         } else {
-            voiceState = VoiceUiState(phase = VoicePhase.ERROR, label = "未授予麦克风权限（点按重试）")
+            VoiceUiState(phase = VoicePhase.ERROR, label = "未授予麦克风权限（请再试一次）")
         }
     }
     DisposableEffect(Unit) {
         AgentRuntime.ensureStarted(context)
         onDispose { voice.release() }
     }
-    val onVoiceClick: () -> Unit = {
-        when (voiceState.phase) {
-            VoicePhase.RECORDING -> voice.stop()
-            VoicePhase.CONNECTING, VoicePhase.WAITING, VoicePhase.PLAYING -> Unit
-            else -> {
-                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    voice.start()
-                } else {
-                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                }
-            }
+    val onVoiceHoldStart: () -> Unit = {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            voice.start()
+        } else {
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
+    val onVoiceHoldEnd: () -> Unit = { voice.stop() }
     val sessions = store.sessions
     val approvals = store.approvals
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
@@ -165,7 +162,8 @@ fun AgentApp() {
                         pendingApprovals = approvals.count { it.sessionId == current.id },
                         connected = store.connection == ConnectionState.CONNECTED,
                         voiceState = voiceState,
-                        onVoiceClick = onVoiceClick,
+                        onVoiceHoldStart = onVoiceHoldStart,
+                        onVoiceHoldEnd = onVoiceHoldEnd,
                         onBack = { screen = Screen.Home },
                         onOpenApprovals = { screen = Screen.Approvals },
                         onQuickPrompt = { text ->
@@ -360,7 +358,8 @@ private fun SessionDetailScreen(
     pendingApprovals: Int,
     connected: Boolean,
     voiceState: VoiceUiState,
-    onVoiceClick: () -> Unit,
+    onVoiceHoldStart: () -> Unit,
+    onVoiceHoldEnd: () -> Unit,
     onBack: () -> Unit,
     onOpenApprovals: () -> Unit,
     onQuickPrompt: (String) -> Unit,
@@ -445,13 +444,20 @@ private fun SessionDetailScreen(
             }
             item {
                 val recording = voiceState.phase == VoicePhase.RECORDING
-                val enabled = voiceState.phase == VoicePhase.IDLE || voiceState.phase == VoicePhase.ERROR || recording
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(if (recording) AccentDim else CardBgAlt)
-                        .clickable(enabled = enabled, onClick = onVoiceClick)
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onPress = {
+                                    onVoiceHoldStart()
+                                    awaitRelease()
+                                    onVoiceHoldEnd()
+                                },
+                            )
+                        }
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     Text(

@@ -31,6 +31,8 @@ import struct
 import sys
 import time
 
+from voice_pipeline import make_reply, synth_tts_pcm, transcribe
+
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
@@ -79,13 +81,15 @@ def make_messages():
 
 
 class Gateway:
-    def __init__(self):
+    def __init__(self, voice_mode="tts", vosk_model=""):
         self.sessions = make_sessions()
         self.approvals = make_approvals()
         self.messages = make_messages()
         self.seq = 1
         self.clients = set()
         self.sim_started = False
+        self.voice_mode = voice_mode
+        self.vosk_model = vosk_model
 
     def session(self, sid):
         for s in self.sessions:
@@ -217,15 +221,27 @@ class Gateway:
                     n = len(voice_buffer)
                     dur = n / 32000.0
                     log("voice.end bytes=%d duration=%.2fs" % (n, dur))
-                    await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t,
-                                              "text": "(Mock) 收到 %.1f 秒音频" % dur})
-                    await self.send(writer, {"v": 1, "type": "voice.reply", "turn_id": t,
-                                              "text": "(Mock TTS) 回传 %d 字节 PCM16" % n})
-                    for i in range(0, n, 3200):
-                        writer.write(encode_frame(0x2, bytes(voice_buffer[i:i + 3200])))
+                    if self.voice_mode == "tts":
+                        transcript, engine = transcribe(bytes(voice_buffer), self.vosk_model)
+                        reply_text = make_reply(transcript)
+                        try:
+                            pcm = synth_tts_pcm(reply_text)
+                        except Exception as e:
+                            log("tts failed, fallback to echo:", e)
+                            pcm = bytes(voice_buffer)
+                            reply_text = reply_text + "（TTS 失败，回退为回显音频）"
+                        log("voice pipeline asr=%s transcript=%r reply=%r pcm_bytes=%d" % (engine, transcript, reply_text, len(pcm)))
+                    else:
+                        transcript = "(Mock) 收到 %.1f 秒音频" % dur
+                        reply_text = "(Mock TTS) 回传 %d 字节 PCM16" % n
+                        pcm = bytes(voice_buffer)
+                    await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t, "text": transcript})
+                    await self.send(writer, {"v": 1, "type": "voice.reply", "turn_id": t, "text": reply_text})
+                    for i in range(0, len(pcm), 3200):
+                        writer.write(encode_frame(0x2, pcm[i:i + 3200]))
                         await writer.drain()
                     await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t})
-                    log("voice echo sent bytes=%d" % n)
+                    log("voice audio sent bytes=%d" % len(pcm))
             elif opcode == 0x2:
                 voice_buffer.extend(payload)
                 if len(voice_buffer) % 32000 < len(payload):
@@ -358,10 +374,12 @@ def make_handler(gateway):
 async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--voice-mode", choices=["tts", "echo"], default="tts")
+    ap.add_argument("--vosk-model", default="")
     args = ap.parse_args()
-    gateway = Gateway()
+    gateway = Gateway(args.voice_mode, args.vosk_model)
     server = await asyncio.start_server(make_handler(gateway), "127.0.0.1", args.port)
-    log("mock gateway listening ws://127.0.0.1:%d/ws/agent" % args.port)
+    log("mock gateway listening ws://127.0.0.1:%d/ws/agent (voice-mode=%s)" % (args.port, args.voice_mode))
     async with server:
         await server.serve_forever()
 

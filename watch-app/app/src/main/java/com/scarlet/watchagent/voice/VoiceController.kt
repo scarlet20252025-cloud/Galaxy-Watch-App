@@ -25,7 +25,7 @@ enum class VoicePhase { IDLE, CONNECTING, RECORDING, WAITING, PLAYING, ERROR }
 
 data class VoiceUiState(
     val phase: VoicePhase = VoicePhase.IDLE,
-    val label: String = "点按说话（PCM16 16 kHz）",
+    val label: String = "按住说话（16k PCM）",
     val transcript: String? = null,
     val reply: String? = null,
 )
@@ -97,13 +97,29 @@ class VoiceController(
     }
 
     fun stop() {
-        if (phase != VoicePhase.RECORDING) return
-        stopRequested = true
-        post(VoiceUiState(phase = VoicePhase.WAITING, label = "等待回复…"))
+        when (phase) {
+            VoicePhase.CONNECTING -> {
+                stopRequested = true
+                try {
+                    socket?.close(1000, "cancelled")
+                } catch (_: Exception) {
+                }
+                post(VoiceUiState(phase = VoicePhase.IDLE, label = "按住说话（16k PCM）"))
+            }
+            VoicePhase.RECORDING -> {
+                stopRequested = true
+                post(VoiceUiState(phase = VoicePhase.WAITING, label = "等待回复…"))
+            }
+            else -> Unit
+        }
     }
 
     private val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            if (stopRequested) {
+                webSocket.close(1000, "cancelled")
+                return
+            }
             val start = JSONObject()
                 .put("v", 1)
                 .put("type", "voice.start")
@@ -155,7 +171,7 @@ class VoiceController(
                         post(
                             VoiceUiState(
                                 phase = VoicePhase.IDLE,
-                                label = "点按说话（PCM16 16 kHz）",
+                                label = "按住说话（16k PCM）",
                                 transcript = lastTranscript,
                                 reply = lastReply,
                             ),
@@ -202,7 +218,7 @@ class VoiceController(
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             Log.i(TAG, "voice ws closed: $code $reason")
             if (phase == VoicePhase.WAITING || phase == VoicePhase.RECORDING || phase == VoicePhase.CONNECTING || phase == VoicePhase.PLAYING) {
-                post(VoiceUiState(phase = VoicePhase.IDLE, label = "点按说话（PCM16 16 kHz）", transcript = lastTranscript, reply = lastReply))
+                post(VoiceUiState(phase = VoicePhase.IDLE, label = "按住说话（16k PCM）", transcript = lastTranscript, reply = lastReply))
             }
             stopRequested = true
             releaseTrack()
@@ -236,7 +252,7 @@ class VoiceController(
             post(VoiceUiState(phase = VoicePhase.ERROR, label = "无法开始录音（点按重试）"))
             return
         }
-        post(VoiceUiState(phase = VoicePhase.RECORDING, label = "● 录音中 0.0s · 点按停止"))
+        post(VoiceUiState(phase = VoicePhase.RECORDING, label = "● 录音中 0.0s · 松开停止"))
         recordThread = Thread {
             val buffer = ByteArray(CHUNK_BYTES)
             var lastUpdate = 0L
@@ -254,7 +270,7 @@ class VoiceController(
                                 onState(
                                     VoiceUiState(
                                         phase = VoicePhase.RECORDING,
-                                        label = "● 录音中 %.1fs · 点按停止".format(secs),
+                                        label = "● 录音中 %.1fs · 松开停止".format(secs),
                                     ),
                                 )
                             }

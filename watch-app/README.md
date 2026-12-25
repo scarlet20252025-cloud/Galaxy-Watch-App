@@ -67,7 +67,8 @@ ADB="E:/Android/Sdk/platform-tools/adb.exe"
 - 使用：会话详情滚到底部 → 点「点按说话（PCM16 16 kHz）」→ 再次点按停止；录制期间每 100 ms 发送 3200 字节二进制帧；网关返回文本（ASR/TTS）与回显 PCM。
 - Mock 网关 `../tools/mock-gateway/server.py` 已支持 `/ws/voice`（同一 8765 端口）：`voice.start` → 二进制 PCM → `voice.end` → `voice.transcript`/`voice.reply`/二进制回显/`voice.done`。
 - 真机验证：14.7 秒 / 470400 字节录音与回显、UI 显示「ASR：(Mock) 收到 14.7 秒音频」「TTS：(Mock TTS) 回传 470400 字节 PCM16」并回到待机；第二次 26.6 秒 / 851200 字节通过；细节见 [docs/20](../docs/20-voice-mvp-pcm.md)。
-- 注意：需授予 `RECORD_AUDIO`（调试可 `adb shell pm grant com.scarlet.watchagent android.permission.RECORD_AUDIO`）；当前 PCM16 256 kbps、半双工、Mock 回显，无真实 ASR/LLM/TTS、无 Opus/AEC、无前台服务。
+- 注意：需授予 `RECORD_AUDIO`（调试可 `adb shell pm grant com.scarlet.watchagent android.permission.RECORD_AUDIO`）；当前 PCM16 256 kbps、半双工、无 Opus/AEC、无前台服务。
+- 第 5 轮升级：交互改为**按住说话**（`detectTapGestures onPress` → `voice.start()`，`awaitRelease` → `voice.stop()`；CONNECTING 阶段松开会取消连接）；服务器默认 `--voice-mode tts`，由 `voice_pipeline.py` 用 Windows SAPI 中文语音合成回复并回传 PCM16（未配 Vosk 模型时 ASR 返回占位文本，回复文本为占位生成）。服务器自测通过，**手表真机复测未完成**（无线调试端口关闭/需重新打开），详见 [docs/21](../docs/21-voice-hold-to-talk-and-tts-pipeline.md)。当前设备上仍为上一版安装包。
 
 ## Agent Pulse 表盘（2026-12-25 实现）
 

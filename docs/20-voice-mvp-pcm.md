@@ -1,5 +1,7 @@
 # 语音 MVP：点按说话 → PCM16 流式 WebSocket → Mock 网关回传播放（2026-12-25）
 
+> 后续（第 5 轮）：交互已改为**按住说话**，服务器默认加上了 SAPI 中文 TTS 管线（`--voice-mode tts`，仍保底 `echo`），详见 [docs/21](21-voice-hold-to-talk-and-tts-pipeline.md)。本页保留最初的 echo 版验证记录。
+
 > 目标：打通 [docs/05](05-roadmap.md) 语音路线的**最小闭环**——手表端录音 → 通过独立 WebSocket 把音频流发给网关 → 服务器返回文本与音频 → 手表播放。
 > 当前实现按要求做了 **PCM16 16 kHz 单声道**（还没上 Opus），服务器是 Mock 网关（回显音频 + 占位 ASR/TTS 文本），**还没有接真实的 ASR/LLM/TTS**。真机已验证录音、流式上传、语音结束、回传音频播放与状态复位。
 

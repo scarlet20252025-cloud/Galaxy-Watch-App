@@ -14,6 +14,7 @@
 - **控制面 WebSocket 已接上并真机联调通过**（2026-12-25）：`AgentClient`（OkHttp WebSocket）+ `AgentStore` + 网关连接设置页；用本机 Python Mock 网关经 ADB reverse 实测「连接 → 快照 → delta 推送 → 审批回传 → 杀网关显示重连中 → 自动重连并恢复快照」。协议与验证记录见 [docs/18](docs/18-control-plane-ws-client.md)。第二轮又接上了**消息同步 + 快速指令**：快照携带 `messages`、`message.upsert` 增量、客户端 `session.prompt`；真机实测打开会话显示服务端消息，点「继续」后服务器回显用户气泡并返回 Mock 自动回复。会话详情已不再读 `MockData`（仅 `MockData` 作为未连接时的兜底初始数据）。
 - **Agent Pulse WFF 表盘 + 复杂功能数据源已上表**（2026-12-25）：独立 `watchface` 模块（hasCode=false、format version 2）构建安装并设为当前表盘；App 内两个 `SuspendingComplicationDataSourceService`（Agent 状态 / 待审批）经 `DEBUG_SURFACE` 绑定到槽位，真机显示「待审批 / 3 项待批」，截图 `docs/data/screenshot-agent-pulse-face-20261225.png`；协议与验证见 [docs/19](docs/19-agent-pulse-watchface-and-complications.md)。已知：审批后表盘待批数未即时刷新（系统限流 complication update），App 内已从 3 变 2，待后续验证与优化。
 - **语音 MVP 已打通**（2026-12-25）：会话详情底部「点按说话」→ `AudioRecord` 16 kHz PCM16 → `/ws/voice` WebSocket 二进制流 → Mock 网关回显 → `AudioTrack` 播放；真机实测录音 14.7s / 470400 字节、网关回显、UI 显示 ASR/TTS 文本并回到待机；第二次录音 26.6s / 851200 字节也可用。详见 [docs/20](docs/20-voice-mvp-pcm.md)。当前为 PCM16 半双工 + Mock 回显，真实 ASR/LLM/TTS、Opus、AEC 待后续。
+- **语音交互升级为按住说话 + 服务器 SAPI TTS**（2026-12-25 第 5 轮）：`VoiceController` 支持按下开始/松开停止（含 CONNECTING 取消）；网关默认 `--voice-mode tts`，新增 `voice_pipeline.py`（Vosk 可选/未配置则 fallback ASR → 生成回复文本 → Windows SAPI 中文语音合成 → PCM16 回传）。Python 客户端自测 1 秒 PCM 输入得到占位 ASR/TTS 文本与 200552 字节（≈6.27s）合成语音；**手表真机复测未做**——调试中手表无线调试端口 44357 拒绝连接且 30000–49999 无开放端口（ping 正常），待重新打开无线调试后安装最新 APK 验证。详见 [docs/21](docs/21-voice-hold-to-talk-and-tts-pipeline.md)。
 - 已确认的关键事实：
   - 蓝牙版**有 Wi-Fi（2.4/5GHz）**、蓝牙 5.3，**没有 eSIM**；LTE 版才支持 eSIM，但外版 LTE 在国内开不了运营商 eSIM。
   - ADB 走 **无线调试**（`adb pair` / `adb connect`），没有 USB 口。
@@ -60,6 +61,7 @@
 | [docs/18-control-plane-ws-client.md](docs/18-control-plane-ws-client.md) | 控制面 WebSocket 客户端、AgentStore、Mock 网关与真机端到端验证（2026-12-25） |
 | [docs/19-agent-pulse-watchface-and-complications.md](docs/19-agent-pulse-watchface-and-complications.md) | Agent Pulse WFF 表盘 + 复杂功能数据源：构建、安装、绑定命令、真机截图与坑 |
 | [docs/20-voice-mvp-pcm.md](docs/20-voice-mvp-pcm.md) | 语音 MVP：点按说话 → PCM16 流式 WebSocket → Mock 网关回显播放、真机验证与限制 |
+| [docs/21-voice-hold-to-talk-and-tts-pipeline.md](docs/21-voice-hold-to-talk-and-tts-pipeline.md) | 按住说话 + 服务器 SAPI 中文 TTS 管线；服务器自测通过，真机复测因无线调试端口关闭待续 |
 
 ## 开发环境速查（本机）
 
