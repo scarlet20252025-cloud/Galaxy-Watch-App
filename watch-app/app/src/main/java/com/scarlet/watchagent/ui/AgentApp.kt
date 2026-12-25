@@ -697,127 +697,149 @@ private fun SessionDetailScreen(
         session.activity.isNotBlank() -> session.activity
         else -> session.state.label
     }
-    Column(Modifier.fillMaxSize()) {
-        // Compact fixed header (48dp): transparent (ocean backdrop visible),
-        // only the two circular buttons, no black slab and no text underneath.
-        Box(Modifier.fillMaxWidth().height(m.headerTop + m.headerButton + 4.dp)) {
-            RoundIconButton(
-                "back", "返回会话列表", onBack,
-                modifier = Modifier.align(Alignment.TopStart).padding(start = m.headerInset, top = m.headerTop).size(m.headerButton),
-            )
-            RoundIconButton(
-                "gear", "会话设置", onOpenSettings,
-                modifier = Modifier.align(Alignment.TopEnd).padding(end = m.headerInset, top = m.headerTop).size(m.headerButton),
-            )
-        }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 8.dp),
-            ) {
-                item {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
-                        Text(
-                            session.title, color = TextPrimary, fontSize = 16.sp, lineHeight = 21.sp,
-                            fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier.size(6.dp).clip(CircleShape)
-                                    .background(if (connected) stateColor(session.state) else TextMuted),
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                shortStatus,
-                                color = if (connected) stateColor(session.state) else TextMuted,
-                                fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                            val modelShort = session.model.substringAfterLast('/').substringBefore('-')
-                            if (modelShort.isNotBlank()) {
-                                Text(" · $modelShort", color = TextMuted, fontSize = 10.sp, maxLines = 1)
-                            }
-                            if (session.pinned) Text(" · 置顶", color = Accent, fontSize = 10.sp)
-                        }
-                    }
-                }
-                if (pendingApprovals > 0) {
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp)).background(WatchColors.AmberContainer)
-                                .border(1.dp, WatchColors.AmberBorder, RoundedCornerShape(14.dp))
-                                .clickable(onClick = onOpenApprovals).padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(Amber))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "$pendingApprovals 项审批待处理", color = Amber, fontSize = 12.sp,
-                                modifier = Modifier.weight(1f),
-                            )
-                            GlyphIcon("send", Amber, Modifier.size(13.dp), "查看")
-                        }
-                    }
-                }
-                if (hasOlder) {
-                    item {
+    // Full-bleed chat: the message list fills the whole screen and scrolls under
+    // the floating top buttons and bottom composer (no reserved bars, no black
+    // slabs, no clipped middle viewport). Content padding keeps the first/last
+    // items clear of the controls when at either end.
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(
+                top = m.headerTop + m.headerButton + 10.dp,
+                bottom = m.composerHeight + 10.dp,
+            ),
+        ) {
+            item {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+                    Text(
+                        session.title, color = TextPrimary, fontSize = 16.sp, lineHeight = 21.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                                .background(CardBgAlt)
-                                .clickable(enabled = connected && !historyLoading) { onLoadOlder() }
-                                .padding(vertical = 7.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                if (historyLoading) "加载中…" else "↑ 加载更早消息",
-                                color = if (connected) Accent else TextMuted, fontSize = 12.sp,
-                            )
+                            Modifier.size(6.dp).clip(CircleShape)
+                                .background(if (connected) stateColor(session.state) else TextMuted),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            shortStatus,
+                            color = if (connected) stateColor(session.state) else TextMuted,
+                            fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        val modelShort = session.model.substringAfterLast('/').substringBefore('-')
+                        if (modelShort.isNotBlank()) {
+                            Text(" · $modelShort", color = TextMuted, fontSize = 10.sp, maxLines = 1)
                         }
+                        if (session.pinned) Text(" · 置顶", color = Accent, fontSize = 10.sp)
                     }
                 }
-                if (ordered.isEmpty() && !hasLive) {
-                    item {
+            }
+            if (pendingApprovals > 0) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp)).background(WatchColors.AmberContainer)
+                            .border(1.dp, WatchColors.AmberBorder, RoundedCornerShape(14.dp))
+                            .clickable(onClick = onOpenApprovals).padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(Amber))
+                        Spacer(Modifier.width(6.dp))
                         Text(
-                            "暂无消息。在下方输入框发消息，或点麦克风直接说话。",
-                            color = TextMuted, fontSize = 12.sp, textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 16.dp),
+                            "$pendingApprovals 项审批待处理", color = Amber, fontSize = 12.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        GlyphIcon("send", Amber, Modifier.size(13.dp), "查看")
+                    }
+                }
+            }
+            if (hasOlder) {
+                item {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(CardBgAlt)
+                            .clickable(enabled = connected && !historyLoading) { onLoadOlder() }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            if (historyLoading) "加载中…" else "↑ 加载更早消息",
+                            color = if (connected) Accent else TextMuted, fontSize = 12.sp,
                         )
                     }
                 }
-                items(count = ordered.size) { index -> MessageBubble(ordered[index]) }
-                if (hasLive) item { LiveActivityCard(session) }
-                item { Spacer(Modifier.height(1.dp)) }
             }
-            if (!follow && !isAtBottom) {
-                Row(
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp),
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp)).background(Color(0xF00C2234))
-                            .border(1.dp, Accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                            .clickable {
-                                follow = true
-                                scope.launch {
-                                    val last = listState.layoutInfo.totalItemsCount - 1
-                                    if (last >= 0) runCatching { listState.animateScrollToItem(last) }
-                                }
+            if (ordered.isEmpty() && !hasLive) {
+                item {
+                    Text(
+                        "暂无消息。在下方输入框发消息，或点麦克风直接说话。",
+                        color = TextMuted, fontSize = 12.sp, textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 16.dp),
+                    )
+                }
+            }
+            items(count = ordered.size) { index -> MessageBubble(ordered[index]) }
+            if (hasLive) item { LiveActivityCard(session) }
+            item { Spacer(Modifier.height(1.dp)) }
+        }
+        // Soft vignette so messages fade under the floating controls instead of
+        // colliding with text; no hard bar and no large opaque slab.
+        Box(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(m.headerTop + m.headerButton + 16.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0f to WatchColors.Background.copy(alpha = 0.94f),
+                        0.70f to WatchColors.Background.copy(alpha = 0.94f),
+                        1f to Color.Transparent,
+                    ),
+                ),
+        )
+        RoundIconButton(
+            "back", "返回会话列表", onBack,
+            modifier = Modifier.align(Alignment.TopStart).padding(start = m.headerInset, top = m.headerTop).size(m.headerButton),
+        )
+        RoundIconButton(
+            "gear", "会话设置", onOpenSettings,
+            modifier = Modifier.align(Alignment.TopEnd).padding(end = m.headerInset, top = m.headerTop).size(m.headerButton),
+        )
+        if (!follow && !isAtBottom) {
+            Row(
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = m.composerHeight + 1.dp),
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp)).background(Color(0xF00C2234))
+                        .border(1.dp, Accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .clickable {
+                            follow = true
+                            scope.launch {
+                                val last = listState.layoutInfo.totalItemsCount - 1
+                                if (last >= 0) runCatching { listState.animateScrollToItem(last) }
                             }
-                            .padding(horizontal = 10.dp, vertical = 3.dp),
-                    ) {
-                        Text("↓ 回到最新消息", color = Accent, fontSize = 10.sp)
-                    }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                ) {
+                    Text("↓ 回到最新消息", color = Accent, fontSize = 10.sp)
                 }
             }
         }
-        // Composer pinned bottom with the circular chord safe gap (36dp).
+        Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(m.composerHeight + 6.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.34f to WatchColors.Background.copy(alpha = 0.86f),
+                        0.56f to WatchColors.Background.copy(alpha = 0.94f),
+                        1f to WatchColors.Background.copy(alpha = 0.94f),
+                    ),
+                ),
+        )
         Row(
-            modifier = Modifier.padding(bottom = m.composerHeight - m.button)
-                .align(Alignment.CenterHorizontally)
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = m.composerHeight - m.button)
                 .width(m.composerWidth).height(m.button)
                 .clip(RoundedCornerShape(22.dp))
                 .background(Color(0xFF102535))
@@ -869,6 +891,7 @@ private fun SessionDetailScreen(
                 }
             }
         }
+        TimeText(Modifier.align(Alignment.TopCenter))
     }
 }
 
