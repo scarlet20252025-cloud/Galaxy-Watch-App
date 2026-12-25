@@ -147,6 +147,7 @@ fun AgentApp() {
                 onDisconnect = { client.disconnect() },
                 onUseEndpoint = { url ->
                     store.updateEndpoint(url)
+                    AgentRuntime.saveEndpoint(url)
                     client.reconnect()
                 },
             )

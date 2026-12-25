@@ -57,7 +57,7 @@ ADB="E:/Android/Sdk/platform-tools/adb.exe"
 - 本地 Mock 网关：`../tools/mock-gateway/server.py`（纯 Python 标准库，RFC6455；`hello` 后发 `snapshot`，4s 后 `session.delta`、8s 后 `approval.requested`，`approval.respond` 后广播 `approval.resolved` + `session.delta`）。
 - 联调流程：启动 mock 网关 → `adb -s <手表IP>:<端口> reverse tcp:8765 tcp:8765`（需保持 adb server 存活）→ 安装启动 App → 默认端点自动连接。真机已实测快照、delta、审批回传、断线重连与设置页，详见 `../docs/18-control-plane-ws-client.md`。
 - 第二轮（2026-12-25）新增：快照携带 `messages`；`message.upsert` 增量；客户端 `session.prompt`；会话详情改读 `AgentStore.messagesFor()`；新增「继续」「总结进展」快速指令（连接时可用，本地先乐观回显）。真机已验证：打开会话显示服务端消息「网关快照：会话消息已同步（Mock 网关）」，点「继续」后服务器日志收到 `session.prompt` 并返回自动回复，界面显示用户气泡与助手气泡。
-- 已知限制：无消息分页/编辑/删除，Mock 回复只是流程占位；端点不能任意编辑/不持久化；`ws://` 明文仅开发用；尚无认证/`client_msg_id` 去重。
+- 已知限制：无消息分页/编辑/删除，Mock 回复只是流程占位；端点只能从两个预设切换（已持久化到 SharedPreferences，App 重启保留）；`ws://` 明文仅开发用；尚无认证/`client_msg_id` 去重。
 
 > 注意：`adb reverse` 依赖 adb server 存活；本机调试时用后台常驻进程保持。不要在其他命令末尾执行 `adb kill-server`，否则反向隧道会断。
 

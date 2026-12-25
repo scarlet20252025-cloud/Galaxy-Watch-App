@@ -12,6 +12,9 @@ import com.scarlet.watchagent.complications.AgentStatusComplicationService
  * system to refresh our complications whenever the Agent summary changes.
  */
 object AgentRuntime {
+    private const val PREFS_NAME = "agent_runtime"
+    private const val KEY_ENDPOINT = "endpoint"
+
     val store: AgentStore by lazy { AgentStore() }
     val client: AgentClient by lazy { AgentClient(store) }
 
@@ -24,6 +27,11 @@ object AgentRuntime {
     fun ensureStarted(context: Context? = null) {
         if (context != null && appContext == null) {
             appContext = context.applicationContext
+            val saved = appContext!!.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_ENDPOINT, null)
+            if (!saved.isNullOrBlank()) {
+                store.updateEndpoint(saved)
+            }
         }
         var shouldConnect = false
         synchronized(this) {
@@ -36,6 +44,13 @@ object AgentRuntime {
             }
         }
         if (shouldConnect) client.connect()
+    }
+
+    fun saveEndpoint(url: String) {
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putString(KEY_ENDPOINT, url)
+            ?.apply()
     }
 
     private fun requestComplicationUpdates() {
