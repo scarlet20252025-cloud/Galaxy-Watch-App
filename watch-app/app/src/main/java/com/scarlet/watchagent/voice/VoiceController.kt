@@ -353,7 +353,6 @@ class VoiceController(
                 "voice.reply" -> {
                     lastReply = obj.optString("text")
                     followUpRequested = obj.optBoolean("follow_up", false)
-                    val replyTurn = turnId
                     Log.i(TAG, "voice.reply received follow_up=$followUpRequested: ${(lastReply ?: "").take(40)}")
                     serverDone = false
                     replyDone = false
@@ -361,25 +360,30 @@ class VoiceController(
                     // Server (10.13.24.1) synthesizes TTS and streams PCM after this.
                     // No watch-side TTS engine is used anymore.
                     Log.i(TAG, "voice.reply (server TTS) follow_up=$followUpRequested: ${(lastReply ?: "").take(40)}")
-                    main.post {
-                        onState(
-                            VoiceUiState(
-                                phase = VoicePhase.PLAYING,
-                                label = "正在接收回复…",
-                                transcript = lastTranscript,
-                                reply = lastReply,
-                            ),
-                        )
-                    }
+                    post(VoiceUiState(
+                        phase = VoicePhase.PLAYING,
+                        label = "正在接收回复…",
+                        transcript = lastTranscript,
+                        reply = lastReply,
+                    ))
                 }
                 "voice.done" -> {
                     serverDone = true
-                    normalClose = true
-                    try {
-                        webSocket.close(1000, "done")
-                    } catch (_: Exception) {
+                    val pcmLen = synchronized(replyPcm) { replyPcm.size() }
+                    if (pcmLen > 0) {
+                        // Keep this socket open and reuse it for the next command
+                        // turn (early listening). Opening a second socket here raced
+                        // with the old socket's close/EOF callbacks and left
+                        // stopRequested=true, producing "语音连接失败".
+                        main.post { handleReplyDone() }
+                    } else {
+                        normalClose = true
+                        try {
+                            webSocket.close(1000, "done")
+                        } catch (_: Exception) {
+                        }
+                        main.post { handleReplyDone() }
                     }
-                    main.post { handleReplyDone() }
                 }
                 "voice.error" -> {
                     val msg = obj.optString("message", "语音服务错误")
@@ -428,7 +432,7 @@ class VoiceController(
         if (phase == VoicePhase.IDLE || phase == VoicePhase.ERROR) return
         val pcm = synchronized(replyPcm) { replyPcm.toByteArray().also { replyPcm.reset() } }
         replyDone = true
-        if (pcm.isNotEmpty()) {
+        if (pcm.isNotEmpty() && socket != null) {
             startEarlyListeningWithPlayback(pcm)
         } else if (followUpRequested && followUpCount < 6) {
             startFollowUp()
@@ -451,7 +455,7 @@ class VoiceController(
         listenAfterPlayback = fu
         silentAfterPlayback = false
         suppressBargeInWhilePlaying = false
-        val oldSocket = socket
+        val sock = socket ?: return
         stopRequested = false
         normalClose = false
         serverDone = false
@@ -463,16 +467,35 @@ class VoiceController(
         turnCancelled = false
         lastTranscript = null
         playbackEndedSignal = false
-        pendingPlaybackPcm = pcm
-        pendingPlaybackEnv = buildEnvelope(pcm)
+        val env = buildEnvelope(pcm)
         turnId = UUID.randomUUID().toString()
+        // Reuse the same reply WebSocket: send voice.start for the next turn and
+        // listen while the reply PCM is still playing. This avoids the old-socket
+        // EOF/close race that previously set stopRequested=true on a new socket.
+        try {
+            sock.send(
+                JSONObject()
+                    .put("v", 1)
+                    .put("type", "voice.start")
+                    .put("turn_id", turnId)
+                    .put("session_id", sessionId)
+                    .put("format", "pcm16")
+                    .put("sample_rate", SAMPLE_RATE)
+                    .put("channels", 1)
+                    .toString(),
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "reuse socket voice.start failed: ${t.message}")
+            post(VoiceUiState(phase = VoicePhase.ERROR, label = "语音连接失败（点按重试）"))
+            return
+        }
+        startRecording(sock)
+        startPlayback(pcm, env)
         post(VoiceUiState(
             phase = VoicePhase.PLAYING,
             label = if (fu) "正在播放回复…可直接说话" else "正在播放回复…",
             transcript = null, reply = lastReply,
         ))
-        openVoiceSocket()
-        try { oldSocket?.close(1000, "reply-playback") } catch (_: Exception) {}
     }
 
     private fun loadAssetPcm(name: String): ByteArray {
