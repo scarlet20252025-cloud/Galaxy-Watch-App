@@ -19,3 +19,6 @@
 # Keystore files
 *.jks
 *.keystore
+
+__pycache__/
+*.pyc
