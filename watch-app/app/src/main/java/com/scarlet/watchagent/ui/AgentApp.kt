@@ -215,6 +215,8 @@ fun AgentApp() {
                         messages = store.messagesFor(current.id),
                         pendingApprovals = approvals.count { it.sessionId == current.id },
                         connected = store.connection == ConnectionState.CONNECTED,
+                        historyLoading = store.historyLoading.contains(current.id),
+                        onLoadOlder = { client.requestHistory(current.id, session.beforeSeq) },
                         voiceState = voiceState,
                         onVoiceHoldStart = { onVoiceHoldStart(current.id) },
                         onVoiceHoldEnd = onVoiceHoldEnd,
@@ -449,6 +451,8 @@ private fun SessionDetailScreen(
     messages: List<ChatMessage>,
     pendingApprovals: Int,
     connected: Boolean,
+    historyLoading: Boolean,
+    onLoadOlder: () -> Unit,
     voiceState: VoiceUiState,
     onVoiceHoldStart: () -> Unit,
     onVoiceHoldEnd: () -> Unit,
@@ -518,6 +522,25 @@ private fun SessionDetailScreen(
                             }
                             Text("去审批 ›", color = Amber, fontSize = 11.sp)
                         }
+                    }
+                }
+            }
+            if (session.hasMore && session.beforeSeq > 0L) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(CardBgAlt)
+                            .clickable(enabled = connected && !historyLoading) { onLoadOlder() }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            if (historyLoading) "加载中…" else "加载更早消息",
+                            color = if (connected) Accent else TextMuted,
+                            fontSize = 12.sp,
+                        )
                     }
                 }
             }

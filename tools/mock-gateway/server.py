@@ -209,6 +209,24 @@ class Gateway:
             log("resolved", rid, decision, "seq", self.seq)
         elif typ == "ping":
             await self.send(client, {"v": 1, "type": "pong"})
+        elif typ == "history.request":
+            payload = obj.get("payload") or {}
+            sid = payload.get("session_id")
+            try:
+                before = int(payload.get("before_seq") or 0)
+            except Exception:
+                before = 0
+            if self.dsh is not None and sid:
+                try:
+                    page = await asyncio.to_thread(self.dsh.fetch_history, sid, before)
+                except Exception as e:
+                    log("history page failed:", e)
+                    page = {"session_id": sid, "messages": [], "has_more": False, "before_seq": before}
+            else:
+                page = {"session_id": sid or "", "messages": [], "has_more": False, "before_seq": before}
+            await self.send(client, {"v": 1, "type": "history.page", "payload": page})
+            log("history page sent:", sid, "messages=", len(page.get("messages") or []),
+                "has_more=", page.get("has_more"), "before_seq=", page.get("before_seq"))
         elif typ == "session.prompt":
             payload = obj.get("payload") or {}
             sid = payload.get("session_id")

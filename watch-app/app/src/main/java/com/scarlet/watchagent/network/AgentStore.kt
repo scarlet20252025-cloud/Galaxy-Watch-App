@@ -105,14 +105,26 @@ class AgentStore(useMockInitially: Boolean = true) {
         newApprovals: List<ApprovalRequest>,
         newMessages: List<ChatMessage> = emptyList(),
     ) {
-        // A snapshot is authoritative: it may come from a restarted server with a reset sequence.
+        // A snapshot is authoritative for the latest window, but older pages loaded
+        // via history.request must survive periodic DSH snapshot broadcasts.
         lastSeq = seq
+        val preserved = messages.filter { it.id in historyIds }
+        val preservedBySession = preserved.groupBy { it.sessionId }
         sessions.clear()
-        sessions.addAll(newSessions)
+        sessions.addAll(newSessions.map { s ->
+            historyCursor[s.id]?.let { (more, cursor) -> s.copy(hasMore = more, beforeSeq = cursor) } ?: s
+        })
         approvals.clear()
         approvals.addAll(newApprovals)
         messages.clear()
         messages.addAll(newMessages)
+        val snapshotIds = newMessages.mapTo(HashSet()) { it.id }
+        for ((sid, chunk) in preservedBySession) {
+            val older = chunk.filter { it.id !in snapshotIds }
+            if (older.isEmpty()) continue
+            val firstIndex = messages.indexOfFirst { it.sessionId == sid }
+            if (firstIndex >= 0) messages.addAll(firstIndex, older) else messages.addAll(older)
+        }
         snapshotReceived = true
         refreshSummary()
     }
@@ -147,6 +159,37 @@ class AgentStore(useMockInitially: Boolean = true) {
     }
 
     fun messagesFor(sessionId: String): List<ChatMessage> = messages.filter { it.sessionId == sessionId }
+
+    /** Session ids with an in-flight older-history page request. */
+    val historyLoading = mutableStateListOf<String>()
+
+    /** Message ids loaded through history.request, preserved across snapshots. */
+    private val historyIds = HashSet<String>()
+
+    /** Per-session paging cursor after loading older pages. */
+    private val historyCursor = HashMap<String, Pair<Boolean, Long>>()
+
+    fun setHistoryLoading(sessionId: String, loading: Boolean) {
+        historyLoading.remove(sessionId)
+        if (loading) historyLoading.add(sessionId)
+    }
+
+    /** Prepend an older page of messages (dedupe by id) and update the paging cursor. */
+    fun prependHistory(sessionId: String, older: List<ChatMessage>, hasMore: Boolean, beforeSeq: Long) {
+        setHistoryLoading(sessionId, false)
+        val known = messages.mapTo(HashSet()) { it.id }
+        val fresh = older.filter { it.id.isNotBlank() && it.id !in known }
+        if (fresh.isNotEmpty()) {
+            historyIds.addAll(fresh.map { it.id })
+            val firstIndex = messages.indexOfFirst { it.sessionId == sessionId }
+            if (firstIndex >= 0) messages.addAll(firstIndex, fresh) else messages.addAll(fresh)
+        }
+        historyCursor[sessionId] = hasMore to beforeSeq
+        val idx = sessions.indexOfFirst { it.id == sessionId }
+        if (idx >= 0) {
+            sessions[idx] = sessions[idx].copy(hasMore = hasMore, beforeSeq = beforeSeq)
+        }
+    }
 
     fun upsertSession(seq: Long, session: AgentSession) {
         if (seq > lastSeq) lastSeq = seq

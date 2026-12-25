@@ -16,6 +16,8 @@ data class AgentSession(
     val preview: String,
     val updatedAt: String,
     val pendingApprovals: Int = 0,
+    val hasMore: Boolean = false,
+    val beforeSeq: Long = 0L,
 )
 
 enum class MessageRole { USER, AGENT, SYSTEM }

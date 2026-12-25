@@ -63,8 +63,11 @@ class DshRelayClient:
     def get_sessions(self):
         return self.get("/api/sessions")
 
-    def get_session(self, sid):
-        return self.get("/api/session?id=" + urllib.parse.quote(str(sid), safe=""))
+    def get_session(self, sid, through=None):
+        url = "/api/session?id=" + urllib.parse.quote(str(sid), safe="")
+        if through is not None and int(through) > 0:
+            url += "&through=" + str(int(through))
+        return self.get(url)
 
     def get_approvals(self):
         return self.get("/api/approvals")
@@ -143,6 +146,41 @@ class DshBridge:
             self.log("DSH session fetch failed for", sid, ":", e)
             return None
 
+    @staticmethod
+    def _map_message(sid, msg, fallback_seq):
+        text = str(msg.get("text") or "")
+        role = str(msg.get("role") or "assistant").lower()
+        if role in ("user", "human"):
+            role = "user"
+        elif role in ("assistant", "agent"):
+            role = "agent"
+        else:
+            role = "system"
+        seq = msg.get("seq", fallback_seq)
+        return {
+            "id": "dsh-%s-%s" % (sid, seq),
+            "session_id": sid,
+            "role": role,
+            "text": text[:6000],
+            "time": _fmt_time(msg.get("time")),
+            "seq": seq,
+        }
+
+    def fetch_history(self, sid, before_seq):
+        """Fetch one older page (<=40 messages) through the relay's through= cursor."""
+        try:
+            detail = self.client.get_session(sid, through=before_seq)
+        except Exception as e:
+            self.log("DSH history fetch failed for", sid, before_seq, ":", e)
+            return {"session_id": sid, "messages": [], "has_more": False, "before_seq": int(before_seq or 0)}
+        mapped = [self._map_message(sid, m, i) for i, m in enumerate(detail.get("messages") or [])]
+        return {
+            "session_id": sid,
+            "messages": mapped,
+            "has_more": bool(detail.get("hasMore")),
+            "before_seq": int(detail.get("beforeSeq") or 0),
+        }
+
     def _poll_once(self):
         sessions_raw = self.client.get_sessions()
         raw_list = sessions_raw.get("sessions") or []
@@ -195,21 +233,10 @@ class DshBridge:
                 text = msg.get("text") or ""
                 if text.strip():
                     last_preview = _collapse(text, 110)
-                role = str(msg.get("role") or "assistant").lower()
-                if role in ("user", "human"):
-                    role = "user"
-                elif role in ("assistant", "agent"):
-                    role = "agent"
-                else:
-                    role = "system"
-                seq = msg.get("seq", len(messages))
-                messages.append({
-                    "id": "dsh-%s-%s" % (sid, seq),
-                    "session_id": sid,
-                    "role": role,
-                    "text": text[:6000],
-                    "time": _fmt_time(msg.get("time") or s.get("updatedAt")),
-                })
+                mapped = self._map_message(sid, msg, len(messages))
+                if not mapped["time"]:
+                    mapped["time"] = _fmt_time(s.get("updatedAt"))
+                messages.append(mapped)
             pending = pending_by_session.get(sid, 0)
             running = bool(s.get("running"))
             state = "waiting_approval" if pending else ("working" if running else "idle")
@@ -222,6 +249,8 @@ class DshBridge:
                     str(s.get("model") or "").strip() or "点击查看会话"),
                 "updated_at": _fmt_time(s.get("updatedAt")),
                 "pending_approvals": pending,
+                "has_more": bool(detail.get("hasMore")),
+                "before_seq": int(detail.get("beforeSeq") or 0),
             })
 
         new_key = json.dumps([sessions, approvals, messages], ensure_ascii=False, sort_keys=True)

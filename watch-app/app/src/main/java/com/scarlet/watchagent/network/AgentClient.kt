@@ -100,6 +100,15 @@ class AgentClient(
                 }
             }
 
+            "history.page" -> {
+                val sid = envelope.payload.optString("session_id", "")
+                val older = AgentProtocol.parseMessages(envelope.payload)
+                val hasMore = envelope.payload.optBoolean("has_more", false)
+                val beforeSeq = envelope.payload.optLong("before_seq", 0L)
+                if (sid.isNotBlank()) store.prependHistory(sid, older, hasMore, beforeSeq)
+                else store.historyLoading.clear()
+            }
+
             "session.delta" -> {
                 val obj = envelope.payload.optJSONObject("session") ?: envelope.payload
                 val session = AgentProtocol.sessionFromJson(obj)
@@ -145,6 +154,17 @@ class AgentClient(
     }
 
     /** Returns the generated client_msg_id, or an empty string if the socket is not connected. */
+    fun requestHistory(sessionId: String, beforeSeq: Long) {
+        val ws = socket ?: return
+        if (beforeSeq <= 0L) return
+        store.setHistoryLoading(sessionId, true)
+        try {
+            ws.send(AgentProtocol.historyRequest(sessionId, beforeSeq))
+        } catch (_: Exception) {
+            store.setHistoryLoading(sessionId, false)
+        }
+    }
+
     fun sendPrompt(sessionId: String, text: String): String {
         val ws = socket ?: return ""
         val clientMsgId = UUID.randomUUID().toString()

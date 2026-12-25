@@ -87,6 +87,18 @@ object AgentProtocol {
             )
             .toString()
 
+    fun historyRequest(sessionId: String, beforeSeq: Long): String =
+        JSONObject()
+            .put("v", 1)
+            .put("type", "history.request")
+            .put(
+                "payload",
+                JSONObject()
+                    .put("session_id", sessionId)
+                    .put("before_seq", beforeSeq),
+            )
+            .toString()
+
     fun sessionFromJson(obj: JSONObject): AgentSession = AgentSession(
         id = obj.optString("id"),
         title = obj.optString("title", "未命名任务"),
@@ -95,6 +107,8 @@ object AgentProtocol {
         preview = obj.optString("preview", ""),
         updatedAt = obj.optString("updated_at", ""),
         pendingApprovals = obj.optInt("pending_approvals", 0),
+        hasMore = obj.optBoolean("has_more", false),
+        beforeSeq = obj.optLong("before_seq", 0L),
     )
 
     fun approvalFromJson(obj: JSONObject): ApprovalRequest = ApprovalRequest(
