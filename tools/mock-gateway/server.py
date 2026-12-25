@@ -199,9 +199,35 @@ class Gateway:
                               "payload": {"session": s}})
         log("auto-reply:", sid, "seq", self.seq)
 
+    async def add_voice_messages(self, sid, transcript, reply_text):
+        if not sid:
+            return
+        s = self.session(sid)
+        if s is None:
+            return
+        now = time.strftime("%H:%M")
+        base = "voice-%d" % int(time.time() * 1000)
+        user_msg = {"id": base + "-u", "session_id": sid, "role": "user",
+                    "text": "🎤 " + transcript, "time": now}
+        agent_msg = {"id": base + "-a", "session_id": sid, "role": "agent",
+                     "text": reply_text, "time": now}
+        self.messages.append(user_msg)
+        self.messages.append(agent_msg)
+        s["preview"] = reply_text[:64]
+        s["updated_at"] = now
+        s["state"] = "idle"
+        self.seq += 1
+        await self.broadcast({"v": 1, "type": "message.upsert", "seq": self.seq,
+                              "payload": {"message": user_msg}})
+        await self.broadcast({"v": 1, "type": "message.upsert", "seq": self.seq,
+                              "payload": {"message": agent_msg}})
+        await self.broadcast({"v": 1, "type": "session.delta", "seq": self.seq,
+                              "payload": {"session": s}})
+
     async def handle_voice(self, reader, writer):
         voice_buffer = bytearray()
         turn_id = None
+        voice_session_id = ""
         while True:
             opcode, payload = await read_frame(reader)
             if opcode == 0x1:
@@ -215,6 +241,7 @@ class Gateway:
                 if typ == "voice.start":
                     voice_buffer.clear()
                     turn_id = obj.get("turn_id")
+                    voice_session_id = obj.get("session_id") or ""
                     await self.send(writer, {"v": 1, "type": "voice.ready", "turn_id": turn_id})
                 elif typ == "voice.end":
                     t = obj.get("turn_id") or turn_id
@@ -235,6 +262,7 @@ class Gateway:
                         transcript = "(Mock) 收到 %.1f 秒音频" % dur
                         reply_text = "(Mock TTS) 回传 %d 字节 PCM16" % n
                         pcm = bytes(voice_buffer)
+                    await self.add_voice_messages(voice_session_id, transcript, reply_text)
                     await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t, "text": transcript})
                     await self.send(writer, {"v": 1, "type": "voice.reply", "turn_id": t, "text": reply_text})
                     for i in range(0, len(pcm), 3200):

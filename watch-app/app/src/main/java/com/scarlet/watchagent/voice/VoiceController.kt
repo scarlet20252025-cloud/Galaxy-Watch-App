@@ -50,6 +50,7 @@ class VoiceController(
     @Volatile private var stopRequested = false
     @Volatile private var phase = VoicePhase.IDLE
     @Volatile private var turnId: String = ""
+    @Volatile private var sessionId: String = ""
     @Volatile private var bytesSent = 0
     @Volatile private var released = false
     @Volatile private var lastTranscript: String? = null
@@ -81,10 +82,11 @@ class VoiceController(
         }
     }
 
-    fun start() {
+    fun start(sessionId: String = "") {
         if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) return
         stopRequested = false
         bytesSent = 0
+        this.sessionId = sessionId
         turnId = UUID.randomUUID().toString()
         post(VoiceUiState(phase = VoicePhase.CONNECTING, label = "连接语音…"))
         val request = try {
@@ -124,6 +126,7 @@ class VoiceController(
                 .put("v", 1)
                 .put("type", "voice.start")
                 .put("turn_id", turnId)
+                .put("session_id", sessionId)
                 .put("format", "pcm16")
                 .put("sample_rate", SAMPLE_RATE)
                 .put("channels", 1)

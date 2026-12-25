@@ -68,3 +68,24 @@
 2. ASR：补 Vosk 中文模型（或换更快镜像/更小模型/其它离线 ASR），或接入用户的自建 ASR 服务；区分 `asr.partial` 与最终 `transcript`。
 3. LLM：把 `make_reply` 换成真实 LLM（OpenAI 兼容或自建），保留文本事件协议。
 4. Opus 编码、AEC/barge-in、语音结果写入会话消息。
+
+## 6. 第 6 轮补充：真实 Vosk 中文 ASR + 语音消息回填（2026-12-25 15:00–15:02）
+
+- **Vosk 中文小模型下载完成并可用**：`vosk-model-small-cn-0.22`（43,898,754 字节 zip）通过 16 路 Range 并发下载完成（198 秒，均速约 220 KB/s；单连接只有 ~20 KB/s），解压到 `E:/肥鱼不乐园/voice-models/vosk-model-small-cn-0.22`。
+- **路径坑**：Vosk 在 Windows 上不接受非 ASCII 模型路径；直接用 `E:/肥鱼不乐园/...` 报 `Failed to create a model` / `Folder does not contain model files`。复制到 `C:/Users/63526/voice-models/vosk-model-small-cn-0.22` 后正常。服务启动需传 ASCII 路径：
+  ```bash
+  python tools/mock-gateway/server.py --port 8765 --voice-mode tts \
+    --vosk-model "C:/Users/63526/voice-models/vosk-model-small-cn-0.22"
+  ```
+- **单测 ASR**：用 Windows SAPI 生成「帮我打开手表的设置，看看还有多少电量。」（4.9 秒 PCM），Vosk 识别为 `帮 我 打开 手表 的 设计 看看 还有 多少 天 电量`（"设置"→"设计"、"多少"→"多少 天"，小模型有少量错字但可理解）；`make_reply` 生成回复「我听到你说：…。这是本地服务器生成的回复。」（仍为占位 LLM）。
+- **完整 `/ws/voice` 自测（Vosk + 占位 LLM + SAPI TTS）**：
+  - 输入 4.9 秒中文语音（156,874 字节 PCM16）；
+  - 事件：`voice.ready` → `voice.transcript`（Vosk 识别文本）→ `voice.reply` → `voice.done`；
+  - 回传 TTS 音频 **317,146 字节（≈9.91 秒）**；
+  - 同时控制面收到两条 `message.upsert`（s1 user `🎤 帮 我 打开 手表 的 设计 看看 还有 多少 天 电量`、s1 agent 回复文本），以及 `session.delta`（state=idle）。
+- **语音消息回填实现**：
+  - `VoiceController.start(sessionId)` 把 `session_id` 放进 `voice.start` 的 JSON；
+  - `server.py` 在 voice 完成后调用 `add_voice_messages()`，把用户转写与助手回复追加到 `messages`，并向控制面广播 `message.upsert` ×2 + `session.delta`；
+  - 手表 App 下次运行时会在会话详情中看到语音交换（当前已构建；待设备恢复后真机验证）。
+- **仍未解决**：手表无线调试端口 44357 仍拒绝连接（扫描 30000–49999 无开放端口，ping 正常）；因此第 5、6 轮的客户端改动尚未安装到手表上做真机复测。Vosk 模型与 TTS 均只在电脑服务器侧验证。
+- **已知限制**：LLM 仍是占位回复；Vosk 小模型有错字、没有 partial 结果；语音消息目前由 Mock 网关写入，真实网关需在 ASR/LLM 完成后做同样广播。

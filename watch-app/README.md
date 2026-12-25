@@ -69,6 +69,7 @@ ADB="E:/Android/Sdk/platform-tools/adb.exe"
 - 真机验证：14.7 秒 / 470400 字节录音与回显、UI 显示「ASR：(Mock) 收到 14.7 秒音频」「TTS：(Mock TTS) 回传 470400 字节 PCM16」并回到待机；第二次 26.6 秒 / 851200 字节通过；细节见 [docs/20](../docs/20-voice-mvp-pcm.md)。
 - 注意：需授予 `RECORD_AUDIO`（调试可 `adb shell pm grant com.scarlet.watchagent android.permission.RECORD_AUDIO`）；当前 PCM16 256 kbps、半双工、无 Opus/AEC、无前台服务。
 - 第 5 轮升级：交互改为**按住说话**（`detectTapGestures onPress` → `voice.start()`，`awaitRelease` → `voice.stop()`；CONNECTING 阶段松开会取消连接）；服务器默认 `--voice-mode tts`，由 `voice_pipeline.py` 用 Windows SAPI 中文语音合成回复并回传 PCM16（未配 Vosk 模型时 ASR 返回占位文本，回复文本为占位生成）。服务器自测通过，**手表真机复测未完成**（无线调试端口关闭/需重新打开），详见 [docs/21](../docs/21-voice-hold-to-talk-and-tts-pipeline.md)。当前设备上仍为上一版安装包。
+- 第 6 轮补充：`voice.start` 现在携带 `session_id`；服务器在语音完成后把转写（用户）与回复（助手）作为 `message.upsert` 广播到控制面并更新 session，使语音交换进入聊天记录。服务器已启用 Vosk 中文小模型（ASCII 路径 `C:/Users/63526/voice-models/vosk-model-small-cn-0.22`）并通过 4.9s 合成语音自测（识别有小错字、TTS 回传播放音频约 9.91s）；LLM 仍是占位回复。
 
 ## Agent Pulse 表盘（2026-12-25 实现）
 

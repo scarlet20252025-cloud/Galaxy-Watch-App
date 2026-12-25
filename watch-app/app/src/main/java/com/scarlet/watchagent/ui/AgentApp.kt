@@ -113,9 +113,9 @@ fun AgentApp() {
         AgentRuntime.ensureStarted(context)
         onDispose { voice.release() }
     }
-    val onVoiceHoldStart: () -> Unit = {
+    val onVoiceHoldStart: (String) -> Unit = { sessionId ->
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            voice.start()
+            voice.start(sessionId)
         } else {
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -162,7 +162,7 @@ fun AgentApp() {
                         pendingApprovals = approvals.count { it.sessionId == current.id },
                         connected = store.connection == ConnectionState.CONNECTED,
                         voiceState = voiceState,
-                        onVoiceHoldStart = onVoiceHoldStart,
+                        onVoiceHoldStart = { onVoiceHoldStart(current.id) },
                         onVoiceHoldEnd = onVoiceHoldEnd,
                         onBack = { screen = Screen.Home },
                         onOpenApprovals = { screen = Screen.Approvals },
