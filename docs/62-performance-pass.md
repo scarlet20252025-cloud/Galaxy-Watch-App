@@ -15,6 +15,7 @@
 - `WakeWordService` 未启用（KWS 默认关闭、`wakeword_enabled=false`）；只有 `AgentConnectionService` 一个 FGS。
 - `DeepSeaBackground` 与各图标都是静态 Canvas 绘制，无 `rememberInfiniteTransition`/`infiniteRepeatable`/while 动画；代码里唯一的 10s 延时是主动提示横幅自动消失（非持续动画）。
 - 手表显示设置保持 15s 息屏、`stay_on_while_plugged_in=0`；默认 TTS 已恢复 `com.samsung.SMT`，本地合成引擎 APK 未启用。
+- 系统动画缩放三项（window/transition/animator）从 1.0x 调到 **0.5x**，减少列表/页面切换的过渡耗时；不影响功能（已写入设备全局设置）。
 
 实测（同一 APK 冷启动，先 force-stop，再 `am start -W`；设备处于无线充电、Dozing）：
 
