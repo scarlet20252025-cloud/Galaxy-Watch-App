@@ -1,0 +1,30 @@
+# 消息长按复制 + 语音审批离线保护（2026-12-26 04:09）
+
+参考 DSH Watch 的“长按回复可复制”交互，在 WatchAgent 会话详情增加消息复制，并修正语音助手审批动作的离线边界。
+
+## 1. 长按消息复制
+
+- `watch-app/app/src/main/java/com/scarlet/watchagent/ui/AgentApp.kt::MessageBubble`
+  - 每个非系统消息的文本气泡上增加 `pointerInput(message.id, message.text) { detectTapGestures(onLongPress = { copyMessage() }) }`。
+  - 长按把完整消息文本写入系统剪贴板（`ClipboardManager.setPrimaryClip`），弹出 `Toast「已复制」`，并打印
+    `WatchAgent: message copied: <id>` 方便 adb logcat 验证。
+  - 不占用点击与滚动：只处理长按，普通滚动仍由 `LazyColumn` 接管；思考/tool 展开卡片仍可点击。
+- 说明：手表输入法选择文本很麻烦，整条复制用于把 Agent 回复搬到手机/电脑；符合 DSH Watch 的交互。
+- 验证：BUILD SUCCESSFUL；安装 Success；冷启动 `TotalTime 2377ms / WaitTime 2397ms`（04:10）。
+  真机长按动作需等用户醒来后在不影响睡眠的情况下补测（本次测试滚动时手表进入充电表盘，没有继续操作消息）。
+
+## 2. 语音审批动作的安全边界
+
+- 旧实现：`approval_allow` / `approval_deny` 无论是否连接网关，都会先本地 `store.resolveApproval(0L, ...)`；
+  如果当时 WebSocket 断开，本地显示已审批但服务器仍在等待审批，之后快照回来会“复活”。
+- 新实现：只有 `store.connection == CONNECTED` 时才 `client.sendApproval(...)` + 本地乐观更新；
+  离线时仅通过 `VoiceRuntime.setUiState(ERROR, "未连接网关，无法审批")` 提示；没有待审批项时提示
+  `当前没有待审批项`，不执行任何本地变动。
+- 这使语音“拒绝/允许”在断网、审批已被别处处理等竞态下更安全；真正“说出允许 → 网关收到
+  approval.respond”的 Mock 端到端仍需等环境安静、可以发声时复测。
+
+## 3. 文件与构建
+
+- 修改：`AgentApp.kt`（MessageBubble 长按复制、approval 动作离线保护）。
+- 构建：`:app:assembleDebug` BUILD SUCCESSFUL in 52s（JDK 17 / Gradle 8.8）。
+- 待补：长按复制的 adb 实操验证（logcat `message copied:` + Toast）。

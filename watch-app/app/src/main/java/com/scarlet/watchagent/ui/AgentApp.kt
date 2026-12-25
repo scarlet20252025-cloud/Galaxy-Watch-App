@@ -9,6 +9,8 @@ import org.json.JSONObject
 import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.provider.Settings
+import android.util.Log
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -384,11 +386,15 @@ fun AgentApp() {
                 }
                 "approval_allow", "approval_deny" -> {
                     val appr = approvals.firstOrNull { it.sessionId == currentSessionId } ?: approvals.firstOrNull()
-                    if (appr != null) {
+                    if (appr == null) {
+                        VoiceRuntime.setUiState(VoiceUiState(phase = VoicePhase.ERROR, label = "当前没有待审批项"))
+                    } else if (store.connection != ConnectionState.CONNECTED) {
+                        // Never optimistically resolve an approval while offline:
+                        // the server would still hold the tool waiting.
+                        VoiceRuntime.setUiState(VoiceUiState(phase = VoicePhase.ERROR, label = "未连接网关，无法审批"))
+                    } else {
                         val decision = if (act == "approval_allow") "allow_once" else "deny"
-                        if (store.connection == ConnectionState.CONNECTED) {
-                            client.sendApproval(appr.id, decision)
-                        }
+                        client.sendApproval(appr.id, decision)
                         store.resolveApproval(0L, appr.id, decision)
                     }
                 }
@@ -1568,8 +1574,21 @@ private fun QuickActionChip(
 private fun MessageBubble(message: ChatMessage) {
     val isUser = message.role == MessageRole.USER
     val isSystem = message.role == MessageRole.SYSTEM
+    val ctx = LocalContext.current
     var expanded by remember(message.id) { mutableStateOf(false) }
     val hasMeta = message.thinking.isNotBlank() || message.tools.isNotEmpty()
+    val copyMessage = {
+        if (message.text.isNotBlank()) {
+            try {
+                val cm = ctx.getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("WatchAgent message", message.text))
+                Toast.makeText(ctx, "已复制", Toast.LENGTH_SHORT).show()
+                Log.i("WatchAgent", "message copied: ${message.id}")
+            } catch (e: Exception) {
+                Log.w("WatchAgent", "copy failed: ${e.message}")
+            }
+        }
+    }
     if (isSystem) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Text(
@@ -1602,6 +1621,11 @@ private fun MessageBubble(message: ChatMessage) {
                         if (isUser) Accent.copy(alpha = 0.32f) else WatchColors.SurfaceBorder,
                         RoundedCornerShape(if (isUser) 18.dp else 16.dp),
                     )
+                    // DSH Watch-style message action: long-press copies the full
+                    // message text (watch keyboards are missing a reliable select-all).
+                    .pointerInput(message.id, message.text) {
+                        detectTapGestures(onLongPress = { copyMessage() })
+                    }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 Text(
