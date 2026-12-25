@@ -127,3 +127,4 @@
 | [docs/63-gesture-control-pc.md](docs/63-gesture-control-pc.md) | 手势控制 PC 研究：五类方案、官方/非官方边界、WatchAgent 三条落地路线与限制清单 |
 | [docs/64-voice-volume-stream-fix.md](docs/64-voice-volume-stream-fix.md) | 语音音量指令修复：从 STREAM_MUSIC 改为隐藏 STREAM_ASSISTANT(11)，避免助手语音音量无响应 |
 | [docs/65-message-copy-and-approval-safety.md](docs/65-message-copy-and-approval-safety.md) | 消息长按复制到剪贴板；语音审批动作离线不误判、无待审批时明确提示 |
+| [docs/66-dsh-detail-cache.md](docs/66-dsh-detail-cache.md) | DSH 会话详情缓存：仅拉取 seq/updatedAt 变化的会话，8 次重复请求降为 0（1.83s→0.03s） |

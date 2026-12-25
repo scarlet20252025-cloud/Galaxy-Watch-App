@@ -208,6 +208,10 @@ class DshBridge:
         # `blank` check; keep them visible until their first message so voice
         # commands like "新建会话" can navigate straight into the new session.
         self._created_sessions = []
+        # sid -> (session-row change key, full /api/session detail). SSE events
+        # only change one session; without this cache every event re-fetched
+        # details for all 8 visible sessions via the relay.
+        self._detail_cache = {}
 
     def _fetch_session(self, sid):
         try:
@@ -327,12 +331,33 @@ class DshBridge:
         sids = [s["id"] for s in selected]
 
         details = {}
-        if sids:
-            with ThreadPoolExecutor(max_workers=min(4, len(sids))) as pool:
-                results = pool.map(self._fetch_session, sids)
-                for sid, detail in zip(sids, results):
+        need = []
+        for s in selected:
+            sid = s["id"]
+            key = (s.get("seq"), s.get("updatedAt"), bool(s.get("running")), bool(s.get("waiting")))
+            cached = self._detail_cache.get(sid)
+            if cached is not None and cached[0] == key:
+                details[sid] = cached[1]
+            else:
+                need.append((sid, key))
+        if need:
+            with ThreadPoolExecutor(max_workers=min(4, len(need))) as pool:
+                results = pool.map(self._fetch_session, [sid for sid, _ in need])
+                for (sid, key), detail in zip(need, results):
                     if detail:
+                        self._detail_cache[sid] = (key, detail)
                         details[sid] = detail
+                    else:
+                        # Keep the last good detail instead of blanking the UI
+                        # on a transient relay/HTTP error.
+                        old = self._detail_cache.get(sid)
+                        if old is not None:
+                            details[sid] = old[1]
+        # Drop cache entries for sessions that are no longer visible.
+        selected_ids = {s["id"] for s in selected}
+        for sid in list(self._detail_cache):
+            if sid not in selected_ids:
+                self._detail_cache.pop(sid, None)
 
         try:
             flag_state = self.client.get_session_state() or {}
