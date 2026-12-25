@@ -50,16 +50,21 @@ ADB="E:/Android/Sdk/platform-tools/adb.exe"
 
 > 不要用 `C:\Windows\System32\adb.exe`（1.0.26，不支持 `adb pair`）。无线调试端口在息屏/重启/开关后会变化；当前我们通过 `android.overridePathCheck` + 保持屏幕常亮（`svc power stayon true` + `settings put system screen_off_timeout 1800000`）来维持连接。
 
-## 当前界面
+## 当前界面（2026-12-25）
 
-`MainActivity`：黑底居中显示 “Agent Watch / 最小工程 · SM-L310 / 点我 / 已点击 N 次”。
+入口 `com.scarlet.watchagent/.MainActivity` 渲染 `ui/AgentApp.kt`（本地 `MockData`，无网络）：
 
-2026-12-25 实测：安装成功（APK 20,116,652 字节），`topResumedActivity=com.scarlet.watchagent/.MainActivity`，UI dump 文本为 `Agent Watch`、`最小工程 · SM-L310`、`点我`、`已点击 0 次`；截图见 `../docs/data/screenshot-hello-20261225.png`。
+- **主页**：4 个 Mock 会话（状态 + 摘要 + 工作区 + 时间）+ 待审批横幅；顶部 `TimeText`、`ScalingLazyList` 滚动。
+- **会话详情**：消息气泡（用户/Agent/系统）、状态、待审批入口，底部“语音输入（即将接入）”。
+- **审批中心 → 审批详情**：显示 tool / summary / detail，「允许一次 / 拒绝」；决定后返回所属会话并更新状态与预览。**真机实测**：点击待审批横幅 → 打开第一条审批 → 点「允许一次」→ 返回会话页，状态由「待审批」变为「运行中」，无崩溃。
+- 早先的最小 Hello 页面截图：`../docs/data/screenshot-hello-20261225.png`；新 UI 截图：`../docs/data/screenshot-home-20261225.png`、`screenshot-approvals-20261225.png`、`screenshot-approval-detail-20261225.png`、`screenshot-session-detail-20261225.png`。
+- 源码：`model/AgentModels.kt`、`data/MockData.kt`、`ui/AgentApp.kt`。
+- 已知：`com.google.android.wearable.assistant` 第一次重启后曾被系统自动重新启用（已重新冻结；若再复发应改用 `pm uninstall --user 0`）。
 
 ## 下一步
 
-1. 把 `MainActivity` 换成 Wear 的 `ScalingLazyColumn` 会话列表/状态页（Mock 数据）。
+1. 接入控制面 WebSocket：`AgentClient` + `AgentStateStore`（替换 `MockData`；先本地 mock server，再对接真实网关）。
 2. 升级工具链到 docs/02 推荐版本（Gradle 9.9.4 下载完成后）。
-3. 添加 `AgentClient`（WSS 控制面）与 `AgentStateStore`（Room/DataStore）。
-4. 做 WFF 表盘原型 + `ComplicationDataSourceService`（Agent 状态 / 待审批数）。
-5. 语音：`AudioRecord` 16k + Opus + WSS（先半双工）。
+3. 做 WFF 表盘原型 + `ComplicationDataSourceService`（Agent 状态 / 待审批数）。
+4. 语音：`AudioRecord` 16k + Opus + WSS（先半双工）。
+5. 性能优化与真机耗电回归。

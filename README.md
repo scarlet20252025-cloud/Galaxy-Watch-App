@@ -53,6 +53,7 @@
 | [docs/14-watchface-resources-and-design.md](docs/14-watchface-resources-and-design.md) | 表盘资源、Watch Face Format 规则与 4 套 Agent 表盘设计方案 |
 | [docs/15-agent-communication-capabilities.md](docs/15-agent-communication-capabilities.md) | 表盘/手表与 Agent 的通信通道、能力清单、控制面/语音面协议与验收 |
 | [docs/16-debloat-log.md](docs/16-debloat-log.md) | 2026-12-25 第一轮精简记录：基线、冻结包、保留项、恢复方法 |
+| [docs/17-watch-app-recommendations.md](docs/17-watch-app-recommendations.md) | 手表 App 推荐调研（高德、支付宝、讯飞输入法、网易云、微信等；未安装，附兼容性判断） |
 
 ## 开发环境速查（本机）
 
