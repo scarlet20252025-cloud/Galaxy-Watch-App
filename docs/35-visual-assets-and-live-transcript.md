@@ -76,6 +76,19 @@
 - 19:04:36 唤醒监听 `今天天气。` → `今天天气怎么样？` 稳定增长。
 - `LocalTts: speak result=0 engine=com.k2fsa.sherpa.onnx.tts.engine`，TTS 全在手表本地。
 
+### 自动化回归（2026-12-25 20:05 通过）
+
+`tools/mock-gateway/test_voice_partial_ws.py` 启动本地 8766 测试网关（SenseVoice，不合成 TTS），
+按手表方式以 100ms 分片实时发送 `cmd_only.wav`（转 16k），断言 `voice.partial` 在 `voice.end`
+前到达、文字随音频增长、最终 `voice.transcript` 一致且结束后不再有 partial：
+
+```
+PASS partials: ['今天。', '今天天气。', '今天天气怎么样？']
+PASS final: 今天天气怎么样？ | reply: 我听到你说：今天天气怎么样？。这是本地服务器生成的回复。
+```
+
+运行：`E:/肥鱼不乐园/tts-train/venv-sherpa/Scripts/python.exe tools/mock-gateway/test_voice_partial_ws.py`
+
 ## 4. 修改建议
 
 - 改颜色/球大小/动画速度：`VoiceOrbView.kt` 顶部 AGSL 着色器字符串与 `paletteFor()`/`stepPhysics()` 参数；字幕区在 `drawCircularSafeSubtitle()`，取消按钮在 `drawCancelButton()`/`onTouchEvent()`。
