@@ -21,6 +21,11 @@
   （189728/264312 字节 PCM16 16k）；总 `end_to_reply` 约 1.7–2.5s（含云 LLM 1–2 次调用）。
 - 服务端 `voice_pipeline.clean_for_tts()` 在合成前剥离 Markdown/代码块/列表符号，避免把 `**`、反引号念出来。
 
+- 最终复测（21:38，Windows 本地 WebSocket 客户端 → 10.13.24.1:8766）：2.45s 命令音频按
+  100ms 分片快速发送（0.8s 发完），`voice.transcript` 2.02s、`voice.reply` 2.07s、
+  `voice.done` 2.39s，PCM 147,212 字节；即热态下 ASR+云 LLM 约 1.2s、TTS 约 0.32s；
+  计划任务 `WatchVoiceGateway` 状态正常，服务端日志有 `sherpa TTS prewarmed in 1.46s`。
+
 ## 2. 手表端：服务端 PCM 播放、预制 ACK、提前监听与回声门控
 
 - **不再使用手表本地 TTS**：`VoiceController` 移除 `LocalTts` 字段；`VoiceRuntime` 不再绑定
