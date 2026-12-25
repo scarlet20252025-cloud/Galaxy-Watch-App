@@ -112,6 +112,28 @@ class VoiceActionsTests(unittest.TestCase):
         )
         self.assertEqual(action("退出"), {"action": "voice_close"})
 
+    def test_model_switch(self):
+        ctx = dict(CTX, models=[
+            {"id": "deepseek-v4.1-flash-1214", "name": "DeepSeek V4.1 Flash", "provider": "aliyun-dfy"},
+            {"id": "kimi-k2", "name": "Kimi K2", "provider": "moyuu"},
+        ])
+        self.assertEqual(
+            action("把模型切换到 deepseek-v4.1", ctx),
+            {"action": "session_model", "target": "deepseek-v4.1-flash-1214",
+             "provider": "aliyun-dfy", "name": "DeepSeek V4.1 Flash"},
+        )
+        self.assertEqual(
+            action("切换模型为 Kimi K2", ctx),
+            {"action": "session_model", "target": "kimi-k2",
+             "provider": "moyuu", "name": "Kimi K2"},
+        )
+        reply, act = parse_fast_command("把模型切换到不存在的模型", ctx)
+        self.assertIsNone(act)
+        self.assertIn("没有找到模型", reply)
+        reply, act = parse_fast_command("把模型切换到 Kimi K2", CTX)
+        self.assertIsNone(act)
+        self.assertIn("模型列表", reply)
+
     def test_wakeword(self):
         self.assertEqual(action("开启语音唤醒"), {"action": "wakeword_on"})
         self.assertEqual(action("关闭语音唤醒"), {"action": "wakeword_off"})

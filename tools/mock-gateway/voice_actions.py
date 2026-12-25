@@ -14,7 +14,7 @@ ALLOWED_ACTIONS = {
     "session_settings", "approval_allow", "approval_deny", "wakeword_on", "wakeword_off",
     "volume_up", "volume_down", "volume_set", "prompt_current", "voice_close",
     "session_rename", "session_pin", "session_unpin", "session_archive", "session_unarchive",
-    "session_effort",
+    "session_effort", "session_model",
 }
 
 
@@ -33,6 +33,33 @@ def extract_number(text: str):
         return int(m.group(1))
     except Exception:
         return None
+
+
+def _model_list(context) -> list[dict]:
+    if not isinstance(context, dict):
+        return []
+    xs = context.get("models")
+    if isinstance(xs, list):
+        return [x for x in xs if isinstance(x, dict) and (x.get("id") or x.get("name"))]
+    return []
+
+
+def _find_model(query: str, context):
+    q = normalize(query)
+    if not q:
+        return None
+    models = _model_list(context)
+    for m in models:
+        mid = normalize(str(m.get("id") or ""))
+        name = normalize(str(m.get("name") or ""))
+        if q == mid or q == name:
+            return m
+    for m in models:
+        mid = normalize(str(m.get("id") or ""))
+        name = normalize(str(m.get("name") or ""))
+        if (mid and (q in mid or mid in q)) or (name and (q in name or name in q)):
+            return m
+    return None
 
 
 def _session_list(context) -> list[dict]:
@@ -108,6 +135,30 @@ def parse_fast_command(text: str, context: dict | None = None):
         if not has_running:
             return "现在没有正在运行的任务。", None
         return "好的，停止当前任务。", {"action": "session_cancel"}
+    # ---- model switching (DSH session model selection)
+    m = re.match(r"(?:把)?(?:当前)?(?:会话)?(?:模型)(?:切换|换|改|调|设置)(?:到|为|成|成模型)?(.+)$", t)
+    if not m:
+        m = re.match(r"(?:切换|换|更改|更换)(?:当前)?(?:会话)?模型(?:到|为|成)?(.+)$", t)
+    if m:
+        q = m.group(1).strip("：: ")
+        if not current_id:
+            return "现在不在会话里，请先打开一个会话。", None
+        if not q:
+            return "要切换到哪个模型？", None
+        models = _model_list(ctx)
+        if not models:
+            return "还没拿到模型列表，请先打开一次会话设置里的模型列表，再让我切换。", None
+        hit = _find_model(q, ctx)
+        if hit is None:
+            return "没有找到模型「%s」，可以说出更完整的模型名。" % q, None
+        name = str(hit.get("name") or hit.get("id") or q)
+        return "好的，把当前会话模型切换到%s。" % name, {
+            "action": "session_model",
+            "target": str(hit.get("id") or ""),
+            "provider": str(hit.get("provider") or ""),
+            "name": name,
+        }
+
     # ---- reasoning effort (DSH session model selection)
     m = re.search(r"(?:思考|推理)?(?:强度|深度|力度|努力程度)(?:调到|设为|设置到|设置成|改成|换到|到)?(关闭|最低|低|均衡|中|高|更高|最高|极致)", t)
     if m:

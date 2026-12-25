@@ -261,9 +261,17 @@ fun AgentApp() {
         }
     }
 
+    // Load the model catalog once after connecting so the voice assistant's
+    // context knows the available models (used for spoken model switching).
+    LaunchedEffect(store.connection) {
+        if (store.connection == ConnectionState.CONNECTED && store.models.isEmpty()) {
+            client.requestModels()
+        }
+    }
+
     // Voice assistant sees the current watch/DSH state, so it can answer about
     // approvals/running tasks/battery and act proactively instead of only chatting.
-    LaunchedEffect(screen, sessions, approvals, currentSessionId, wakeWordEnabled, lastWorkspace) {
+    LaunchedEffect(screen, sessions, approvals, currentSessionId, wakeWordEnabled, lastWorkspace, store.models) {
         val screenName = when (screen) {
             is Screen.SessionDetail -> "conversation"
             is Screen.SessionSettings -> "session_settings"
@@ -279,6 +287,18 @@ fun AgentApp() {
                     .put("working", s.state == RunState.WORKING || s.state == RunState.WAITING_APPROVAL)
             )
         }
+        val modelArr = JSONArray()
+        store.models.forEach { g ->
+            g.models.forEach { m ->
+                if (modelArr.length() < 40) {
+                    modelArr.put(
+                        JSONObject().put("id", m.id).put("name", m.name)
+                            .put("provider", g.provider)
+                            .put("efforts", JSONArray(m.efforts))
+                    )
+                }
+            }
+        }
         val bm = context.getSystemService(BatteryManager::class.java)
         val battery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
         val curTitle = sessions.firstOrNull { it.id == currentSessionId }?.title ?: ""
@@ -292,6 +312,7 @@ fun AgentApp() {
             .put("wakeword_enabled", wakeWordEnabled)
             .put("battery", battery)
             .put("sessions", listed)
+            .put("models", modelArr)
     }
 
     // Navigate to a session created by the assistant as soon as it appears in the
@@ -393,6 +414,46 @@ fun AgentApp() {
                                 val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                                 am.setStreamVolume(AudioManager.STREAM_MUSIC, (max * pct + 50) / 100, 0)
                             }
+                        }
+                    }
+                }
+                "session_model" -> {
+                    val target = a.optString("target").trim()
+                    val prov = a.optString("provider").trim()
+                    val s = sessions.firstOrNull { it.id == currentSessionId }
+                        ?: sessions.firstOrNull { it.state == RunState.WORKING || it.state == RunState.WAITING_APPROVAL }
+                    if (s != null && target.isNotBlank()) {
+                        var selectedProvider = prov
+                        var selectedModel = target
+                        var efforts: List<String> = emptyList()
+                        val group = store.models.firstOrNull { g ->
+                            (selectedProvider.isBlank() || g.provider == selectedProvider) &&
+                                g.models.any {
+                                    it.id.equals(target, ignoreCase = true) ||
+                                        it.name.equals(target, ignoreCase = true) ||
+                                        it.id.contains(target, ignoreCase = true) ||
+                                        it.name.contains(target, ignoreCase = true)
+                                }
+                        }
+                        val model = group?.models?.firstOrNull {
+                            it.id.equals(target, ignoreCase = true) ||
+                                it.name.equals(target, ignoreCase = true) ||
+                                it.id.contains(target, ignoreCase = true) ||
+                                it.name.contains(target, ignoreCase = true)
+                        }
+                        if (group != null && model != null) {
+                            selectedProvider = group.provider
+                            selectedModel = model.id
+                            efforts = model.efforts
+                        } else if (selectedProvider.isBlank()) {
+                            selectedProvider = s.provider
+                        }
+                        var effort = s.effort
+                        if (efforts.isNotEmpty() && effort.isNotBlank() && effort !in efforts) {
+                            effort = if ("medium" in efforts) "medium" else efforts.first()
+                        }
+                        if (selectedProvider.isNotBlank() && selectedModel.isNotBlank()) {
+                            client.setSessionModel(s.id, selectedProvider, selectedModel, effort)
                         }
                     }
                 }
