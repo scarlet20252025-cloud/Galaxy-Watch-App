@@ -598,23 +598,34 @@ class VoiceOrbView @JvmOverloads constructor(
             return (2f * sqrt(sq)).coerceIn(w * 0.35f, w * 0.84f)
         }
 
+        // Fixed 12sp while the subtitle fits in the available lines (4 lines on
+        // 480x480). This eliminates the jarring font-size jumps between partial
+        // updates; only genuinely long replies are shrunk to fit without truncation.
         var lines: List<WrappedLine>? = null
-        var sizeSp = 13f
+        var sizeSp = 12f
         val minSizeSp = 7.5f
-        while (sizeSp >= minSizeSp) {
-            subtitlePaint.textSize = sizeSp * density
-            val lineHeight = subtitlePaint.textSize * 1.26f
-            val candidate = wrapLinesCircular(text, top, lineHeight, ::chordWidthAt, subtitlePaint)
-            if (candidate.size * lineHeight <= availHeight) {
-                lines = candidate
-                break
+        subtitlePaint.textSize = sizeSp * density
+        val fixedLineHeight = subtitlePaint.textSize * 1.26f
+        val fixedCandidate = wrapLinesCircular(text, top, fixedLineHeight, ::chordWidthAt, subtitlePaint)
+        if (fixedCandidate.size * fixedLineHeight <= availHeight) {
+            lines = fixedCandidate
+        } else {
+            sizeSp = 11.5f
+            while (sizeSp >= minSizeSp) {
+                subtitlePaint.textSize = sizeSp * density
+                val lineHeight = subtitlePaint.textSize * 1.26f
+                val candidate = wrapLinesCircular(text, top, lineHeight, ::chordWidthAt, subtitlePaint)
+                if (candidate.size * lineHeight <= availHeight) {
+                    lines = candidate
+                    break
+                }
+                sizeSp -= 0.5f
             }
-            sizeSp -= 0.5f
-        }
-        if (lines == null) {
-            subtitlePaint.textSize = minSizeSp * density
-            val lineHeight = subtitlePaint.textSize * 1.24f
-            lines = wrapLinesCircular(text, top, lineHeight, ::chordWidthAt, subtitlePaint)
+            if (lines == null) {
+                subtitlePaint.textSize = minSizeSp * density
+                val lineHeight = subtitlePaint.textSize * 1.24f
+                lines = wrapLinesCircular(text, top, lineHeight, ::chordWidthAt, subtitlePaint)
+            }
         }
         if (lines.isEmpty()) return
 

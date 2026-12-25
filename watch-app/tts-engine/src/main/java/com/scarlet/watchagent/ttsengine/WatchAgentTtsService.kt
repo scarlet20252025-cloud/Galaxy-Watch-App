@@ -1,0 +1,217 @@
+package com.scarlet.watchagent.ttsengine
+
+import android.media.AudioFormat
+import android.speech.tts.SynthesisCallback
+import android.speech.tts.SynthesisRequest
+import android.speech.tts.TextToSpeech
+import android.speech.tts.TextToSpeechService
+import android.speech.tts.Voice
+import android.util.Log
+import com.k2fsa.sherpa.onnx.OfflineTts
+import com.k2fsa.sherpa.onnx.OfflineTtsConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
+import java.util.Locale
+
+/**
+ * WatchAgent's own Android TextToSpeech engine (separate APK so Galaxy Watch's
+ * TTS manager can select it as the default engine; a same-package service was
+ * ignored by the Samsung TTS manager).
+ *
+ * Voice: xiao_ya VITS from shared repo assets via sherpa-onnx OfflineTts.
+ * Switch:
+ *   adb shell settings put secure tts_default_synth com.scarlet.watchagent.ttsengine
+ */
+class WatchAgentTtsService : TextToSpeechService() {
+    private val initLock = Any()
+    private val synthLock = Any()
+    @Volatile private var engine: OfflineTts? = null
+    @Volatile private var failed = false
+
+    override fun onCreate() {
+        super.onCreate()
+        // Pre-load the 63 MB xiao_ya VITS model and run a tiny warm-up synthesis
+        // as soon as the engine is bound (~6s on SM-L310), so the first spoken
+        // reply is not delayed by model init / first-run graph warmup.
+        Thread({
+            val tts = ensureEngine()
+            if (tts != null) {
+                try {
+                    tts.generate("你好", 0, 1.0f)
+                    Log.i(TAG, "prewarm + warmup done")
+                } catch (t: Throwable) {
+                    Log.w(TAG, "warmup failed: ${t.message}")
+                }
+            }
+        }, "tts-prewarm").start()
+    }
+
+    private fun ensureEngine(): OfflineTts? {
+        engine?.let { return it }
+        if (failed) return null
+        synchronized(initLock) {
+            engine?.let { return it }
+            if (failed) return null
+            return try {
+                val dir = "xiao_ya"
+                val config = OfflineTtsConfig(
+                    model = OfflineTtsModelConfig(
+                        vits = OfflineTtsVitsModelConfig(
+                            model = "$dir/zh_CN-xiao_ya-medium.onnx",
+                            lexicon = "$dir/lexicon.txt",
+                            tokens = "$dir/tokens.txt",
+                        ),
+                        numThreads = 4,
+                        debug = false,
+                        provider = "cpu",
+                    ),
+                    maxNumSentences = 1,
+                    silenceScale = 0.2f,
+                )
+                val tts = OfflineTts(assets, config)
+                engine = tts
+                Log.i(TAG, "engine ready: sampleRate=${tts.sampleRate()} speakers=${tts.numSpeakers()} voices=${onGetVoices().size}")
+                tts
+            } catch (t: Throwable) {
+                failed = true
+                Log.e(TAG, "engine init failed", t)
+                null
+            }
+        }
+    }
+
+    override fun onGetLanguage(): Array<String> = arrayOf("zho", "CHN", "")
+
+    override fun onIsValidVoiceName(voiceName: String): Int {
+        return if (voiceName == VOICE_NAME) TextToSpeech.SUCCESS else TextToSpeech.ERROR
+    }
+
+    private fun languageSupport(lang: String): Int {
+        val l = lang.lowercase(Locale.ROOT)
+        return if (l == "zho" || l == "chi" || l == "zh" || l == "cmn") {
+            TextToSpeech.LANG_AVAILABLE
+        } else {
+            TextToSpeech.LANG_NOT_SUPPORTED
+        }
+    }
+
+    override fun onIsLanguageAvailable(lang: String, country: String, variant: String): Int {
+        return languageSupport(lang)
+    }
+
+    override fun onLoadLanguage(lang: String, country: String, variant: String): Int {
+        return languageSupport(lang)
+    }
+
+    override fun onGetDefaultVoiceNameFor(lang: String, country: String, variant: String): String? {
+        return if (onIsLanguageAvailable(lang, country, variant) == TextToSpeech.LANG_AVAILABLE) VOICE_NAME else null
+    }
+
+    override fun onGetVoices(): List<Voice> {
+        return listOf(
+            Voice(
+                VOICE_NAME,
+                Locale.SIMPLIFIED_CHINESE,
+                400,   // Voice.QUALITY_HIGH
+                300,   // Voice.LATENCY_NORMAL
+                false,
+                emptySet(),
+            ),
+        )
+    }
+
+    override fun onSynthesizeText(request: SynthesisRequest, callback: SynthesisCallback) {
+        val text = request.charSequenceText?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) {
+            callback.error(TextToSpeech.ERROR)
+            return
+        }
+        val tts = ensureEngine()
+        if (tts == null) {
+            callback.error(TextToSpeech.ERROR)
+            return
+        }
+        val speed = (request.speechRate / 100.0f).coerceIn(0.5f, 2.0f)
+        try {
+            synchronized(synthLock) {
+                // Slight pitch-up via resampling (compensated by slower generation)
+                // makes xiao_ya sound younger/softer, closer to the soft-child timbre.
+                val genSpeed = (speed / VOICE_PITCH).coerceIn(0.5f, 2.0f)
+                val audio = tts.generate(text, 0, genSpeed)
+                val raw = audio.samples
+                val sr = if (audio.sampleRate > 0) audio.sampleRate else tts.sampleRate()
+                if (raw.isEmpty()) {
+                    callback.error(TextToSpeech.ERROR)
+                    return
+                }
+                val samples = pitchUp(raw, VOICE_PITCH)
+                val pcm = ByteArray(samples.size * 2)
+                for (i in samples.indices) {
+                    val v = (samples[i].coerceIn(-1f, 1f) * 32767f).toInt()
+                    pcm[i * 2] = (v and 0xff).toByte()
+                    pcm[i * 2 + 1] = ((v shr 8) and 0xff).toByte()
+                }
+                if (callback.start(sr, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
+                    Log.w(TAG, "callback.start failed")
+                    return
+                }
+                val maxBuf = callback.maxBufferSize.coerceAtLeast(1024)
+                var off = 0
+                while (off < pcm.size) {
+                    val n = minOf(maxBuf, pcm.size - off)
+                    val r = callback.audioAvailable(pcm, off, n)
+                    if (r != TextToSpeech.SUCCESS) {
+                        Log.w(TAG, "audioAvailable failed=$r at $off")
+                        return
+                    }
+                    off += n
+                }
+                callback.done()
+                Log.i(TAG, "synth done chars=${text.length} samples=${samples.size} sr=$sr")
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "synth failed", t)
+            try {
+                callback.error(TextToSpeech.ERROR)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Pitch shift by resampling (also compensates length via genSpeed above). */
+    private fun pitchUp(src: FloatArray, factor: Float): FloatArray {
+        if (factor == 1f || src.isEmpty()) return src
+        val outLen = (src.size / factor).toInt().coerceAtLeast(1)
+        val out = FloatArray(outLen)
+        val last = src.size - 1
+        for (i in 0 until outLen) {
+            val pos = i * factor
+            val i0 = pos.toInt().coerceAtMost(last)
+            val i1 = (i0 + 1).coerceAtMost(last)
+            val frac = pos - i0
+            out[i] = src[i0] + (src[i1] - src[i0]) * frac
+        }
+        return out
+    }
+
+    override fun onStop() {
+        // Synthesis is short and synchronous; nothing queued to cancel.
+    }
+
+    override fun onDestroy() {
+        engine?.let {
+            try {
+                it.release()
+            } catch (_: Exception) {
+            }
+        }
+        engine = null
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "WatchAgentTts"
+        private const val VOICE_PITCH = 1.10f
+        const val VOICE_NAME = "zh-CN-xiaoya"
+    }
+}
