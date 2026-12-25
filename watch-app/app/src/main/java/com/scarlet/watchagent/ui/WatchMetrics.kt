@@ -40,7 +40,7 @@ fun watchMetrics(): WatchMetrics {
     val round = (cfg.screenLayout and Configuration.SCREENLAYOUT_ROUND_MASK) == Configuration.SCREENLAYOUT_ROUND_YES
     val scale = (w / 240f).coerceIn(0.8f, 1.3f)
     fun sz(dp: Float): Float = dp * scale
-    val button = max(sz(34f), 34f)
+    val button = max(sz(36f), 36f)
     val radius = min(w, h) / 2f - 4f
     val headerHalf = button + sz(48f) / 2f
     val headerTop = if (round) {
@@ -67,7 +67,7 @@ fun watchMetrics(): WatchMetrics {
     // The input row itself must sit above the curved bottom bezel. Even without
     // a model footer, leaving ~40dp below the row is what keeps the composer
     // wide enough (circle chord) and stops the mic/send buttons being clipped.
-    val bottomGap = sz(40f)
+    val bottomGap = sz(36f)
     val inputBottom = h - bottomGap
     val composerWidth = min(sz(176f), w - 2f * insetForBand(inputBottom - inputHeight, inputBottom))
     val modelWidth = sz(80f)

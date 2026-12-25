@@ -48,7 +48,7 @@ fun DeepSeaBackground(modifier: Modifier = Modifier) {
         val glow = Offset(w * 0.80f, h * 0.14f)
         drawCircle(
             Brush.radialGradient(
-                colors = listOf(Color(0x5557C8F0), Color(0x1F2A7FA8), Color.Transparent),
+                colors = listOf(Color(0x3D4FC3EE), Color(0x142A7FA8), Color.Transparent),
                 center = glow,
                 radius = w * 0.62f,
             ),
@@ -65,21 +65,6 @@ fun DeepSeaBackground(modifier: Modifier = Modifier) {
             radius = w * 0.46f,
             center = Offset(w * 0.5f, h * 0.52f),
         )
-        // faint whale-tail arcs around lower center
-        val cx = w * 0.5f
-        val cy = h * 0.70f
-        for ((k, alpha) in listOf(0 to 0x1F8ACDFF, 1 to 0x146EC5FF)) {
-            val tail = Path().apply {
-                val r = w * (0.16f + k * 0.09f)
-                moveTo(cx, cy + r * 0.12f)
-                cubicTo(cx - r * 0.15f, cy - r * 0.45f, cx - r * 0.95f, cy - r * 0.55f, cx - r * 1.05f, cy - r * 0.20f)
-                cubicTo(cx - r * 0.62f, cy - r * 0.28f, cx - r * 0.24f, cy - r * 0.05f, cx, cy + r * 0.55f)
-                cubicTo(cx + r * 0.24f, cy - r * 0.05f, cx + r * 0.62f, cy - r * 0.28f, cx + r * 1.05f, cy - r * 0.20f)
-                cubicTo(cx + r * 0.95f, cy - r * 0.55f, cx + r * 0.15f, cy - r * 0.45f, cx, cy + r * 0.12f)
-                close()
-            }
-            drawPath(tail, color = Color(alpha), style = Stroke(width = 1.2.dp.toPx()))
-        }
         // wave lines near the bottom
         for (k in 0..2) {
             val yBase = h * (0.86f + k * 0.04f)
@@ -106,13 +91,13 @@ fun DeepSeaBackground(modifier: Modifier = Modifier) {
             }
             drawLine(
                 color = when {
-                    quarter -> Color(0xCCF0BD72)
-                    long -> Color(0x806EC5FF)
-                    else -> Color(0x3D6EC5FF)
+                    quarter -> Color(0x99F0BD72)
+                    long -> Color(0x666EC5FF)
+                    else -> Color(0x2E6EC5FF)
                 },
                 start = Offset(w * 0.5f + x * rim, h * 0.5f + y * rim),
                 end = Offset(w * 0.5f + x * (rim - len), h * 0.5f + y * (rim - len)),
-                strokeWidth = if (quarter) 1.5.dp.toPx() else 1.dp.toPx(),
+                strokeWidth = if (quarter) 1.dp.toPx() else 1.dp.toPx(),
                 cap = StrokeCap.Round,
             )
         }
