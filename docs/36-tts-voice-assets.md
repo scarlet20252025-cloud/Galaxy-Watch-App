@@ -101,6 +101,26 @@ LocalTts: utterance done            20:41:29.935
 - 结果：唤醒到应答播完约 **0.93s**（此前 1.71s，节省约 0.8s）；其中 PCM 本身 0.61s，剩余为系统 TTS 播放调度开销。预热日志 `prewarm + warmup done; ack cached samples=13440 sr=22050`。
 - 注意：仅对 Android TTS 请求的精确文本 `我在` 且 speechRate=1.0 生效；其它文本走原有分句流式合成。
 
+### 3.4 音色接近 soft-child：用基频匹配把 VOICE_PITCH 调到 1.20（2026-12-25 20:42）
+
+- 用自相关法测基频（F0）与频谱质心：`soft-child-design-2.wav`（24k，4.4s）F0 中位数 **326.5 Hz**、
+  p25/p75 = 286.6/362.3 Hz、质心 2267；xiao_ya 基准（22.05k，三句合成）F0 中位数 **268.9 Hz**、
+  p25/p75 = 218.3/324.3 Hz、质心 2162。
+- 对 xiao_ya 输出做不同重采样倍率，F0 中位数随之变化：
+
+| VOICE_PITCH | F0 中位数 | p25 | p75 | 频谱质心 |
+|---|---|---|---|---|
+| 1.00 | 268.9 | 218.3 | 324.3 | 2162 |
+| 1.10（旧） | 298.0 | 239.7 | 355.6 | 2073 |
+| **1.20（新）** | **329.1** | 268.9 | 386.8 | 2189 |
+| 1.25 | 341.9 | 275.6 | 400.9 | 2246 |
+
+- 参考文本 xiao_ya 原速合成 4.52s，与 soft-child 4.4s 语速接近；**选 1.20**（F0 中位数最接近 326.5，
+  质心也更接近参考）写入 `WatchAgentTtsService.VOICE_PITCH`。`genSpeed=speed/VOICE_PITCH` 保证语速不变。
+- 仍是“变调近似”，不是声纹克隆；真正克隆需要训练/蒸馏小模型（见 docs/29）。
+- 重新构建/安装 `tts-engine-debug.apk` 后日志：`engine ready ...`、
+  `prewarm + warmup done; ack cached samples=14004 sr=22050`，`tts_default_synth` 仍为自建引擎。
+
 ## 4. 当前语音链路
 
 - PC 不做 TTS（网关 `--tts-backend none`）；手表 `LocalTts.kt` 调系统 `TextToSpeech`，默认引擎已切**自建 `com.scarlet.watchagent.ttsengine`**（xiao_ya 模型 + 1.10 变调近似 soft-child；预热 + 启动绑定 + 分句流式）；实测 `LocalTts: TTS ready: engine=com.scarlet.watchagent.ttsengine lang=0 voices=1`、`WatchAgentTts: synth done ... first_ms=...`。外部 sherpa TTS 引擎 APK 仍保留作回退。

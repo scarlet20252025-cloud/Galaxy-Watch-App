@@ -294,7 +294,9 @@ class WatchAgentTtsService : TextToSpeechService() {
     companion object {
         private const val TAG = "WatchAgentTts"
         private const val ACK_TEXT = "我在"
-        private const val VOICE_PITCH = 1.10f
+        // soft-child-design-2 reference median F0 ≈326 Hz; xiao_ya base ≈269 Hz.
+        // A 1.20 resampling factor gives ≈329 Hz median (closest, measured 2026-12-25).
+        private const val VOICE_PITCH = 1.20f
         const val VOICE_NAME = "zh-CN-xiaoya"
     }
 }
