@@ -15,6 +15,10 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        ndk {
+            // sherpa-onnx AAR ships all ABIs; the watch is 32-bit armeabi-v7a only.
+            abiFilters += "armeabi-v7a"
+        }
     }
 
     buildTypes {
@@ -35,6 +39,9 @@ android {
     buildFeatures {
         compose = true
     }
+    androidResources {
+        noCompress += "onnx"
+    }
 }
 
 dependencies {
@@ -45,4 +52,5 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.wear.watchface:watchface-complications-data-source-ktx:1.2.1")
+    implementation(files("libs/sherpa-onnx-2.0.4.aar"))
 }

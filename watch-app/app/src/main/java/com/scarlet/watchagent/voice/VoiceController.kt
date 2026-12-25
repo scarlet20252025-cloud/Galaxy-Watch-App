@@ -83,13 +83,14 @@ class VoiceController(
         }
     }
 
-    fun start(sessionId: String = "") {
+    fun start(sessionId: String = "", autoStopMs: Long = 0L) {
         if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) return
         localTts.stop()
         stopRequested = false
         bytesSent = 0
         this.sessionId = sessionId
         turnId = UUID.randomUUID().toString()
+        val autoStopToken = turnId
         post(VoiceUiState(phase = VoicePhase.CONNECTING, label = "连接语音…"))
         val request = try {
             Request.Builder().url(voiceUrl()).build()
@@ -98,6 +99,15 @@ class VoiceController(
             return
         }
         socket = http.newWebSocket(request, listener)
+        if (autoStopMs > 0) {
+            // Wake-word triggered recording has no press/release gesture; stop it
+            // automatically after a short command window (or on the next tap).
+            main.postDelayed({
+                if (turnId == autoStopToken && (phase == VoicePhase.CONNECTING || phase == VoicePhase.RECORDING)) {
+                    stop()
+                }
+            }, autoStopMs)
+        }
     }
 
     fun stop() {

@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -58,9 +59,11 @@ import com.scarlet.watchagent.network.AgentClient
 import com.scarlet.watchagent.network.AgentRuntime
 import com.scarlet.watchagent.network.AgentStore
 import com.scarlet.watchagent.network.ConnectionState
+import com.scarlet.watchagent.service.WakeWordService
 import com.scarlet.watchagent.voice.VoiceController
 import com.scarlet.watchagent.voice.VoicePhase
 import com.scarlet.watchagent.voice.VoiceUiState
+import com.scarlet.watchagent.voice.WakeWordBus
 
 private val Bg = WatchColors.Background
 private val CardBg = WatchColors.Surface
@@ -102,7 +105,19 @@ fun AgentApp() {
     val store = remember { AgentRuntime.store }
     val client = remember { AgentRuntime.client }
     var voiceState by remember { mutableStateOf(VoiceUiState()) }
-    val voice = remember { VoiceController(context) { voiceState = it } }
+    val voice = remember {
+        VoiceController(context) { state ->
+            voiceState = state
+            WakeWordBus.voiceActive = state.phase != VoicePhase.IDLE
+        }
+    }
+    var currentSessionId by remember { mutableStateOf("") }
+    var wakeWordEnabled by remember {
+        mutableStateOf(
+            context.getSharedPreferences(WakeWordService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                .getBoolean(WakeWordService.PREF_WAKE_WORD, false),
+        )
+    }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         voiceState = if (granted) {
             VoiceUiState(label = "麦克风已授权，请按住说话")
@@ -125,7 +140,20 @@ fun AgentApp() {
     val sessions = store.sessions
     val approvals = store.approvals
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
-    BackHandler(enabled = screen != Screen.Home) { screen = Screen.Home }
+    BackHandler(enabled = screen != Screen.Home) {
+        screen = Screen.Home
+        currentSessionId = ""
+    }
+    LaunchedEffect(Unit) {
+        WakeWordBus.events.collect { keyword ->
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                voiceState = VoiceUiState(phase = VoicePhase.ERROR, label = "已唤醒，但缺麦克风权限")
+            } else if (voiceState.phase == VoicePhase.IDLE || voiceState.phase == VoicePhase.ERROR) {
+                voiceState = VoiceUiState(label = "已唤醒：$keyword")
+                voice.start(currentSessionId, autoStopMs = 6000L)
+            }
+        }
+    }
 
     MaterialTheme {
         when (val current = screen) {
@@ -137,6 +165,7 @@ fun AgentApp() {
                 onOpenSession = { id ->
                     voice.stop()
                     voiceState = VoiceUiState()
+                    currentSessionId = id
                     screen = Screen.SessionDetail(id)
                 },
                 onOpenApprovals = { screen = Screen.Approvals },
@@ -147,6 +176,7 @@ fun AgentApp() {
                 connection = store.connection,
                 statusLine = store.statusLine,
                 endpoint = store.endpoint,
+                wakeWordEnabled = wakeWordEnabled,
                 onBack = { screen = Screen.Home },
                 onReconnect = { client.reconnect() },
                 onDisconnect = { client.disconnect() },
@@ -154,6 +184,27 @@ fun AgentApp() {
                     store.updateEndpoint(url)
                     AgentRuntime.saveEndpoint(url)
                     client.reconnect()
+                },
+                onToggleWakeWord = { enabled ->
+                    wakeWordEnabled = enabled
+                    context.getSharedPreferences(WakeWordService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                        .edit().putBoolean(WakeWordService.PREF_WAKE_WORD, enabled).apply()
+                    if (enabled) {
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                            try {
+                                WakeWordService.start(context)
+                                voiceState = VoiceUiState(label = "语音唤醒已开启，请说“你好小智”")
+                            } catch (e: Exception) {
+                                voiceState = VoiceUiState(phase = VoicePhase.ERROR, label = "无法开启语音唤醒：${e.message}")
+                            }
+                        } else {
+                            voiceState = VoiceUiState(phase = VoicePhase.ERROR, label = "语音唤醒需要麦克风权限")
+                            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    } else {
+                        WakeWordService.stop(context)
+                        voiceState = VoiceUiState(label = "语音唤醒已关闭")
+                    }
                 },
             )
 
@@ -733,10 +784,12 @@ private fun SettingsScreen(
     connection: ConnectionState,
     statusLine: String,
     endpoint: String,
+    wakeWordEnabled: Boolean,
     onBack: () -> Unit,
     onReconnect: () -> Unit,
     onDisconnect: () -> Unit,
     onUseEndpoint: (String) -> Unit,
+    onToggleWakeWord: (Boolean) -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
     Box(Modifier.fillMaxSize().background(WatchColors.backgroundBrush())) {
@@ -800,6 +853,29 @@ private fun SettingsScreen(
                 ) {
                     Text("PC 热点局域网", color = TextPrimary, fontSize = 12.sp)
                     Text("ws://192.168.137.1:8765/ws/agent", color = TextMuted, fontSize = 10.sp)
+                }
+            }
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CardBg)
+                        .clickable { onToggleWakeWord(!wakeWordEnabled) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("语音唤醒", color = TextPrimary, fontSize = 12.sp)
+                        Text(
+                            if (wakeWordEnabled) "已开启" else "已关闭",
+                            color = if (wakeWordEnabled) Accent else TextMuted,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Text("本地 KWS：你好小智 / 小智小智 / 你好肥鱼；常驻麦克风，较耗电", color = TextMuted, fontSize = 9.sp)
                 }
             }
             item {

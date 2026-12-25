@@ -1,0 +1,232 @@
+package com.scarlet.watchagent.service
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.IBinder
+import android.os.VibrationEffect
+import android.os.VibratorManager
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.scarlet.watchagent.MainActivity
+import com.scarlet.watchagent.R
+import com.scarlet.watchagent.voice.KwsEngine
+import com.scarlet.watchagent.voice.WakeWordBus
+
+/**
+ * Always-on local KWS. START ONLY FROM A VISIBLE ACTIVITY (Android 14+ rule:
+ * microphone FGS cannot be started from the background). Returns START_NOT_STICKY
+ * so the system never restarts it without a visible Activity.
+ */
+class WakeWordService : Service() {
+    @Volatile private var running = false
+    private var worker: Thread? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "语音唤醒", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "本地唤醒词监听（麦克风常驻）"
+                setShowBadge(false)
+                enableVibration(false)
+                setSound(null, null)
+            }
+        )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        startAsForeground("正在加载唤醒模型…")
+        if (!running) {
+            running = true
+            worker = Thread({ listenLoop() }, "kws-listener").also { it.start() }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        running = false
+        worker?.interrupt()
+        worker = null
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun listenLoop() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            Log.w(TAG, "RECORD_AUDIO not granted; stop")
+            stopSelf()
+            return
+        }
+        val engine = KwsEngine(this)
+        try {
+            engine.init()
+        } catch (t: Throwable) {
+            Log.e(TAG, "KwsEngine init failed", t)
+            stopSelf()
+            return
+        }
+        val buf = ShortArray(1600) // 100 ms @ 16 kHz
+        var cooldownUntil = 0L
+        try {
+            while (running) {
+                // Do not open the mic while a voice turn owns it (VoiceController / TTS playback).
+                if (WakeWordBus.voiceActive || System.currentTimeMillis() < cooldownUntil) {
+                    Thread.sleep(150)
+                    continue
+                }
+                val recorder = openRecorder()
+                if (recorder == null) {
+                    Thread.sleep(1000)
+                    continue
+                }
+                updateNotification("正在监听唤醒词…")
+                var hit: String? = null
+                try {
+                    recorder.startRecording()
+                    while (running && !WakeWordBus.voiceActive) {
+                        val n = recorder.read(buf, 0, buf.size)
+                        if (n <= 0) continue
+                        val k = engine.accept(buf, n)
+                        if (k != null) {
+                            hit = k
+                            break
+                        }
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "listen loop error: ${t.message}")
+                    Thread.sleep(500)
+                } finally {
+                    try { recorder.stop() } catch (_: Exception) {}
+                    try { recorder.release() } catch (_: Exception) {}
+                }
+                if (hit != null) {
+                    Log.i(TAG, "wake word: $hit")
+                    WakeWordBus.emit(hit)
+                    vibrate()
+                    updateNotification("已唤醒：$hit")
+                    cooldownUntil = System.currentTimeMillis() + COOLDOWN_MS
+                }
+            }
+        } catch (_: InterruptedException) {
+        } finally {
+            engine.release()
+        }
+    }
+
+    private fun openRecorder(): AudioRecord? {
+        val min = AudioRecord.getMinBufferSize(
+            KwsEngine.SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        val rec = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                KwsEngine.SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(min * 2, 6400),
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "AudioRecord create failed: ${t.message}")
+            return null
+        }
+        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+            rec.release()
+            return null
+        }
+        return rec
+    }
+
+    private fun vibrate() {
+        try {
+            val vibrator = getSystemService(VibratorManager::class.java)?.defaultVibrator
+            vibrator?.vibrate(VibrationEffect.createOneShot(60, VibrationEffect.DEFAULT_AMPLITUDE))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val open = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setContentTitle("语音唤醒")
+            .setContentText(text)
+            .setOngoing(true)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setContentIntent(open)
+            .build()
+    }
+
+    private fun startAsForeground(text: String) {
+        try {
+            startForeground(
+                NOTIFICATION_ID,
+                buildNotification(text),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            )
+        } catch (t: Throwable) {
+            Log.e(TAG, "startForeground failed: ${t.message}")
+            stopSelf()
+        }
+    }
+
+    private fun updateNotification(text: String) {
+        try {
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID, buildNotification(text))
+        } catch (_: Exception) {
+        }
+    }
+
+    companion object {
+        private const val TAG = "WakeWordService"
+        private const val CHANNEL_ID = "wake_word"
+        private const val NOTIFICATION_ID = 1002
+        private const val COOLDOWN_MS = 3000L
+        const val ACTION_STOP = "com.scarlet.watchagent.action.STOP_WAKE_WORD"
+        const val PREFS_NAME = "agent_runtime"
+        const val PREF_WAKE_WORD = "wakeword_enabled"
+
+        /** MUST be called while an Activity of this app is visible (Android 14+). */
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, WakeWordService::class.java),
+            )
+        }
+
+        fun stop(context: Context) {
+            try {
+                context.stopService(Intent(context, WakeWordService::class.java))
+            } catch (_: Exception) {
+            }
+        }
+    }
+}
