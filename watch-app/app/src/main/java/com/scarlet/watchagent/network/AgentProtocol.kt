@@ -139,12 +139,15 @@ object AgentProtocol {
             .put("payload", JSONObject().put("session_id", sessionId))
             .toString()
 
-    fun sessionCreate(): String =
-        JSONObject()
+    fun sessionCreate(workspace: String = ""): String {
+        val payload = JSONObject()
+        if (workspace.isNotBlank()) payload.put("workspace", workspace)
+        return JSONObject()
             .put("v", 1)
             .put("type", "session.create")
-            .put("payload", JSONObject())
+            .put("payload", payload)
             .toString()
+    }
 
     fun sessionModel(sessionId: String, provider: String, model: String, effort: String = ""): String =
         JSONObject()

@@ -339,8 +339,15 @@ class Gateway:
                     await asyncio.to_thread(self.dsh.cancel_session, sid)
                     log("dsh cancel sent:", sid)
                 elif typ == "session.create":
-                    new_sid = await asyncio.to_thread(self.dsh.create_session)
-                    log("dsh session created:", new_sid)
+                    workspace = str(payload.get("workspace") or payload.get("cwd") or "").strip()
+                    try:
+                        new_sid = await asyncio.to_thread(self.dsh.create_session, workspace)
+                    except TypeError:
+                        new_sid = await asyncio.to_thread(self.dsh.create_session)
+                    ws_name = workspace
+                    if ws_name and (("\\" in ws_name) or ("/" in ws_name)):
+                        ws_name = ws_name.replace("\\", "/").rstrip("/").split("/")[-1]
+                    log("dsh session created:", new_sid, "workspace=", ws_name or "(default)")
                     payload = dict(payload)
                     payload["session_id"] = new_sid
                     if new_sid:
@@ -348,7 +355,7 @@ class Gateway:
                         # new session immediately, before the next DSH poll arrives.
                         self.seq += 1
                         placeholder = {
-                            "id": new_sid, "title": "新会话", "workspace": "",
+                            "id": new_sid, "title": "新会话", "workspace": ws_name,
                             "state": "idle", "preview": "点击查看会话",
                             "updated_at": time.strftime("%H:%M"), "pending_approvals": 0,
                             "has_more": False, "before_seq": 0, "pinned": False, "archived": False,

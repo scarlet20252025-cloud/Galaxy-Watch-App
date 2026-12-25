@@ -289,12 +289,12 @@ class AgentClient(
         }
     }
 
-    fun createSession() {
+    fun createSession(workspace: String = "") {
         val ws = socket ?: return
         main.post {
             try {
-                ws.send(AgentProtocol.sessionCreate())
-                store.logDiagnostic("session.create sent")
+                ws.send(AgentProtocol.sessionCreate(workspace))
+                store.logDiagnostic("session.create sent workspace=${workspace.ifBlank { "(default)" }}")
             } catch (_: Exception) {
             }
         }

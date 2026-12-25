@@ -13,6 +13,7 @@ ALLOWED_ACTIONS = {
     "navigate", "session_open", "session_current", "session_new", "session_cancel",
     "session_settings", "approval_allow", "approval_deny", "wakeword_on", "wakeword_off",
     "volume_up", "volume_down", "volume_set", "prompt_current", "voice_close",
+    "session_rename", "session_pin", "session_unpin", "session_archive", "session_unarchive",
 }
 
 
@@ -77,6 +78,8 @@ def parse_fast_command(text: str, context: dict | None = None):
     # ---- navigation
     if re.fullmatch(r"(回到|回|打开|去)?(首页|主页|主界面|会话列表|会话页)", t) or t in ("回首页", "回主页", "返回首页", "返回主页"):
         return "好的，回到首页。", {"action": "navigate", "target": "home"}
+    if re.fullmatch(r"(返回|返回上一页|后退|上一页)(吧|啊)?", t):
+        return "好的，返回。", {"action": "navigate", "target": "back"}
     if re.fullmatch(r"(打开|去|进入|跳到)?(系统)?设置(页)?", t) or t in ("打开连接设置", "连接设置"):
         return "好的，打开设置。", {"action": "navigate", "target": "settings"}
     if re.fullmatch(r"(打开|去|进入|查看|看看|看)?(待审批|审批中心|审批列表|审批)(页)?", t):
@@ -93,12 +96,44 @@ def parse_fast_command(text: str, context: dict | None = None):
         return "好的，已拒绝。", {"action": "approval_deny"}
 
     # ---- session lifecycle
+    m = re.match(r"(?:在)?工作区(.+?)(?:里|中|下)?(?:新建|创建|开)(?:一个|个)?(?:新的?)?(?:会话|对话)(吧|啊)?$", t)
+    if m:
+        ws = m.group(1).strip("：: ")
+        if ws:
+            return "好的，在工作区%s新建会话。" % ws, {"action": "session_new", "target": ws}
     if re.fullmatch(r"(新建|创建|开)(一个|个)?(新的?)?(会话|对话)(吧|啊)?", t):
         return "好的，新建一个会话。", {"action": "session_new"}
     if re.fullmatch(r"(停止|停下|停一下|停止生成|停止任务|停止当前任务|取消当前任务)(吧|啊)?", t):
         if not has_running:
             return "现在没有正在运行的任务。", None
         return "好的，停止当前任务。", {"action": "session_cancel"}
+    # ---- current session management (rename / pin / archive)
+    m = re.match(r"(?:把)?(?:当前)?(?:会话|对话)(?:重命名为|重命名成|重命名|改名为|改名成|改名|名字改成|命名为|改成)(.+)$", t)
+    if not m:
+        m = re.match(r"(?:重命名为|重命名|改名为|改名)(?:当前)?(?:会话|对话)?(?:为|成)?(.+)$", t)
+    if m:
+        title = m.group(1).strip("：: ")
+        if not current_id:
+            return "现在不在会话里，请先打开一个会话。", None
+        if not title:
+            return "要改成什么名字？", None
+        return "好的，把当前会话改名为%s。" % title, {"action": "session_rename", "text": title}
+    if re.fullmatch(r"(?:把)?(?:当前)?(?:会话|对话)置顶(吧|啊)?", t) or re.fullmatch(r"置顶(?:当前)?(?:会话|对话)(吧|啊)?", t):
+        if not current_id:
+            return "现在不在会话里，请先打开一个会话。", None
+        return "好的，置顶当前会话。", {"action": "session_pin"}
+    if re.fullmatch(r"(?:取消|解除)(?:当前)?(?:会话|对话)?置顶(?:当前)?(?:会话|对话)?(吧|啊)?", t) or re.fullmatch(r"(?:把)?(?:当前)?(?:会话|对话)(?:取消|解除)置顶(吧|啊)?", t):
+        if not current_id:
+            return "现在不在会话里，请先打开一个会话。", None
+        return "好的，取消置顶。", {"action": "session_unpin"}
+    if re.fullmatch(r"(?:把)?(?:当前)?(?:会话|对话)归档(吧|啊)?", t) or re.fullmatch(r"归档(?:当前)?(?:会话|对话)(吧|啊)?", t):
+        if not current_id:
+            return "现在不在会话里，请先打开一个会话。", None
+        return "好的，归档当前会话。", {"action": "session_archive"}
+    if re.fullmatch(r"(?:恢复归档|取消归档|恢复)(?:当前)?(?:会话|对话)?(吧|啊)?", t) or re.fullmatch(r"(?:把)?(?:当前)?(?:会话|对话)(?:恢复归档|取消归档)(吧|啊)?", t):
+        if not current_id:
+            return "现在不在会话里，请先打开一个会话。", None
+        return "好的，恢复归档。", {"action": "session_unarchive"}
     if re.fullmatch(r"(打开)?(当前)?(会话设置|聊天设置)(吧|啊)?", t):
         if not current_id:
             return "现在不在会话里，请先打开一个会话。", None

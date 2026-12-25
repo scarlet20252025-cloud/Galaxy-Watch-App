@@ -54,10 +54,17 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7002)
             return
         }
-        try {
-            VoiceRuntime.startQuickVoice(applicationContext)
-        } catch (_: Exception) {
-        }
+        // Let AgentApp publish the first watch/DSH context snapshot so the
+        // assistant's proactive hints and state answers are populated even on a
+        // cold quick-voice launch.
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                try {
+                    VoiceRuntime.startQuickVoice(applicationContext)
+                } catch (_: Exception) {
+                }
+            }
+        }, 350L)
     }
 
     /** `am start ... --es debug_tts "文本"` works both cold and while already running. */

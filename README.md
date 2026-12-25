@@ -116,3 +116,4 @@
 | [docs/52-aap-style-incremental-sync.md](docs/52-aap-style-incremental-sync.md) | 借鉴 Agents Anywhere：watch.session 订阅、会话增量投影、按订阅者过滤 message.upsert |
 | [docs/53-voice-native-upgrades.md](docs/53-voice-native-upgrades.md) | 会话内语音输入（转写→草稿→DSH 发送）与语音助手严格区分；助手控制手表/DSH、动态多行输入框与动效 |
 | [docs/54-proactive-control-and-session-nav.md](docs/54-proactive-control-and-session-nav.md) | 自适应输入框（默认贴底单行→长文本平滑展开）、新建会话即时进入、首页/浮层主动提示、LLM watch_action 回归 |
+| [docs/55-proactive-banner-workspaces.md](docs/55-proactive-banner-workspaces.md) | 工作区折叠、按工作区新建会话、主动通知横幅、会话管理语音动作（重命名/置顶/归档/返回） |

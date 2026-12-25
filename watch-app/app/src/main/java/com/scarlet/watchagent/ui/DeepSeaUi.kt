@@ -186,6 +186,14 @@ fun GlyphIcon(
                     drawPath(path, tint, style = Stroke(width = sw, cap = StrokeCap.Round))
                     line(0.45f, 0.56f, 0.86f, 0.18f)
                 }
+                "down" -> {
+                    line(0.24f, 0.40f, 0.50f, 0.66f)
+                    line(0.50f, 0.66f, 0.76f, 0.40f)
+                }
+                "up" -> {
+                    line(0.24f, 0.62f, 0.50f, 0.36f)
+                    line(0.50f, 0.36f, 0.76f, 0.62f)
+                }
                 "stop" -> {
                     drawRoundRect(tint, Offset(0.28f * w, 0.28f * h), Size(0.44f * w, 0.44f * h), CornerRadius(w * 0.06f, w * 0.06f))
                 }

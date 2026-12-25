@@ -82,8 +82,33 @@ class DshRelayClient:
     def cancel(self, sid):
         return self.post("/api/cancel", {"sessionId": sid})
 
-    def create_session(self):
-        return self.post("/api/create", {})
+    def _resolve_workspace_cwd(self, workspace):
+        """Map a workspace display name (project) to its DSH cwd path."""
+        ws = str(workspace or "").strip()
+        if not ws:
+            return ""
+        if ("\\" in ws) or ("/" in ws) or (len(ws) > 2 and ws[1] == ":"):
+            return ws
+        try:
+            rows = (self.get_sessions() or {}).get("sessions") or []
+        except Exception:
+            rows = []
+        for row in rows:
+            cwd = str(row.get("cwd") or "")
+            project = str(row.get("project") or "")
+            if cwd and (project == ws or cwd.replace("\\", "/").rstrip("/").split("/")[-1] == ws):
+                return cwd
+        return ""
+
+    def create_session(self, workspace=""):
+        ws = str(workspace or "").strip()
+        if not ws:
+            return self.post("/api/create", {})
+        cwd = self._resolve_workspace_cwd(ws)
+        if cwd:
+            return self.post("/api/create", {"cwd": cwd})
+        # Fall back to workspaceId if the relay/DSH accepts it.
+        return self.post("/api/create", {"workspaceId": ws})
 
     def set_model(self, sid, provider, model, effort=""):
         body = {"sessionId": sid, "provider": provider, "model": model}
@@ -405,10 +430,11 @@ class DshBridge:
                     activity = "正在回复…"
                 else:
                     activity = "正在处理…"
+            created_ws = getattr(self, "_created_workspace", {}).get(sid, "")
             sessions.append({
                 "id": sid,
                 "title": "新会话" if s.get("blank") else str(s.get("title") or "未命名会话")[:80],
-                "workspace": str(s.get("project") or s.get("cwd") or ""),
+                "workspace": str(s.get("project") or s.get("cwd") or created_ws or ""),
                 "state": state,
                 "preview": last_preview or (
                     str(s.get("model") or "").strip() or "点击查看会话"),
@@ -522,15 +548,21 @@ class DshBridge:
         self.client.cancel(sid)
         return True
 
-    def create_session(self):
-        result = self.client.create_session()
+    def create_session(self, workspace=""):
+        result = self.client.create_session(workspace)
         sid = str(result.get("sessionId") or result.get("session_id") or result.get("id") or "")
         if sid:
             if sid in self._created_sessions:
                 self._created_sessions.remove(sid)
             self._created_sessions.insert(0, sid)
             self._created_sessions = self._created_sessions[:5]
-            self.log("DSH session created (visible until first message):", sid)
+            ws = str(workspace or "")
+            if ws and (("\\" in ws) or ("/" in ws)):
+                ws = ws.replace("\\", "/").rstrip("/").split("/")[-1]
+            self._created_workspace = getattr(self, "_created_workspace", {})
+            if ws:
+                self._created_workspace[sid] = ws
+            self.log("DSH session created (visible until first message):", sid, "workspace=", ws or "(default)")
         return sid
 
     def set_model(self, sid, provider, model, effort=""):

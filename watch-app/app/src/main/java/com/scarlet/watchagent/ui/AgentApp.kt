@@ -52,6 +52,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.rememberCoroutineScope
@@ -122,6 +123,8 @@ private sealed interface Screen {
     data object Settings : Screen
 }
 
+private data class ProactiveNotice(val text: String, val target: Screen, val sessionId: String = "")
+
 private fun connectionColor(state: ConnectionState): Color = when (state) {
     ConnectionState.CONNECTED -> Green
     ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> Amber
@@ -142,7 +145,13 @@ fun AgentApp() {
     val store = remember { AgentRuntime.store }
     val client = remember { AgentRuntime.client }
     val voiceState by VoiceRuntime.state.collectAsState()
+    val gm = watchMetrics()
     var currentSessionId by remember { mutableStateOf("") }
+    var lastWorkspace by remember { mutableStateOf("") }
+    var proactiveNotice by remember { mutableStateOf<ProactiveNotice?>(null) }
+    var proactiveSeq by remember { mutableStateOf(0) }
+    var lastPendingCount by remember { mutableStateOf<Int?>(null) }
+    var lastWorkingIds by remember { mutableStateOf<Set<String>?>(null) }
     var wakeWordEnabled by remember {
         mutableStateOf(
             context.getSharedPreferences(WakeWordService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
@@ -204,6 +213,23 @@ fun AgentApp() {
     val onVoiceHoldEnd: () -> Unit = { VoiceRuntime.stop() }
     val sessions = store.sessions
     val approvals = store.approvals
+    // Workspace-scoped session creation: prefer the open session's workspace,
+    // otherwise the last used one, otherwise the first non-archived workspace.
+    val defaultWorkspace: () -> String = {
+        sessions.firstOrNull { it.id == currentSessionId }?.workspace?.takeIf { it.isNotBlank() }
+            ?: lastWorkspace.takeIf { it.isNotBlank() }
+            ?: sessions.firstOrNull { !it.archived && it.workspace.isNotBlank() }?.workspace
+            ?: ""
+    }
+    val createSessionHere: (String) -> Unit = { ws ->
+        val target = ws.trim().ifBlank { defaultWorkspace() }
+        if (target.isNotBlank()) lastWorkspace = target
+        client.createSession(target)
+    }
+    LaunchedEffect(currentSessionId, sessions.size) {
+        sessions.firstOrNull { it.id == currentSessionId }?.workspace?.takeIf { it.isNotBlank() }
+            ?.let { lastWorkspace = it }
+    }
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     BackHandler(enabled = screen != Screen.Home) {
         screen = when (val cur = screen) {
@@ -235,7 +261,7 @@ fun AgentApp() {
 
     // Voice assistant sees the current watch/DSH state, so it can answer about
     // approvals/running tasks/battery and act proactively instead of only chatting.
-    LaunchedEffect(screen, sessions, approvals, currentSessionId, wakeWordEnabled) {
+    LaunchedEffect(screen, sessions, approvals, currentSessionId, wakeWordEnabled, lastWorkspace) {
         val screenName = when (screen) {
             is Screen.SessionDetail -> "conversation"
             is Screen.SessionSettings -> "session_settings"
@@ -258,6 +284,7 @@ fun AgentApp() {
             .put("screen", screenName)
             .put("session_id", currentSessionId)
             .put("session_title", curTitle)
+            .put("workspace", sessions.firstOrNull { it.id == currentSessionId }?.workspace ?: lastWorkspace)
             .put("pending_approvals", approvals.size)
             .put("running_sessions", sessions.count { it.state == RunState.WORKING || it.state == RunState.WAITING_APPROVAL })
             .put("wakeword_enabled", wakeWordEnabled)
@@ -271,6 +298,8 @@ fun AgentApp() {
     val createdReady = createdId != null && sessions.any { it.id == createdId }
     LaunchedEffect(createdId, createdReady) {
         if (createdId != null && createdReady) {
+            sessions.firstOrNull { it.id == createdId }?.workspace?.takeIf { it.isNotBlank() }
+                ?.let { lastWorkspace = it }
             currentSessionId = createdId
             screen = Screen.SessionDetail(createdId)
             store.clearCreatedSession()
@@ -283,11 +312,19 @@ fun AgentApp() {
             val act = a.optString("action")
             when (act) {
                 "navigate" -> {
-                    screen = when (a.optString("target")) {
-                        "settings" -> Screen.Settings
-                        "approvals" -> Screen.Approvals
-                        "home" -> { currentSessionId = ""; Screen.Home }
-                        else -> Screen.Home
+                    when (a.optString("target")) {
+                        "back" -> {
+                            screen = when (val cur = screen) {
+                                is Screen.SessionSettings -> Screen.SessionDetail(cur.id)
+                                is Screen.SessionDetail -> { currentSessionId = ""; Screen.Home }
+                                is Screen.ApprovalDetail -> Screen.Approvals
+                                else -> Screen.Home
+                            }
+                        }
+                        "settings" -> screen = Screen.Settings
+                        "approvals" -> screen = Screen.Approvals
+                        "home" -> { currentSessionId = ""; screen = Screen.Home }
+                        else -> screen = Screen.Home
                     }
                 }
                 "session_open" -> {
@@ -296,6 +333,7 @@ fun AgentApp() {
                         ?: sessions.firstOrNull { it.title.contains(q, ignoreCase = true) }
                         ?: sessions.firstOrNull { q.isNotBlank() && q.contains(it.title, ignoreCase = true) }
                     if (hit != null) {
+                        if (hit.workspace.isNotBlank()) lastWorkspace = hit.workspace
                         currentSessionId = hit.id
                         screen = Screen.SessionDetail(hit.id)
                     }
@@ -310,7 +348,7 @@ fun AgentApp() {
                         screen = Screen.SessionSettings(currentSessionId)
                     }
                 }
-                "session_new" -> client.createSession()
+                "session_new" -> createSessionHere(a.optString("target").trim())
                 "session_cancel" -> {
                     val id = currentSessionId.takeIf { id -> sessions.any { it.id == id } }
                         ?: sessions.firstOrNull { it.state == RunState.WORKING || it.state == RunState.WAITING_APPROVAL }?.id
@@ -356,6 +394,26 @@ fun AgentApp() {
                         }
                     }
                 }
+                "session_rename" -> {
+                    val title = a.optString("text").trim()
+                    if (currentSessionId.isNotBlank() && title.isNotBlank()) {
+                        client.renameSession(currentSessionId, title)
+                    }
+                }
+                "session_pin", "session_unpin" -> {
+                    if (currentSessionId.isNotBlank()) {
+                        client.pinSession(currentSessionId, act == "session_pin")
+                    }
+                }
+                "session_archive", "session_unarchive" -> {
+                    if (currentSessionId.isNotBlank()) {
+                        client.archiveSession(currentSessionId, act == "session_archive")
+                        if (act == "session_archive") {
+                            currentSessionId = ""
+                            screen = Screen.Home
+                        }
+                    }
+                }
                 "prompt_current" -> {
                     val text = a.optString("text").trim()
                     if (text.isNotBlank()) {
@@ -364,6 +422,8 @@ fun AgentApp() {
                             val msgId = client.sendPrompt(id, text)
                             if (msgId.isNotBlank()) {
                                 store.addLocalMessage(msgId, id, text)
+                                sessions.firstOrNull { it.id == id }?.workspace?.takeIf { it.isNotBlank() }
+                                    ?.let { lastWorkspace = it }
                                 currentSessionId = id
                                 screen = Screen.SessionDetail(id)
                             }
@@ -372,6 +432,42 @@ fun AgentApp() {
                 }
                 "voice_close" -> VoiceRuntime.cancel()
             }
+        }
+    }
+
+    // Proactive assistant notices: new approvals waiting, or a running session
+    // finishing while the user is looking elsewhere. Only fires on transitions,
+    // never on the initial snapshot, and stays visible for 6 seconds.
+    LaunchedEffect(approvals.size, sessions.map { it.id to it.state }) {
+        val pending = approvals.size
+        val working = sessions.filter { it.state == RunState.WORKING || it.state == RunState.WAITING_APPROVAL }
+            .map { it.id }.toSet()
+        val prevPending = lastPendingCount
+        val prevWorking = lastWorkingIds
+        if (prevPending != null && pending > prevPending && pending > 0 &&
+            screen !is Screen.Approvals && screen !is Screen.ApprovalDetail) {
+            proactiveNotice = ProactiveNotice("$pending 项审批等待处理 · 点此查看", Screen.Approvals)
+            proactiveSeq += 1
+        }
+        if (prevWorking != null) {
+            val finished = prevWorking - working
+            if (finished.isNotEmpty()) {
+                val id = finished.first()
+                val done = sessions.firstOrNull { it.id == id }
+                if (done != null && screen != Screen.SessionDetail(id)) {
+                    proactiveNotice = ProactiveNotice("「${done.title.take(16)}」已完成 · 点此查看", Screen.SessionDetail(id), id)
+                    proactiveSeq += 1
+                }
+            }
+        }
+        lastPendingCount = pending
+        lastWorkingIds = working
+    }
+    LaunchedEffect(proactiveSeq) {
+        val seq = proactiveSeq
+        if (seq > 0) {
+            delay(10000)
+            if (proactiveSeq == seq) proactiveNotice = null
         }
     }
 
@@ -385,10 +481,13 @@ fun AgentApp() {
                 connection = store.connection,
                 statusLine = store.statusLine,
                 capabilities = store.capabilities,
-                onCreateSession = { client.createSession() },
+                onCreateSession = { createSessionHere("") },
+                onCreateSessionInWorkspace = { ws -> createSessionHere(ws) },
                 onOpenSession = { id ->
                     VoiceRuntime.stop()
                     VoiceRuntime.resetState()
+                    sessions.firstOrNull { it.id == id }?.workspace?.takeIf { it.isNotBlank() }
+                        ?.let { lastWorkspace = it }
                     currentSessionId = id
                     screen = Screen.SessionDetail(id)
                 },
@@ -527,6 +626,37 @@ fun AgentApp() {
                 }
             }
         }
+        // Proactive assistant notice (approval waiting / session finished).
+        AnimatedVisibility(
+            visible = proactiveNotice != null,
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(240)),
+            modifier = Modifier.align(Alignment.TopCenter)
+                .padding(top = gm.headerTop + gm.headerButton + 6.dp, start = 24.dp, end = 24.dp),
+        ) {
+            val n = proactiveNotice
+            if (n != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        .background(WatchColors.AmberContainer)
+                        .border(1.dp, WatchColors.AmberBorder, RoundedCornerShape(16.dp))
+                        .clickable {
+                            screen = n.target
+                            if (n.sessionId.isNotBlank()) currentSessionId = n.sessionId
+                            proactiveNotice = null
+                        }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(Amber))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        n.text, color = Amber, fontSize = 11.sp, lineHeight = 14.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
         // Fallback orb when SYSTEM_ALERT_WINDOW is not granted: visible in-app
         // (the WindowManager overlay covers all apps when permission exists).
         if (!Settings.canDrawOverlays(context)) {
@@ -559,6 +689,7 @@ private fun HomeScreen(
     statusLine: String,
     capabilities: AgentCapabilities,
     onCreateSession: () -> Unit,
+    onCreateSessionInWorkspace: (String) -> Unit,
     onOpenSession: (String) -> Unit,
     onOpenApprovals: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -566,6 +697,16 @@ private fun HomeScreen(
 ) {
     val listState = rememberScalingLazyListState()
     val canCreate = capabilities.supports("session.create")
+    val ctx = LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("agent_runtime", android.content.Context.MODE_PRIVATE) }
+    var collapsedSections by remember {
+        mutableStateOf(prefs.getStringSet("collapsed_workspaces", emptySet())?.toSet() ?: emptySet())
+    }
+    val toggleSection: (String) -> Unit = { key ->
+        val next = if (key in collapsedSections) collapsedSections - key else collapsedSections + key
+        collapsedSections = next
+        prefs.edit().putStringSet("collapsed_workspaces", next).apply()
+    }
     Box(Modifier.fillMaxSize()) {
         ScalingLazyColumn(
             state = listState,
@@ -676,24 +817,52 @@ private fun HomeScreen(
             val archivedSessions = sessions.filter { it.archived }
             val workspaceGroups = restSessions.groupBy { it.workspace.trim().ifBlank { "未分组" } }.toList()
             if (pinnedSessions.isNotEmpty()) {
-                item { WorkspaceSectionHeader("置顶", pinnedSessions.size) }
-                items(count = pinnedSessions.size) { index ->
-                    val session = pinnedSessions[index]
-                    SessionRow(session = session, onClick = { onOpenSession(session.id) })
+                val key = "__pinned__"
+                item {
+                    WorkspaceSectionHeader(
+                        "置顶", pinnedSessions.size,
+                        collapsed = key in collapsedSections,
+                        onToggle = { toggleSection(key) },
+                    )
+                }
+                if (key !in collapsedSections) {
+                    items(count = pinnedSessions.size) { index ->
+                        val session = pinnedSessions[index]
+                        SessionRow(session = session, onClick = { onOpenSession(session.id) })
+                    }
                 }
             }
             workspaceGroups.forEach { (workspace, list) ->
-                item { WorkspaceSectionHeader("工作区 · $workspace", list.size) }
-                items(count = list.size) { index ->
-                    val session = list[index]
-                    SessionRow(session = session, onClick = { onOpenSession(session.id) })
+                val key = "ws:$workspace"
+                item {
+                    WorkspaceSectionHeader(
+                        "工作区 · $workspace", list.size,
+                        collapsed = key in collapsedSections,
+                        onToggle = { toggleSection(key) },
+                        onCreate = { onCreateSessionInWorkspace(workspace) },
+                    )
+                }
+                if (key !in collapsedSections) {
+                    items(count = list.size) { index ->
+                        val session = list[index]
+                        SessionRow(session = session, onClick = { onOpenSession(session.id) })
+                    }
                 }
             }
             if (archivedSessions.isNotEmpty()) {
-                item { WorkspaceSectionHeader("已归档", archivedSessions.size) }
-                items(count = archivedSessions.size) { index ->
-                    val session = archivedSessions[index]
-                    SessionRow(session = session, onClick = { onOpenSession(session.id) })
+                val key = "__archived__"
+                item {
+                    WorkspaceSectionHeader(
+                        "已归档", archivedSessions.size,
+                        collapsed = key in collapsedSections,
+                        onToggle = { toggleSection(key) },
+                    )
+                }
+                if (key !in collapsedSections) {
+                    items(count = archivedSessions.size) { index ->
+                        val session = archivedSessions[index]
+                        SessionRow(session = session, onClick = { onOpenSession(session.id) })
+                    }
                 }
             }
             if (sessions.isEmpty()) {
@@ -719,10 +888,18 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun WorkspaceSectionHeader(title: String, count: Int) {
+private fun WorkspaceSectionHeader(
+    title: String,
+    count: Int,
+    collapsed: Boolean = false,
+    onToggle: (() -> Unit)? = null,
+    onCreate: (() -> Unit)? = null,
+) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = onToggle != null) { onToggle?.invoke() }
+            .padding(start = 8.dp, end = 4.dp, top = 5.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -730,8 +907,27 @@ private fun WorkspaceSectionHeader(title: String, count: Int) {
             fontWeight = FontWeight.Medium, letterSpacing = 0.4.sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.width(6.dp))
-        Text("$count", color = TextMuted, fontSize = 11.sp)
+        Spacer(Modifier.width(4.dp))
+        Text("$count", color = TextMuted, fontSize = 10.sp)
+        if (onCreate != null) {
+            Spacer(Modifier.width(2.dp))
+            Box(
+                modifier = Modifier.size(28.dp).clip(CircleShape)
+                    .background(AccentDim.copy(alpha = 0.55f))
+                    .clickable(onClick = onCreate),
+                contentAlignment = Alignment.Center,
+            ) {
+                GlyphIcon("add", Accent, Modifier.size(13.dp), "在工作区新建会话")
+            }
+        }
+        if (onToggle != null) {
+            Box(
+                modifier = Modifier.size(26.dp).clip(CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                GlyphIcon(if (collapsed) "down" else "up", TextMuted, Modifier.size(12.dp), if (collapsed) "展开" else "折叠")
+            }
+        }
     }
 }
 
