@@ -113,3 +113,4 @@
 | [docs/49-session-settings-workspace-and-topbar-fix.md](docs/49-session-settings-workspace-and-topbar-fix.md) | 对话级设置（模型/强度/置顶/复制 ID）、首页工作区分组、移除顶部黑块；待真机安装验证 |
 | [docs/50-dsh-session-actions-and-final-layout.md](docs/50-dsh-session-actions-and-final-layout.md) | 通过 DSH 原生 RPC 接入真实重命名/置顶/归档（非本地假状态）、透明 48dp 顶栏、对话设置实测 |
 | [docs/51-fullbleed-chat-vignette.md](docs/51-fullbleed-chat-vignette.md) | 全屏穿透式对话列表：内容在浮动顶钮/输入条下方自由滚动，柔和上下渐隐替代硬裁切/黑条 |
+| [docs/52-aap-style-incremental-sync.md](docs/52-aap-style-incremental-sync.md) | 借鉴 Agents Anywhere：watch.session 订阅、会话增量投影、按订阅者过滤 message.upsert |
