@@ -589,10 +589,10 @@ class VoiceController(
         private const val CHUNK_BYTES = 3200 // 100 ms of 16 kHz mono PCM16
         private const val MIN_VOICE_BYTES = SAMPLE_RATE * 2 * 3 / 10 // ignore < 0.3 s accidental presses
         private const val WAKE_PROMPT = "我在，请说。"
-        private const val ONSET_RMS = 550.0
-        private const val KEEP_RMS = 320.0
+        private const val ONSET_RMS = 400.0
+        private const val KEEP_RMS = 200.0
         private const val PREROLL_CHUNKS = 3
-        private const val NO_SPEECH_TIMEOUT_MS = 5000L
+        private const val NO_SPEECH_TIMEOUT_MS = 6000L
         private const val SILENCE_END_MS = 650L
         private const val MAX_COMMAND_MS = 8000L
     }

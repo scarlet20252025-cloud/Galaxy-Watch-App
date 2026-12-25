@@ -48,8 +48,13 @@ E:/肥鱼不乐园/tts-train/venv-sherpa/Scripts/python.exe tools/mock-gateway/s
   - `voice pipeline standalone transcript='你是AI吗？' reply='是的，我是你手表上的语音助手，属于人工智能，可以帮你查天气、看时间、答问题。'`
   - `voice timing standalone asr=0.08s agent=0.84s end_to_reply=0.92s`
   - 手表 `voice.reply received` → `LocalTts utterance start` 后本地 sherpa 朗读。
-- `VoiceController` VAD 起说条件改为连续 2 个 100ms 块超过 `ONSET_RMS=550`（`streak>=2`），避免单个
-  瞬态/杂音把监听窗口提前结束；其余参数：`KEEP_RMS=320`、静音 650ms、无语音 5s、最长 8s。
+- `VoiceController` VAD 起说条件改为连续 2 个 100ms 块超过 `ONSET_RMS=400`（`streak>=2`），避免单个
+  瞬态/杂音把监听窗口提前结束；`KEEP_RMS=200`（PC 扬声器视频测试中 320 会把低音量音节误判为静音），
+  静音 650ms、无语音 6s、最长 8s。
+- 18:23 再测：唤醒→提示→命令起说 `rms=544 streak=2`→静音 708ms 结束（录音 2.10s）；
+  SenseVoice 输出 `今天天气怎么样？`（PC 扬声器播放的“广州”开头被截掉约 0.8s，测试声源距离/音量
+  所致），VoiceAgent 回复“你想查哪个城市的天气呢？告诉我城市名，我马上帮你看看。”；
+  `asr=0.09s agent=0.97s end_to_reply=1.06s`。真实佩戴说话时音量更大、起说更完整。
 
 ## 5. 当前瓶颈（更新）
 
