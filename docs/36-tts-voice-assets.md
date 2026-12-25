@@ -145,3 +145,5 @@ LocalTts: utterance done            20:41:29.935
   计划任务 WatchVoiceGateway 重启后日志 `sherpa TTS prewarmed in 1.50s`；xiao_ya 单句 TTS 仍约
   0.16–0.6s。说明：这是音高/共振峰变调近似，不是声纹克隆；Qwen/coopanion soft-child 模型体积
   ~1.1GB，无法在 32 位手表运行，远端也无可用 NVIDIA 驱动，故不在远端部署 Qwen。
+
+- 真机端到端验证（22:08）：按住说话→远端 SenseVoice ASR 0.15s→VoiceAgent（触发 `request_follow_up`）3.17s→sherpa TTS 0.36s（159,526B PCM）→手表 `AudioTrack ready` 正常播放；follow_up=true 时早听/继续聆听流程也正常启动。说明音高匹配版在远端运行正常，TTS 延迟仍保持亚秒级。
