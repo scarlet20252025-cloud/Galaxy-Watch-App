@@ -454,8 +454,13 @@ private fun SessionDetailScreen(
                             detectTapGestures(
                                 onPress = {
                                     onVoiceHoldStart()
-                                    awaitRelease()
-                                    onVoiceHoldEnd()
+                                    // If the gesture is cancelled (e.g. the list starts scrolling),
+                                    // awaitRelease throws CancellationException; always send voice.end.
+                                    try {
+                                        awaitRelease()
+                                    } finally {
+                                        onVoiceHoldEnd()
+                                    }
                                 },
                             )
                         }

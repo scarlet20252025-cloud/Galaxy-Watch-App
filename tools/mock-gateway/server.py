@@ -27,6 +27,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import struct
 import sys
 import time
@@ -81,7 +82,8 @@ def make_messages():
 
 
 class Gateway:
-    def __init__(self, voice_mode="tts", vosk_model="", llm_url="", llm_model="gpt-4o-mini", llm_api_key=""):
+    def __init__(self, voice_mode="tts", vosk_model="", llm_url="", llm_model="gpt-4o-mini", llm_api_key="",
+                 tts_backend="sapi", coopanion_runtime=""):
         self.sessions = make_sessions()
         self.approvals = make_approvals()
         self.messages = make_messages()
@@ -93,6 +95,8 @@ class Gateway:
         self.llm_url = llm_url
         self.llm_model = llm_model
         self.llm_api_key = llm_api_key
+        self.tts_backend = tts_backend
+        self.coopanion_runtime = coopanion_runtime
 
     def session(self, sid):
         for s in self.sessions:
@@ -260,13 +264,14 @@ class Gateway:
                             llm_model=self.llm_model,
                         )
                         try:
-                            pcm = synth_tts_pcm(reply_text)
+                            pcm = synth_tts_pcm(reply_text, backend=self.tts_backend,
+                                                coopanion_runtime=self.coopanion_runtime)
                         except Exception as e:
                             log("tts failed, fallback to echo:", e)
                             pcm = bytes(voice_buffer)
                             reply_text = reply_text + "（TTS 失败，回退为回显音频）"
-                        log("voice pipeline asr=%s llm=%s transcript=%r reply=%r pcm_bytes=%d" % (
-                            engine, self.llm_model if self.llm_url else "placeholder",
+                        log("voice pipeline asr=%s llm=%s tts=%s transcript=%r reply=%r pcm_bytes=%d" % (
+                            engine, self.llm_model if self.llm_url else "placeholder", self.tts_backend,
                             transcript, reply_text, len(pcm)))
                     else:
                         transcript = "(Mock) 收到 %.1f 秒音频" % dur
@@ -417,13 +422,21 @@ async def main():
     ap.add_argument("--llm-url", default="", help="OpenAI-compatible base URL or full /chat/completions URL")
     ap.add_argument("--llm-model", default="gpt-4o-mini")
     ap.add_argument("--llm-api-key", default="")
+    ap.add_argument("--tts-backend", choices=["sapi", "qwen"], default="sapi",
+                    help="sapi=Windows Huihui; qwen=local coopanion-soft-voice Qwen3-TTS")
+    ap.add_argument("--coopanion-runtime", default=os.environ.get("COOPANION_TTS_RUNTIME", ""),
+                    help="portable coopanion-soft-voice runtime directory (required for qwen backend)")
     args = ap.parse_args()
+    if args.tts_backend == "qwen" and not args.coopanion_runtime:
+        ap.error("--tts-backend qwen requires --coopanion-runtime or COOPANION_TTS_RUNTIME")
     gateway = Gateway(
         args.voice_mode,
         args.vosk_model,
         llm_url=args.llm_url,
         llm_model=args.llm_model,
         llm_api_key=args.llm_api_key,
+        tts_backend=args.tts_backend,
+        coopanion_runtime=args.coopanion_runtime,
     )
     server = await asyncio.start_server(make_handler(gateway), "127.0.0.1", args.port)
     log("mock gateway listening ws://127.0.0.1:%d/ws/agent (voice-mode=%s)" % (args.port, args.voice_mode))

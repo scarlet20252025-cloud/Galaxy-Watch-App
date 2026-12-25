@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Server-side voice pipeline helpers for the mock gateway.
 
-Pipeline: optional Vosk ASR -> simple local reply generator -> Windows SAPI TTS -> PCM16 16k.
-This is still an MVP: there is no real LLM here (canned reply), and Vosk is optional.
+Pipeline: optional Vosk ASR -> simple local reply generator -> TTS -> PCM16 16k.
+TTS backends: Windows SAPI (default) or the local coopanion-soft-voice Qwen3-TTS
+runtime.  This is still an MVP: there is no real LLM here (canned reply), and
+Vosk is optional.
 """
 import array
 import json
@@ -10,6 +12,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -17,6 +20,12 @@ import wave
 
 _vosk_model = None
 _vosk_model_dir = None
+
+_qwen_proc = None
+_qwen_stderr = None
+_qwen_lock = threading.Lock()
+_qwen_runtime = None
+_QWEN_HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "coopanion_tts.py")
 
 
 def wav_to_pcm16k(wav_path):
@@ -71,7 +80,7 @@ $s.Dispose()
 """
 
 
-def synth_tts_pcm(text, voice="Microsoft Huihui Desktop"):
+def _synth_sapi_pcm(text, voice="Microsoft Huihui Desktop"):
     """Synthesize Chinese speech with Windows SAPI and return PCM16 16k mono bytes."""
     wav_path = os.path.join(tempfile.gettempdir(), "agent_tts_%d_%d.wav" % (os.getpid(), int(time.time() * 1000)))
     env = os.environ.copy()
@@ -95,6 +104,145 @@ def synth_tts_pcm(text, voice="Microsoft Huihui Desktop"):
                 os.remove(wav_path)
         except OSError:
             pass
+
+
+def _qwen_start(runtime):
+    """Start the persistent portable Qwen3-TTS helper and wait for its ready line."""
+    global _qwen_proc, _qwen_stderr, _qwen_runtime
+    runtime = os.path.abspath(runtime)
+    py = os.path.join(runtime, "python", "python.exe")
+    if not os.path.isfile(py):
+        raise RuntimeError("coopanion runtime python.exe not found: " + py)
+    if not os.path.isfile(_QWEN_HELPER):
+        raise RuntimeError("coopanion helper not found: " + _QWEN_HELPER)
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    log_path = os.path.join(tempfile.gettempdir(), "watchagent_qwen_tts_stderr.log")
+    stderr = open(log_path, "w", encoding="utf-8", errors="replace")
+    proc = subprocess.Popen(
+        [py, _QWEN_HELPER, "--runtime", runtime, "--serve"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=stderr,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        cwd=runtime,
+        env=env,
+    )
+    # Wait for the ready line.  The helper writes stages to stderr, so stdout
+    # only contains JSON.  If it dies early, include the stderr tail in the error.
+    ready = None
+    try:
+        deadline = time.time() + 180
+        while time.time() < deadline:
+            line = proc.stdout.readline()
+            if not line:
+                raise RuntimeError("coopanion helper exited before ready")
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if obj.get("event") == "ready":
+                ready = obj
+                break
+        if ready is None:
+            raise RuntimeError("coopanion helper timed out waiting for ready")
+    except Exception:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        stderr.close()
+        tail = ""
+        try:
+            with open(log_path, encoding="utf-8", errors="replace") as f:
+                tail = f.read()[-800:]
+        except OSError:
+            pass
+        raise RuntimeError("coopanion helper failed: " + tail)
+    _qwen_proc = proc
+    _qwen_stderr = stderr
+    _qwen_runtime = runtime
+
+
+def _qwen_ensure(runtime):
+    global _qwen_proc, _qwen_stderr, _qwen_runtime
+    if _qwen_proc is not None and _qwen_proc.poll() is None and _qwen_runtime == os.path.abspath(runtime):
+        return _qwen_proc
+    if _qwen_proc is not None:
+        try:
+            _qwen_proc.kill()
+        except OSError:
+            pass
+        _qwen_proc = None
+    if _qwen_stderr is not None:
+        try:
+            _qwen_stderr.close()
+        except OSError:
+            pass
+    _qwen_start(runtime)
+    return _qwen_proc
+
+
+def synth_coopanion_pcm(text, runtime):
+    """Synthesize via coopanion-soft-voice Qwen3-TTS and return PCM16 16k mono bytes."""
+    global _qwen_proc
+    runtime = os.path.abspath(runtime)
+    if not os.path.isdir(runtime):
+        raise RuntimeError("coopanion runtime dir not found: " + runtime)
+    wav_path = os.path.join(tempfile.gettempdir(), "watchagent_qwen_%d_%d.wav" % (os.getpid(), int(time.time() * 1000)))
+    with _qwen_lock:
+        last_err = None
+        for attempt in range(2):
+            try:
+                proc = _qwen_ensure(runtime)
+                proc.stdin.write(json.dumps({"text": text, "output": wav_path}, ensure_ascii=False) + "\n")
+                proc.stdin.flush()
+                line = proc.stdout.readline()
+                if not line:
+                    raise RuntimeError("coopanion helper closed stdout")
+                resp = json.loads(line)
+                if not resp.get("ok"):
+                    raise RuntimeError(resp.get("error") or "coopanion helper failed")
+                if not os.path.isfile(wav_path):
+                    raise RuntimeError("coopanion helper did not write wav")
+                pcm = wav_to_pcm16k(wav_path)
+                if not pcm:
+                    raise RuntimeError("coopanion wav is empty")
+                return pcm
+            except Exception as e:
+                last_err = e
+                # drop the failed process; the next attempt starts fresh
+                try:
+                    if _qwen_proc is not None:
+                        _qwen_proc.kill()
+                except OSError:
+                    pass
+                _qwen_proc = None
+            finally:
+                try:
+                    if os.path.exists(wav_path):
+                        os.remove(wav_path)
+                except OSError:
+                    pass
+        raise RuntimeError("coopanion TTS failed: %s" % last_err)
+
+
+def synth_tts_pcm(text, voice="Microsoft Huihui Desktop", backend="sapi", coopanion_runtime=""):
+    """Synthesize speech and return PCM16 16k mono bytes.
+
+    backend="sapi" uses Windows SAPI; backend="qwen" uses the local
+    coopanion-soft-voice runtime (fixed soft-child-design-2 voice in 0.5.10).
+    """
+    if backend == "qwen":
+        return synth_coopanion_pcm(text, coopanion_runtime)
+    return _synth_sapi_pcm(text, voice)
 
 
 def transcribe(pcm16k, vosk_model_dir):
