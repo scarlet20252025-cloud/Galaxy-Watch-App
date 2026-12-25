@@ -36,7 +36,7 @@ class KwsEngine(context: Context) {
             ),
             keywordsFile = "$dir/keywords_watchagent.txt",
             keywordsScore = 1.5f,
-            keywordsThreshold = 0.25f,
+            keywordsThreshold = 0.2f,
             maxActivePaths = 4,
             numTrailingBlanks = 2,
         )

@@ -50,6 +50,21 @@ class VoiceController(
     private var recordThread: Thread? = null
     private var audioTrack: AudioTrack? = null
     private var echoCanceler: AcousticEchoCanceler? = null
+    private var vadEngine: VadEngine? = null
+    private var vadInitFailed = false
+
+    /** Lazily load the Silero VAD once; if it fails, callers fall back to relaxed energy VAD. */
+    private fun ensureVad(): VadEngine? {
+        if (vadEngine != null) return vadEngine
+        if (vadInitFailed) return null
+        return try {
+            VadEngine(context).also { it.init() }.also { vadEngine = it }
+        } catch (t: Throwable) {
+            vadInitFailed = true
+            Log.w(TAG, "Silero VAD init failed, fallback to energy VAD: ${t.message}")
+            null
+        }
+    }
     @Volatile private var stopRequested = false
     @Volatile private var phase = VoicePhase.IDLE
     @Volatile private var turnId: String = ""
@@ -446,6 +461,8 @@ class VoiceController(
             Log.i(TAG, "command audio source=$source AEC available=$available enabled=$enabled")
         }
         post(VoiceUiState(phase = VoicePhase.RECORDING, label = if (commandMode) (if (followUpMode) "请继续说…" else "请说指令…") else "● 录音中 0.0s · 松开停止"))
+        val sileroVad = if (commandMode) ensureVad() else null
+        sileroVad?.reset()
         recordThread = Thread {
             val buffer = ByteArray(CHUNK_BYTES)
             var lastUpdate = 0L
@@ -476,6 +493,7 @@ class VoiceController(
                             preRoll.clear()
                             onsetStreak = 0
                             speechDetected = false
+                            sileroVad?.reset()
                             VoiceRuntime.audioLevel = 0f
                             continue
                         }
@@ -484,33 +502,42 @@ class VoiceController(
                             preRoll.clear()
                             onsetStreak = 0
                             speechDetected = false
+                            sileroVad?.reset()
                             VoiceRuntime.audioLevel = 0f
                             continue
                         }
                         val rms = rms16(chunk, n)
+                        val sileroSpeech = if (sileroVad != null) {
+                            val shorts = ShortArray(n / 2) { i ->
+                                ((chunk[2 * i + 1].toInt() shl 8) or (chunk[2 * i].toInt() and 0xff)).toShort()
+                            }
+                            sileroVad.accept(shorts, shorts.size)
+                        } else {
+                            false
+                        }
                         VoiceRuntime.audioLevel = normalizeRms(rms)
                         if (++vadDebugTick >= 10) {
                             vadDebugTick = 0
-                            Log.d(TAG, "vad rms=%.0f speech=%b".format(rms, speechDetected))
+                            Log.d(TAG, "vad rms=%.0f silero=%b speech=%b".format(rms, sileroSpeech, speechDetected))
                         }
                         if (!speechDetected) {
                             preRoll.addLast(chunk)
                             while (preRoll.size > PREROLL_CHUNKS) preRoll.removeFirst()
-                            // Adaptive noise floor: quiet room -> threshold 700 RMS;
-                            // noisy room -> threshold rises up to 1800 RMS so steady
-                            // background noise cannot start a turn. Near-mic speech is
-                            // normally 1500-3500 RMS, and three consecutive loud frames
-                            // (300 ms) also reject short noise bursts/clicks.
+                            // Primary onset: Silero neural VAD (separates voice from
+                            // steady noise); fallback only if Silero failed to load:
+                            // low adaptive energy threshold (350 RMS, cap 900) so soft
+                            // speech is never blocked by an over-aggressive gate.
                             if (rms < 1500.0) {
                                 noiseFloor = noiseFloor * 0.94 + rms * 0.06
                             }
-                            val onsetThreshold = minOf(1800.0, maxOf(ONSET_RMS, noiseFloor * 3.2))
-                            if (rms >= onsetThreshold) onsetStreak++ else onsetStreak = 0
-                            if (onsetStreak >= 3) {
+                            val onsetThreshold = minOf(900.0, maxOf(ONSET_RMS, noiseFloor * 1.8))
+                            val onsetHit = if (sileroVad != null) sileroSpeech else (rms >= onsetThreshold)
+                            if (onsetHit) onsetStreak++ else onsetStreak = 0
+                            if (onsetStreak >= 2) {
                                 speechDetected = true
                                 speechStartAt = now
                                 lastVoiceAt = now
-                                Log.i(TAG, "command onset rms=%.0f noise=%.0f th=%.0f preRoll=%d streak=%d".format(rms, noiseFloor, onsetThreshold, preRoll.size, onsetStreak))
+                                Log.i(TAG, "command onset rms=%.0f silero=%b noise=%.0f th=%.0f preRoll=%d streak=%d".format(rms, sileroSpeech, noiseFloor, onsetThreshold, preRoll.size, onsetStreak))
                                 while (preRoll.isNotEmpty()) {
                                     val c = preRoll.removeFirst()
                                     webSocket.send(c.toByteString())
@@ -534,12 +561,18 @@ class VoiceController(
                         } else {
                             webSocket.send(chunk.toByteString())
                             bytesSent += n
-                            // Keep threshold also follows the measured noise floor:
-                            // steady fan/room noise no longer pins speechDetected on
-                            // until MAX_COMMAND_MS, while real speech (>=1500 RMS)
-                            // keeps the endpoint timer alive.
-                            val keepThreshold = minOf(1500.0, maxOf(KEEP_RMS, noiseFloor * 1.8))
-                            if (rms >= keepThreshold) lastVoiceAt = now
+                            // Keep-alive: Silero speech plus at least low mic energy
+                            // (>=200 RMS) or clearly loud near-mic RMS (>=600). Requiring
+                            // the tiny energy floor prevents isolated Silero probability
+                            // blips from ambient hiss keeping the turn alive forever;
+                            // soft near-mic speech (observed 500-550 RMS) still passes.
+                            val keepThreshold = minOf(900.0, maxOf(KEEP_RMS, noiseFloor * 1.4))
+                            val voiceFrame = if (sileroVad != null) {
+                                (sileroSpeech && rms >= 200.0) || rms >= 600.0
+                            } else {
+                                rms >= keepThreshold
+                            }
+                            if (voiceFrame) lastVoiceAt = now
                             val silence = now - lastVoiceAt
                             if (silence >= SILENCE_END_MS) {
                                 Log.i(TAG, "command endpoint: silence=%d ms bytes=%d last_rms=%.0f".format(silence, bytesSent, rms))
@@ -757,6 +790,11 @@ class VoiceController(
         stopRequested = true
         localTts.shutdown()
         try {
+            vadEngine?.release()
+        } catch (_: Exception) {
+        }
+        vadEngine = null
+        try {
             recordThread?.interrupt()
         } catch (_: Exception) {
         }
@@ -778,8 +816,8 @@ class VoiceController(
         private const val CHUNK_BYTES = 3200 // 100 ms of 16 kHz mono PCM16
         private const val MIN_VOICE_BYTES = SAMPLE_RATE * 2 * 3 / 10 // ignore < 0.3 s accidental presses
         private const val WAKE_PROMPT = "我在"
-        private const val ONSET_RMS = 700.0
-        private const val KEEP_RMS = 250.0
+        private const val ONSET_RMS = 350.0
+        private const val KEEP_RMS = 180.0
         private const val PREROLL_CHUNKS = 3
         private const val NO_SPEECH_TIMEOUT_MS = 8000L
         private const val SILENCE_END_MS = 1300L
