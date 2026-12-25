@@ -312,7 +312,12 @@ class DshVoiceTests(unittest.TestCase):
         self.assertFalse(is_usable_transcript("（Vosk 未识别到有效语音）", "vosk"))
         self.assertFalse(is_usable_transcript("（ASR 失败：boom）", "error"))
         self.assertFalse(is_usable_transcript("", "vosk"))
+        self.assertFalse(is_usable_transcript("。，？", "sensevoice"))
+        self.assertFalse(is_usable_transcript("嗯", "sensevoice"))
+        self.assertFalse(is_usable_transcript("嗯嗯嗯", "sensevoice"))
+        self.assertFalse(is_usable_transcript("啊啊啊", "sensevoice"))
         self.assertTrue(is_usable_transcript("打开设置", "vosk"))
+        self.assertTrue(is_usable_transcript("你好", "sensevoice"))
 
     def test_dsh_gateway_creates_voice_loop(self):
         import server as gateway_server
