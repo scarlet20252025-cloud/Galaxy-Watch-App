@@ -97,3 +97,14 @@
   数量 39→38，`dumpsys` 显示 `User 0 ... installed=false`。
 - 恢复方法（如将来需要）：`adb shell cmd package install-existing --user 0 com.android.vending`。
 - 其余 38 个禁用包状态未变。
+
+## Google Assistant 再次自动恢复（2026-12-26 04:37）
+
+- 检查 `pm list packages -d`（37 个）发现 `com.google.android.wearable.assistant` 又不在禁用列表中，
+  但 `pm list packages` 仍能查到它（系统重新启用了）；`com.android.vending` 已彻底不在包列表（Play 仍移除）。
+- 处理：执行 `adb shell pm uninstall --user 0 com.google.android.wearable.assistant` 成功；
+  随后 `pm list packages | grep -E 'com.google.android.wearable.assistant|com.android.vending'`
+  两者都不存在（`both absent`），`pm list packages -d` 保持 37。
+- 恢复方法：`adb shell cmd package install-existing --user 0 com.google.android.wearable.assistant`。
+- 说明：这是之前记录过的“Assistant 重启后自动恢复”问题的最终处理（从 disable 改为 uninstall --user 0）；
+  同时 Voice Assistant 已由 WatchAgent 的语音助手/KWS 替代，不需要 Google Assistant。
