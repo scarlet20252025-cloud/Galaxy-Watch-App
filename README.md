@@ -10,6 +10,7 @@
 - **最小 Compose for Wear OS 工程已建成并装到手表运行**（`watch-app/`，`com.scarlet.watchagent`）：`assembleDebug` 通过，`adb install` 成功，`MainActivity` 已显示；构建/安装说明见 [watch-app/README.md](watch-app/README.md)。
   - 工程暂用本机可用、可快速下载的保守组合：Gradle 8.8 / AGP 8.6.1 / Kotlin 2.0.21 / Wear Compose 1.4.0 / compileSdk 35（中文路径需 `android.overridePathCheck=true`）；后续再迁到 [docs/02](docs/02-wear-os-dev.md) 推荐的 AGP 9.5.3 / Kotlin 2.5.0 / Wear Compose 1.7.2。
 - **第一轮精简已完成**：冻结 37 个包（Play 商店、Google 助手/Bixby 唤醒、Samsung Global Goals、Google 地图、三星账号/云、遥测、测试工具等），保留语音/TTS、媒体、健康、输入法、连接组件与表盘引擎；记录/恢复命令见 [docs/16](docs/16-debloat-log.md)。
+- **UI 壳已上表验证**（2026-12-25）：主页会话列表（4 个 Mock 会话 + 待审批横幅）→ 会话详情（消息流）→ 审批中心 → 审批详情（允许一次 / 拒绝）；实测点击「允许一次」后返回会话页、状态变为「运行中」。截图见 `docs/data/screenshot-home-20261225.png`、`screenshot-approvals-20261225.png`、`screenshot-approval-detail-20261225.png`、`screenshot-session-detail-20261225.png`；当前数据来自本地 `MockData`，下一步接 WebSocket 控制面。
 - 已确认的关键事实：
   - 蓝牙版**有 Wi-Fi（2.4/5GHz）**、蓝牙 5.3，**没有 eSIM**；LTE 版才支持 eSIM，但外版 LTE 在国内开不了运营商 eSIM。
   - ADB 走 **无线调试**（`adb pair` / `adb connect`），没有 USB 口。
