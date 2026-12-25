@@ -279,7 +279,22 @@ def is_usable_transcript(transcript, engine):
         return False
     if engine in ("fallback", "error"):
         return False
-    return not text.startswith("（")
+    if text.startswith("（"):
+        return False
+    # Reject ASR garbage from short noise bursts: punctuation-only strings,
+    # one-character results, single-character repeats ("嗯嗯嗯") and pure fillers.
+    core = "".join(
+        ch for ch in text
+        if ch not in " \t\r\n。，、？！；：,.!?;:…~～“”‘’\"'（）()[]【】-—"
+    )
+    if len(core) < 2:
+        return False
+    if len(set(core)) == 1 and len(core) <= 3:
+        return False
+    fillers = set("嗯啊哦呃额唔哈嗨喂呀咦呐")
+    if all(ch in fillers for ch in core):
+        return False
+    return True
 
 
 def make_reply(transcript, llm_url="", llm_api_key="", llm_model="gpt-4o-mini"):

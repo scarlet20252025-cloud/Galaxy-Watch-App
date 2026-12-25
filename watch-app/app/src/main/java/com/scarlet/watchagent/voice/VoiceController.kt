@@ -457,6 +457,7 @@ class VoiceController(
             var lastVoiceAt = 0L
             var onsetStreak = 0
             var vadDebugTick = 0
+            var noiseFloor = 80.0
             try {
                 while (!stopRequested) {
                     val n = recorder.read(buffer, 0, buffer.size)
@@ -492,16 +493,21 @@ class VoiceController(
                         if (!speechDetected) {
                             preRoll.addLast(chunk)
                             while (preRoll.size > PREROLL_CHUNKS) preRoll.removeFirst()
-                            // Higher onset threshold (700 RMS) + two consecutive loud
-                            // frames (200 ms): real near-mic speech is 1300-3300 RMS,
-                            // while TTS tail/ambient is ~300-500, so we can open the mic
-                            // quickly after the prompt without being fooled by echo.
-                            if (rms >= ONSET_RMS) onsetStreak++ else onsetStreak = 0
-                            if (onsetStreak >= 2) {
+                            // Adaptive noise floor: quiet room -> threshold 700 RMS;
+                            // noisy room -> threshold rises up to 1800 RMS so steady
+                            // background noise cannot start a turn. Near-mic speech is
+                            // normally 1500-3500 RMS, and three consecutive loud frames
+                            // (300 ms) also reject short noise bursts/clicks.
+                            if (rms < 1500.0) {
+                                noiseFloor = noiseFloor * 0.94 + rms * 0.06
+                            }
+                            val onsetThreshold = minOf(1800.0, maxOf(ONSET_RMS, noiseFloor * 3.2))
+                            if (rms >= onsetThreshold) onsetStreak++ else onsetStreak = 0
+                            if (onsetStreak >= 3) {
                                 speechDetected = true
                                 speechStartAt = now
                                 lastVoiceAt = now
-                                Log.i(TAG, "command onset rms=%.0f preRoll=%d streak=%d".format(rms, preRoll.size, onsetStreak))
+                                Log.i(TAG, "command onset rms=%.0f noise=%.0f th=%.0f preRoll=%d streak=%d".format(rms, noiseFloor, onsetThreshold, preRoll.size, onsetStreak))
                                 while (preRoll.isNotEmpty()) {
                                     val c = preRoll.removeFirst()
                                     webSocket.send(c.toByteString())
@@ -525,7 +531,12 @@ class VoiceController(
                         } else {
                             webSocket.send(chunk.toByteString())
                             bytesSent += n
-                            if (rms >= KEEP_RMS) lastVoiceAt = now
+                            // Keep threshold also follows the measured noise floor:
+                            // steady fan/room noise no longer pins speechDetected on
+                            // until MAX_COMMAND_MS, while real speech (>=1500 RMS)
+                            // keeps the endpoint timer alive.
+                            val keepThreshold = minOf(1500.0, maxOf(KEEP_RMS, noiseFloor * 1.8))
+                            if (rms >= keepThreshold) lastVoiceAt = now
                             val silence = now - lastVoiceAt
                             if (silence >= SILENCE_END_MS) {
                                 Log.i(TAG, "command endpoint: silence=%d ms bytes=%d last_rms=%.0f".format(silence, bytesSent, rms))

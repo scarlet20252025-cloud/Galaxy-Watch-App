@@ -412,18 +412,21 @@ class Gateway:
                                 log("voice timing standalone wall=%s asr=%.2fs agent=%.2fs end_to_reply=%.2fs" % (
                                     time.strftime("%H:%M:%S"), t_asr - t_voice,
                                     t_agent1 - t_agent0, t_agent1 - t_voice))
+                                await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t, "text": transcript})
+                                await self.send(writer, {
+                                    "v": 1, "type": "voice.reply", "turn_id": t,
+                                    "text": reply_text, "follow_up": bool(follow_up),
+                                })
+                                await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t})
+                                log("voice standalone reply sent wall=%s transcript=%r follow_up=%s" % (
+                                    time.strftime("%H:%M:%S"), transcript, follow_up))
                             else:
-                                reply_text = "没有识别到有效语音，语音助手未处理。"
-                                log("voice pipeline standalone skip asr=%s transcript=%r" % (
+                                # Noise / silence / placeholder: silently end the turn.
+                                # No LLM call and no TTS "didn't catch that" prompt.
+                                log("voice pipeline standalone skip noise asr=%s transcript=%r" % (
                                     engine, transcript))
-                            await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t, "text": transcript})
-                            await self.send(writer, {
-                                "v": 1, "type": "voice.reply", "turn_id": t,
-                                "text": reply_text, "follow_up": bool(follow_up),
-                            })
-                            await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t})
-                            log("voice standalone reply sent wall=%s transcript=%r follow_up=%s" % (
-                                time.strftime("%H:%M:%S"), transcript, follow_up))
+                                await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t, "text": ""})
+                                await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t})
                             continue
                         if self.dsh_voice is not None:
                             # Real DSH mode: send the transcript to the mapped DSH

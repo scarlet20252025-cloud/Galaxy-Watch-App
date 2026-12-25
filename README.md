@@ -92,6 +92,7 @@
 | [docs/34-followup-short-prompt.md](docs/34-followup-short-prompt.md) | 短应答“我在” + AI 自主追问 follow_up 自动继续聆听；KWS 5 分钟耗电采样（约 30.7mA） |
 | [docs/35-visual-assets-and-live-transcript.md](docs/35-visual-assets-and-live-transcript.md) | 语音唤醒动画/WFF 表盘资产清单与参数；底部字幕条、动态增量+纠错显示、回声隔离 |
 | [docs/36-tts-voice-assets.md](docs/36-tts-voice-assets.md) | 手表本地 TTS 音色资产：xiao_ya 模型、soft-child-design-2 参考音色、下载脚本与许可 |
+| [docs/37-noise-robust-voice-input.md](docs/37-noise-robust-voice-input.md) | 抗噪自适应 VAD、噪声转写过滤与静默丢弃；唤醒打断/触屏取消实测 |
 
 ## 开发环境速查（本机）
 
