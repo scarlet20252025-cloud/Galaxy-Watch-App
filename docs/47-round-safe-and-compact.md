@@ -68,3 +68,23 @@
   移到设置/能力页，会话页只保留输入条；这是针对用户「中间区域太小」的取舍。
 - 仍可继续：若你觉得标题被截断太多，可把标题放到可滚动内容顶部（固定顶栏只留按钮），
   或在表盘上方留一行显示完整标题；需要你确认后我再改。
+
+
+## 6. 修复：底部输入框仍被表圈遮挡（2026-12-26 00:38）
+
+上一版去掉模型 footer 后，`WatchMetrics` 仍用
+`inputBottom = h - chatBottom - inputHeight` 计算 composer 宽度（把 inputHeight 又扣了一次），
+但实际布局把输入条放在了「距底部 1dp」的位置。结果：按 y≈186dp 圆弦算出的宽度被放到 y≈224dp 处，
+底部两个圆角落在圆外，物理表圈正好挡住输入框和麦克风/发送按钮。
+
+修正：
+- `bottomGap = sz(40dp)`（本机约 37.6dp），`inputBottom = h - bottomGap`，按真实 band
+  `[inputBottom-inputHeight, inputBottom]` 的圆弦重新计算 `composerWidth`（约 157dp≈334px）；
+- 布局 `padding(bottom = bottomGap)`，让输入条真实落在 y≈158–192dp；
+- 输入条下方保留约 40dp 的弧形空区（对应 DSH Watch 底部模型栏+边距的等效安全高度），
+  不再用 1dp 把输入条顶到圆底。
+
+真机验证（`docs/data/screenshot-round-safe-composer-20261226.png`）：
+- 输入胶囊完整显示在圆内（约 y=333–404px），左侧「发消息…」、麦克风、停止按钮均可点，
+  底部留有约 76px 到圆边；UI dump 输入条 clickable 边界 y=311–413 全部在圆内；
+- 会话页中部仍约 250px 显示消息 + 思考/工具摘要 + 折叠步骤卡，无遮挡。

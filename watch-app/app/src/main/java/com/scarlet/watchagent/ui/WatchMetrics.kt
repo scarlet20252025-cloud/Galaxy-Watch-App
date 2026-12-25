@@ -62,13 +62,13 @@ fun watchMetrics(): WatchMetrics {
         sz(24f)
     }
     val headerInset = max(circleInset, insetForBand(headerTop, headerTop + button) - sz(10f))
-    val chatBottom = sz(6f)
     val gap = sz(1f)
     val inputHeight = button
-    // No fixed model footer: it stole ~36dp of vertical space and forced the
-    // composer up/narrow. The model name lives in Settings; the chat area gets
-    // this space back (user feedback: the middle info area was too small).
-    val inputBottom = h - chatBottom - inputHeight
+    // The input row itself must sit above the curved bottom bezel. Even without
+    // a model footer, leaving ~40dp below the row is what keeps the composer
+    // wide enough (circle chord) and stops the mic/send buttons being clipped.
+    val bottomGap = sz(40f)
+    val inputBottom = h - bottomGap
     val composerWidth = min(sz(176f), w - 2f * insetForBand(inputBottom - inputHeight, inputBottom))
     val modelWidth = sz(80f)
     return WatchMetrics(
@@ -78,7 +78,7 @@ fun watchMetrics(): WatchMetrics {
         headerTop = headerTop.dp,
         composerWidth = composerWidth.dp,
         modelWidth = modelWidth.dp,
-        composerHeight = (gap + inputHeight).dp,
+        composerHeight = (gap + inputHeight + bottomGap).dp,
         pageSide = sz(24f).dp,
         pageTop = headerTop.dp,
         pageBottom = sz(24f).dp,

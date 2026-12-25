@@ -723,10 +723,9 @@ private fun SessionDetailScreen(
             }
         }
         Column(
-            modifier = Modifier.fillMaxWidth().padding(bottom = m.composerHeight - m.button + 1.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = m.composerHeight - m.button),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(Modifier.height(1.dp))
             Row(
                 modifier = Modifier.width(m.composerWidth).height(m.button)
                     .clip(RoundedCornerShape(24.dp))
