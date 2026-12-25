@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.BatteryManager
 import android.os.IBinder
 import android.os.VibrationEffect
 import android.os.VibratorManager
@@ -92,8 +93,25 @@ class WakeWordService : Service() {
         var lastLoudAt = 0L
         var noiseFloor = 80.0
         var cooldownUntil = 0L
+        var lowBatteryPaused = false
         try {
             while (running) {
+                // Low-battery guard: always-on KWS is the largest standby drain
+                // (~37mA measured). Pause it below 10% unless charging so the
+                // watch can still be used / charged instead of dying quietly.
+                if (isLowBattery()) {
+                    if (!lowBatteryPaused) {
+                        lowBatteryPaused = true
+                        Log.i(TAG, "KWS paused: low battery (<=${LOW_BATTERY_PERCENT}%)")
+                        updateNotification("电量低，已暂停语音唤醒")
+                    }
+                    Thread.sleep(15000)
+                    continue
+                } else if (lowBatteryPaused) {
+                    lowBatteryPaused = false
+                    Log.i(TAG, "KWS resumed: battery recovered/charging")
+                    updateNotification("正在监听唤醒词…")
+                }
                 // Do not open the mic while a voice turn owns it (VoiceController / TTS playback).
                 if (WakeWordBus.voiceActive || System.currentTimeMillis() < cooldownUntil) {
                     Thread.sleep(150)
@@ -184,6 +202,16 @@ class WakeWordService : Service() {
         }
     }
 
+    private fun isLowBattery(): Boolean {
+        return try {
+            val bm = getSystemService(BatteryManager::class.java) ?: return false
+            val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            !bm.isCharging && level in 1..LOW_BATTERY_PERCENT
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun openRecorder(): AudioRecord? {
         val min = AudioRecord.getMinBufferSize(
             KwsEngine.SAMPLE_RATE,
@@ -261,6 +289,7 @@ class WakeWordService : Service() {
         private const val TAG = "WakeWordService"
         private const val CHANNEL_ID = "wake_word"
         private const val NOTIFICATION_ID = 1002
+        private const val LOW_BATTERY_PERCENT = 10
         private const val COOLDOWN_MS = 3000L
         const val ACTION_STOP = "com.scarlet.watchagent.action.STOP_WAKE_WORD"
         const val PREFS_NAME = "agent_runtime"
