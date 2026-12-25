@@ -476,6 +476,7 @@ class VoiceController(
                             preRoll.clear()
                             onsetStreak = 0
                             speechDetected = false
+                            VoiceRuntime.audioLevel = 0f
                             continue
                         }
                         if (now < ttsGuardUntil) {
@@ -483,9 +484,11 @@ class VoiceController(
                             preRoll.clear()
                             onsetStreak = 0
                             speechDetected = false
+                            VoiceRuntime.audioLevel = 0f
                             continue
                         }
                         val rms = rms16(chunk, n)
+                        VoiceRuntime.audioLevel = normalizeRms(rms)
                         if (++vadDebugTick >= 10) {
                             vadDebugTick = 0
                             Log.d(TAG, "vad rms=%.0f speech=%b".format(rms, speechDetected))
@@ -562,6 +565,7 @@ class VoiceController(
                             }
                         }
                     } else {
+                        VoiceRuntime.audioLevel = normalizeRms(rms16(chunk, n))
                         webSocket.send(chunk.toByteString())
                         bytesSent += n
                         if (now - lastUpdate >= 250) {
@@ -582,6 +586,7 @@ class VoiceController(
                 }
             } catch (_: Exception) {
             } finally {
+                VoiceRuntime.audioLevel = 0f
                 try {
                     recorder.stop()
                 } catch (_: Exception) {
@@ -651,6 +656,11 @@ class VoiceController(
         s = s.replace(Regex("[*`#>_~]"), "")
         s = s.replace(Regex("(?m)^\\s*[-+]\\s+"), "")
         return s.replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun normalizeRms(rms: Double): Float {
+        val linear = ((rms - 180.0) / 2200.0).coerceIn(0.0, 1.0)
+        return kotlin.math.sqrt(linear).toFloat()
     }
 
     private fun rms16(data: ByteArray, len: Int): Double {

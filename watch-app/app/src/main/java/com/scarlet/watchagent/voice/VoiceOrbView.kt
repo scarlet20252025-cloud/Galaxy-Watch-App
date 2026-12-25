@@ -3,33 +3,58 @@ package com.scarlet.watchagent.voice
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.RuntimeShader
 import android.graphics.Shader
-import android.graphics.SweepGradient
+import android.graphics.Typeface
+import android.os.Build
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
-import kotlin.math.cos
-import kotlin.math.sin
+import kotlin.math.exp
+import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
- * A Siri/Assistant-like circular orb, drawn with plain Canvas so it can be
- * shown both in a system overlay window and inside the Compose app.
+ * Flagship circular voice-assistant overlay inspired by Apple Intelligence / watchOS Siri
+ * and Samsung One UI Watch (Galaxy AI / Bixby Liquid Orb).
+ *
+ * Uses an Android 13+ AGSL [RuntimeShader] (60fps GPU-accelerated) to render:
+ * - Deep OLED vignette + circular bezel-hugging iridescent aurora
+ * - Wake ignition light wave sweeping inward from the circular watch rim
+ * - 3D refracted liquid-glass orb with layered silk plasma ribbons, Fresnel rim,
+ *   specular highlight, and real-time voice-amplitude surface tension
+ * - Smooth spring physics for enter/exit, vertical orb glide, and phase color morphing
+ * - Frosted status capsule with live micro-equalizer & circular-safe live subtitles
  */
 class VoiceOrbView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
 ) : View(context, attrs) {
+
+    private data class Palette(
+        val pR: Float, val pG: Float, val pB: Float,
+        val sR: Float, val sG: Float, val sB: Float,
+        val hR: Float, val hG: Float, val hB: Float,
+        val accentColor: Int,
+        val energy: Float,
+        val bezel: Float,
+        val thinking: Float,
+        val speaking: Float,
+    )
+
     private var phase: VoicePhase = VoicePhase.IDLE
     private var label: String = ""
     private var transcript: String = ""
     private var replyText: String = ""
-    private var startNanos: Long = 0L
+    private var lastShownText: String = ""
     private var highlightStart: Int = 0
     private var highlightAtNanos: Long = 0L
-    private var lastShownText: String = ""
     private var cancelListener: (() -> Unit)? = null
 
     fun setOnCancelListener(listener: () -> Unit) {
@@ -37,7 +62,7 @@ class VoiceOrbView @JvmOverloads constructor(
     }
 
     private fun cancelCx(): Float = width * 0.745f
-    private fun cancelCy(): Float = height * 0.205f
+    private fun cancelCy(): Float = height * 0.19f
     private fun cancelR(): Float = 17f * density
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -49,33 +74,82 @@ class VoiceOrbView @JvmOverloads constructor(
                 cancelListener?.invoke()
             }
         }
-        // The overlay is modal while visible: consume taps so they never fall
-        // through to the watch face / app underneath.
+        // Modal while visible: consume taps so they never leak to the app underneath.
         return true
     }
+
+    // Timing & continuous physics state
+    private var startNanos: Long = 0L
+    private var lastFrameNanos: Long = 0L
+    private var phaseTime: Float = 0f
+    private var dismissing: Boolean = false
+    private var dismissProgress: Float = 0f
+    private var wakeProgress: Float = 0f
+
+    // Underdamped spring for orb scale (pop-in & audio bounce)
+    private var orbScale: Float = 0.52f
+    private var orbScaleVel: Float = 0f
+
+    // Critically-damped spring for orb vertical center (glides up smoothly when subtitles appear)
+    private var orbCenterYFrac: Float = 0.43f
+    private var orbCenterYVel: Float = 0f
+
+    // Smoothed real-time audio level (fast attack, organic release)
+    private var smoothAudio: Float = 0f
+    private val eqBars = FloatArray(4)
+
+    // Smoothly morphed palette & behavior uniforms
+    private var curPR = 0.24f; private var curPG = 0.78f; private var curPB = 0.98f
+    private var curSR = 0.42f; private var curSG = 0.34f; private var curSB = 0.98f
+    private var curHR = 0.92f; private var curHG = 0.98f; private var curHB = 1.00f
+    private var curEnergy = 0.55f
+    private var curBezel = 0.72f
+    private var curThinking = 0f
+    private var curSpeaking = 0f
+    private var curSubtitleScrim = 0f
+
     private val density = resources.displayMetrics.density
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#EAF2F8")
-        textAlign = Paint.Align.CENTER
-        textSize = 13f * density
-        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+    private val shaderPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val uiPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
     }
-    private val detailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#CFE7F7")
-        textAlign = Paint.Align.CENTER
-        textSize = 11f * density
-        typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
+    private val pillRect = RectF()
+
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#F2F7FC")
+        textAlign = Paint.Align.LEFT
+        textSize = 12f * density
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+
+    private val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#F5F9FD")
+        textAlign = Paint.Align.LEFT
+        textSize = 12.5f * density
+        typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+    }
+
+    private val runtimeShader: RuntimeShader? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        try {
+            RuntimeShader(ORB_AGSL).also { shaderPaint.shader = it }
+        } catch (_: Throwable) {
+            null
+        }
+    } else {
+        null
     }
 
     fun setState(state: VoiceUiState) {
-        // Keep the last active frame while the host fades the overlay out.
+        // Preserve the last active frame while the host fades the overlay out.
         if (state.phase == VoicePhase.IDLE) return
+        if (dismissing) cancelDismiss()
+
+        val wasIdle = (phase == VoicePhase.IDLE)
         phase = state.phase
         label = labelFor(state.phase, state.label)
-        // Real-time ASR text while listening / thinking; during reply playback show
-        // the full reply (auto-fitted, never ellipsized). For an immediate follow-up
-        // turn, keep the assistant's question visible until the user's partial arrives.
+
         val rawTranscript = state.transcript?.trim().orEmpty()
         val rawReply = state.reply?.trim().orEmpty()
         when (state.phase) {
@@ -92,29 +166,65 @@ class VoiceOrbView @JvmOverloads constructor(
                 replyText = if (rawTranscript.isEmpty()) rawReply else ""
             }
         }
-        // Track the incremental/corrected suffix so new or corrected characters
-        // glow briefly (dynamic incremental display + dynamic self-correction)
-        // without blanking or blinking the whole subtitle.
-        val shownText = when {
-            transcript.isNotEmpty() &&
-                (phase == VoicePhase.RECORDING || phase == VoicePhase.CONNECTING || phase == VoicePhase.WAITING) -> transcript
-            replyText.isNotEmpty() &&
-                (phase == VoicePhase.PLAYING || phase == VoicePhase.CONNECTING ||
-                    phase == VoicePhase.RECORDING || phase == VoicePhase.WAITING) -> replyText
-            else -> ""
-        }
+
+        val shownText = activeSubtitle()
         if (shownText != lastShownText) {
             var common = 0
             while (common < lastShownText.length && common < shownText.length &&
-                lastShownText[common] == shownText[common]) {
+                lastShownText[common] == shownText[common]
+            ) {
                 common++
             }
             highlightStart = common
             highlightAtNanos = System.nanoTime()
             lastShownText = shownText
         }
-        if (startNanos == 0L) startNanos = System.nanoTime()
+
+        val now = System.nanoTime()
+        if (startNanos == 0L || wasIdle) {
+            startNanos = now
+            lastFrameNanos = now
+            wakeProgress = 0f
+            orbScale = 0.48f
+            orbScaleVel = 2.8f
+            // Seed palette immediately on first wake so there is no cold flash.
+            val p = paletteFor(phase)
+            curPR = p.pR; curPG = p.pG; curPB = p.pB
+            curSR = p.sR; curSG = p.sG; curSB = p.sB
+            curHR = p.hR; curHG = p.hG; curHB = p.hB
+            curEnergy = p.energy
+            curBezel = p.bezel
+            curThinking = p.thinking
+            curSpeaking = p.speaking
+        }
         postInvalidateOnAnimation()
+    }
+
+    fun startDismiss() {
+        if (!dismissing) {
+            dismissing = true
+            postInvalidateOnAnimation()
+        }
+    }
+
+    fun cancelDismiss() {
+        dismissing = false
+        dismissProgress = 0f
+        postInvalidateOnAnimation()
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        lastFrameNanos = 0L
+    }
+
+    private fun activeSubtitle(): String = when {
+        transcript.isNotEmpty() &&
+            (phase == VoicePhase.RECORDING || phase == VoicePhase.CONNECTING || phase == VoicePhase.WAITING) -> transcript
+        replyText.isNotEmpty() &&
+            (phase == VoicePhase.PLAYING || phase == VoicePhase.CONNECTING ||
+                phase == VoicePhase.RECORDING || phase == VoicePhase.WAITING) -> replyText
+        else -> ""
     }
 
     private fun labelFor(p: VoicePhase, raw: String): String = when (p) {
@@ -127,152 +237,157 @@ class VoiceOrbView @JvmOverloads constructor(
         VoicePhase.IDLE -> ""
     }
 
+    private fun paletteFor(p: VoicePhase): Palette = when (p) {
+        // Crisp pearlescent cyan + electric sapphire ignition
+        VoicePhase.ACKNOWLEDGING -> Palette(
+            0.22f, 0.84f, 1.00f,
+            0.38f, 0.42f, 1.00f,
+            0.94f, 0.99f, 1.00f,
+            Color.parseColor("#6CE0FF"),
+            energy = 0.85f, bezel = 0.95f, thinking = 0f, speaking = 0f,
+        )
+        // Calm sea-salt blue + deep indigo
+        VoicePhase.CONNECTING -> Palette(
+            0.28f, 0.74f, 0.96f,
+            0.24f, 0.40f, 0.92f,
+            0.85f, 0.95f, 1.00f,
+            Color.parseColor("#5BC8F5"),
+            energy = 0.48f, bezel = 0.62f, thinking = 0.25f, speaking = 0f,
+        )
+        // Apple Intelligence / Galaxy AI iridescent spectrum: sea-salt cyan + royal violet + magenta sheen
+        VoicePhase.RECORDING -> Palette(
+            0.24f, 0.82f, 0.99f,
+            0.66f, 0.32f, 0.98f,
+            0.96f, 0.72f, 0.98f,
+            Color.parseColor("#73D7FF"),
+            energy = 0.78f, bezel = 0.88f, thinking = 0f, speaking = 0f,
+        )
+        // Focused warm amber + rose-gold + soft violet convergence
+        VoicePhase.WAITING -> Palette(
+            0.98f, 0.72f, 0.28f,
+            0.86f, 0.38f, 0.68f,
+            1.00f, 0.93f, 0.78f,
+            Color.parseColor("#F6B64B"),
+            energy = 0.95f, bezel = 0.74f, thinking = 1f, speaking = 0f,
+        )
+        // Serene emerald-mint + aqua + sky resonance
+        VoicePhase.PLAYING -> Palette(
+            0.18f, 0.86f, 0.70f,
+            0.24f, 0.66f, 0.98f,
+            0.84f, 1.00f, 0.95f,
+            Color.parseColor("#34D8B4"),
+            energy = 0.66f, bezel = 0.78f, thinking = 0f, speaking = 1f,
+        )
+        // Restrained coral-red + warm amber
+        VoicePhase.ERROR -> Palette(
+            0.95f, 0.34f, 0.36f,
+            0.92f, 0.54f, 0.26f,
+            1.00f, 0.84f, 0.82f,
+            Color.parseColor("#EF5B5B"),
+            energy = 0.30f, bezel = 0.52f, thinking = 0f, speaking = 0f,
+        )
+        VoicePhase.IDLE -> Palette(
+            0.28f, 0.74f, 0.96f,
+            0.38f, 0.42f, 0.96f,
+            0.90f, 0.97f, 1.00f,
+            Color.parseColor("#5BC8F5"),
+            energy = 0.4f, bezel = 0.5f, thinking = 0f, speaking = 0f,
+        )
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
-        val cx = w / 2f
-        // Leave the lower third as a dedicated subtitle band (video-subtitle style).
-        val cy = h * 0.34f
-        val baseR = min(w, h) * 0.105f
+
         val now = System.nanoTime()
-        val t = if (startNanos == 0L) 0f else ((now - startNanos) / 1_000_000_000.0).toFloat()
-
-        // Nearly opaque blue-black backdrop: professional assistant feel and
-        // no competing watch-face text behind the orb.
-        paint.shader = RadialGradient(
-            cx, cy, maxOf(w, h) * 0.78f,
-            intArrayOf(0xF2070C12.toInt(), 0xF60A1420.toInt(), 0xFB000000.toInt()),
-            floatArrayOf(0f, 0.6f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        canvas.drawRect(0f, 0f, w, h, paint)
-
-        val accent = when (phase) {
-            VoicePhase.WAITING -> Color.parseColor("#F6B64B")
-            VoicePhase.PLAYING -> Color.parseColor("#34D8B4")
-            VoicePhase.ERROR -> Color.parseColor("#EF5B5B")
-            else -> Color.parseColor("#5BC8F5")
+        if (startNanos == 0L) startNanos = now
+        val dt = if (lastFrameNanos == 0L) {
+            1f / 60f
+        } else {
+            ((now - lastFrameNanos) / 1_000_000_000.0).toFloat().coerceIn(0.001f, 0.05f)
         }
-        val accentSoft = Color.argb(80, Color.red(accent), Color.green(accent), Color.blue(accent))
-        val breathing = 1f + 0.055f * sin(t * (if (phase == VoicePhase.RECORDING) 5.2f else 2.2f))
-        val radius = baseR * breathing
+        lastFrameNanos = now
 
-        // Outer glow.
-        paint.shader = RadialGradient(
-            cx, cy, radius * 2.6f,
-            intArrayOf(Color.argb(90, Color.red(accent), Color.green(accent), Color.blue(accent)), 0x00000000),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        canvas.drawCircle(cx, cy, radius * 2.6f, paint)
+        val subtitle = activeSubtitle()
+        val hasSubtitle = subtitle.isNotEmpty()
+        val targetPalette = paletteFor(phase)
 
-        // Rotating gradient rings (different speeds/directions give a lively, non-static look).
-        drawRing(canvas, cx, cy, radius * 1.48f, density * 3.2f, accent, t * 110f, 0.85f)
-        drawRing(canvas, cx, cy, radius * 1.24f, density * 1.6f, accentSoft, -t * 70f, 0.8f)
+        // Advance simulation & springs
+        stepPhysics(dt, hasSubtitle, targetPalette)
 
-        // Soft pulsing halos for listening / speaking states.
-        if (phase == VoicePhase.RECORDING || phase == VoicePhase.PLAYING) {
-            val frac = (t * 0.85f) % 1f
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = density * 1.5f
-            paint.shader = null
-            paint.color = Color.argb((150 * (1f - frac)).toInt(), Color.red(accent), Color.green(accent), Color.blue(accent))
-            canvas.drawCircle(cx, cy, radius * (1.55f + frac * 1.05f), paint)
-            paint.style = Paint.Style.FILL
+        val cx = w * 0.5f
+        val cy = h * orbCenterYFrac
+        val minDim = min(w, h)
+        // Larger, more confident floating orb when no subtitle; compactly elevated when subtitle shows.
+        val baseRadiusFrac = lerp(0.168f, 0.126f, curSubtitleScrim)
+        val breath = 1f + 0.028f * sin(phaseTime * 2.1f) + smoothAudio * 0.14f
+        val radius = minDim * baseRadiusFrac * orbScale * breath * (1f - dismissProgress * 0.24f)
+
+        // Layer 1 & 2: GPU AGSL Shader (OLED vignette + circular bezel aurora + 3D liquid-glass orb)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && runtimeShader != null) {
+            runtimeShader.setFloatUniform("iResolution", w, h)
+            runtimeShader.setFloatUniform("iTime", phaseTime)
+            runtimeShader.setFloatUniform("iAudio", smoothAudio)
+            runtimeShader.setFloatUniform("iWake", wakeProgress)
+            runtimeShader.setFloatUniform("iDismiss", dismissProgress)
+            runtimeShader.setFloatUniform("iOrbCenter", cx, cy)
+            runtimeShader.setFloatUniform("iOrbRadius", max(radius, 1f))
+            runtimeShader.setFloatUniform("iColPrimary", curPR, curPG, curPB)
+            runtimeShader.setFloatUniform("iColSecondary", curSR, curSG, curSB)
+            runtimeShader.setFloatUniform("iColHighlight", curHR, curHG, curHB)
+            runtimeShader.setFloatUniform("iEnergy", curEnergy)
+            runtimeShader.setFloatUniform("iBezelIntensity", curBezel)
+            runtimeShader.setFloatUniform("iThinking", curThinking)
+            runtimeShader.setFloatUniform("iSpeaking", curSpeaking)
+            canvas.drawRect(0f, 0f, w, h, shaderPaint)
+        } else {
+            drawCanvasFallback(canvas, w, h, cx, cy, radius, targetPalette.accentColor)
         }
 
-        // Core sphere.
-        paint.shader = RadialGradient(
-            cx - radius * 0.25f, cy - radius * 0.3f, radius * 1.7f,
-            intArrayOf(
-                Color.parseColor("#F4FBFF"),
-                Color.parseColor("#9FE3FF"),
-                accent,
-                Color.parseColor("#12384A"),
-            ),
-            floatArrayOf(0f, 0.28f, 0.62f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        canvas.drawCircle(cx, cy, radius, paint)
-
-        // A small orbiting spark for the "thinking" stage.
-        if (phase == VoicePhase.WAITING || phase == VoicePhase.ACKNOWLEDGING) {
-            val angle = t * 2.4f
-            val ox = cx + cos(angle) * radius * 1.48f
-            val oy = cy + sin(angle) * radius * 1.48f
-            paint.shader = null
-            paint.color = Color.WHITE
-            canvas.drawCircle(ox, oy, density * 3.2f, paint)
+        // Layer 3: Soft bottom scrim for subtitle legibility (no harsh rectangular card!)
+        if (curSubtitleScrim > 0.01f) {
+            val scrimTop = h * 0.50f
+            uiPaint.shader = LinearGradient(
+                0f, scrimTop, 0f, h,
+                intArrayOf(
+                    0x00000000,
+                    Color.argb((178 * curSubtitleScrim).toInt(), 4, 8, 16),
+                    Color.argb((232 * curSubtitleScrim).toInt(), 2, 5, 10),
+                ),
+                floatArrayOf(0f, 0.42f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawRect(0f, scrimTop, w, h, uiPaint)
+            uiPaint.shader = null
         }
 
-        // Recording: tiny voice level bars around the lower arc.
-        if (phase == VoicePhase.RECORDING) {
-            paint.shader = null
-            paint.color = Color.argb(210, 159, 227, 255)
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = density * 2.2f
-            paint.strokeCap = Paint.Cap.ROUND
-            for (i in 0 until 7) {
-                val angle = (-70f + i * 23.3f) * Math.PI.toFloat() / 180f + t * 0.25f
-                val level = 0.3f + 0.7f * ((sin(t * 7.5f + i * 1.7f) + 1f) * 0.5f)
-                val r1 = radius * 1.72f
-                val r2 = radius * (1.72f + 0.28f * level)
-                val x1 = cx + cos(angle) * r1
-                val y1 = cy + sin(angle) * r1
-                val x2 = cx + cos(angle) * r2
-                val y2 = cy + sin(angle) * r2
-                canvas.drawLine(x1, y1, x2, y2, paint)
-            }
-            paint.style = Paint.Style.FILL
-        }
-
-        val labelBaseline = cy + radius * 2.05f
+        // Layer 4: Frosted status capsule beneath the orb
+        val pillCenterY = cy + radius * 1.48f + 14f * density
         if (label.isNotEmpty()) {
-            paint.shader = null
-            paint.color = Color.parseColor("#B6C8D8")
-            textPaint.color = Color.parseColor("#EAF2F8")
-            canvas.drawText(label, cx, labelBaseline, textPaint)
+            drawStatusCapsule(canvas, cx, pillCenterY, targetPalette.accentColor)
         }
-        val subtitle = when {
-            transcript.isNotEmpty() &&
-                (phase == VoicePhase.RECORDING || phase == VoicePhase.CONNECTING || phase == VoicePhase.WAITING) -> transcript
-            replyText.isNotEmpty() &&
-                (phase == VoicePhase.PLAYING || phase == VoicePhase.CONNECTING ||
-                    phase == VoicePhase.RECORDING || phase == VoicePhase.WAITING) -> replyText
-            else -> ""
-        }
-        if (subtitle.isNotEmpty()) {
-            // Dedicated bottom subtitle plate: rounded dark background with padding,
-            // drawn after the orb so the pulsing halo never covers the text.
-            val bandLeft = w * 0.055f
-            val bandRight = w * 0.945f
-            val bandTop = h * 0.625f
-            val bandBottom = h - 10f * density
-            paint.shader = null
-            paint.style = Paint.Style.FILL
-            paint.color = Color.parseColor("#C2000000")
-            canvas.drawRoundRect(
-                bandLeft, bandTop, bandRight, bandBottom,
-                16f * density, 16f * density, paint,
-            )
-            val padX = 12f * density
-            val padY = 8f * density
-            drawFittedText(
-                canvas, subtitle, cx,
-                top = bandTop + padY,
-                maxWidth = (bandRight - bandLeft) - padX * 2f,
-                availHeight = (bandBottom - bandTop) - padY * 2f,
-                baseSizeSp = 13f, minSizeSp = 7f,
-                color = Color.parseColor("#FFFFFFFF"),
-                highlightStart = highlightStart,
-                highlightAtNanos = highlightAtNanos,
-                highlightColor = accent,
+
+        // Layer 5: Circular-safe live subtitle (never clipped by round watch bezel, never ellipsized)
+        if (hasSubtitle) {
+            val bandTop = max(pillCenterY + 18f * density, h * 0.585f)
+            val bandBottom = h * 0.91f
+            drawCircularSafeSubtitle(
+                canvas = canvas,
+                text = subtitle,
+                w = w,
+                h = h,
+                top = bandTop,
+                bottom = bandBottom,
+                accentColor = targetPalette.accentColor,
             )
         }
-        if (phase != VoicePhase.IDLE) {
+
+        if (phase != VoicePhase.IDLE || dismissing) {
             drawCancelButton(canvas)
+        }
+        if (isAttachedToWindow && (phase != VoicePhase.IDLE || dismissing)) {
             postInvalidateOnAnimation()
         }
     }
@@ -281,109 +396,285 @@ class VoiceOrbView @JvmOverloads constructor(
         val ccx = cancelCx()
         val ccy = cancelCy()
         val cr = cancelR()
-        paint.shader = null
-        paint.style = Paint.Style.FILL
-        paint.color = Color.parseColor("#D9142230")
-        canvas.drawCircle(ccx, ccy, cr, paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = density * 1.4f
-        paint.color = Color.parseColor("#5BC8F5")
-        canvas.drawCircle(ccx, ccy, cr, paint)
-        paint.strokeWidth = density * 2.2f
-        paint.strokeCap = Paint.Cap.ROUND
-        paint.color = Color.WHITE
+        uiPaint.shader = null
+        uiPaint.style = Paint.Style.FILL
+        uiPaint.color = Color.parseColor("#CC122131")
+        canvas.drawCircle(ccx, ccy, cr, uiPaint)
+        strokePaint.shader = null
+        strokePaint.color = Color.parseColor("#5BC8F5")
+        strokePaint.strokeWidth = density * 1.4f
+        canvas.drawCircle(ccx, ccy, cr, strokePaint)
+        strokePaint.color = Color.WHITE
+        strokePaint.strokeWidth = density * 2.2f
+        strokePaint.strokeCap = Paint.Cap.ROUND
         val arm = cr * 0.36f
-        canvas.drawLine(ccx - arm, ccy - arm, ccx + arm, ccy + arm, paint)
-        canvas.drawLine(ccx + arm, ccy - arm, ccx - arm, ccy + arm, paint)
-        paint.style = Paint.Style.FILL
+        canvas.drawLine(ccx - arm, ccy - arm, ccx + arm, ccy + arm, strokePaint)
+        canvas.drawLine(ccx + arm, ccy - arm, ccx - arm, ccy + arm, strokePaint)
+        strokePaint.strokeCap = Paint.Cap.BUTT
+    }
+
+    private fun stepPhysics(dt: Float, hasSubtitle: Boolean, target: Palette) {
+        // Advance internal fluid clock faster when voice energy or thinking is high
+        val speed = 0.85f + curEnergy * 0.65f + smoothAudio * 0.95f
+        phaseTime += dt * speed
+
+        // Wake ignition sweep (0 -> 1 over ~0.68s)
+        if (wakeProgress < 1f) {
+            wakeProgress = (wakeProgress + dt / 0.68f).coerceAtMost(1f)
+        }
+        if (dismissing) {
+            dismissProgress = (dismissProgress + dt / 0.28f).coerceAtMost(1f)
+        }
+
+        // Real-time audio level during RECORDING; gentle organic speech cadence during PLAYING
+        val rawAudio = when (phase) {
+            VoicePhase.RECORDING -> VoiceRuntime.audioLevel
+            VoicePhase.PLAYING -> {
+                val cadence = 0.28f + 0.24f * sin(phaseTime * 5.2f) + 0.14f * sin(phaseTime * 8.7f + 1.1f)
+                cadence.coerceIn(0.08f, 0.62f)
+            }
+            VoicePhase.ACKNOWLEDGING -> (1f - wakeProgress) * 0.45f
+            else -> 0f
+        }
+        // Fast attack, silky damped release (Apple Siri envelope)
+        val audioRate = if (rawAudio > smoothAudio) 18f else 6.5f
+        smoothAudio = expLerp(smoothAudio, rawAudio, audioRate, dt)
+
+        // 4-bar micro-equalizer inside status capsule
+        for (i in 0 until 4) {
+            val wave = 0.5f + 0.5f * sin(phaseTime * (6.2f + i * 1.45f) + i * 1.3f)
+            val targetBar = if (phase == VoicePhase.RECORDING) {
+                (0.22f + smoothAudio * (0.45f + 0.55f * wave) + 0.12f * wave).coerceIn(0.18f, 1f)
+            } else {
+                0.2f
+            }
+            eqBars[i] = expLerp(eqBars[i], targetBar, 14f, dt)
+        }
+
+        // Underdamped spring for orb scale (snappy Apple-style pop-in with slight settle)
+        val targetScale = if (dismissing) 0.72f else 1f
+        val stiffness = 190f
+        val damping = 18.5f
+        val force = (targetScale - orbScale) * stiffness - orbScaleVel * damping
+        orbScaleVel += force * dt
+        orbScale = (orbScale + orbScaleVel * dt).coerceIn(0.35f, 1.35f)
+
+        // Critically-damped spring for vertical orb position (smooth glide up when subtitle appears)
+        val targetY = if (hasSubtitle) 0.305f else 0.435f
+        val yStiffness = 120f
+        val yDamping = 22f
+        val yForce = (targetY - orbCenterYFrac) * yStiffness - orbCenterYVel * yDamping
+        orbCenterYVel += yForce * dt
+        orbCenterYFrac = (orbCenterYFrac + orbCenterYVel * dt).coerceIn(0.24f, 0.52f)
+
+        // Smooth exponential color & parameter morphing across phases (~380ms settle)
+        val morph = 5.5f
+        curPR = expLerp(curPR, target.pR, morph, dt)
+        curPG = expLerp(curPG, target.pG, morph, dt)
+        curPB = expLerp(curPB, target.pB, morph, dt)
+        curSR = expLerp(curSR, target.sR, morph, dt)
+        curSG = expLerp(curSG, target.sG, morph, dt)
+        curSB = expLerp(curSB, target.sB, morph, dt)
+        curHR = expLerp(curHR, target.hR, morph, dt)
+        curHG = expLerp(curHG, target.hG, morph, dt)
+        curHB = expLerp(curHB, target.hB, morph, dt)
+        curEnergy = expLerp(curEnergy, target.energy, morph, dt)
+        curBezel = expLerp(curBezel, target.bezel, morph, dt)
+        curThinking = expLerp(curThinking, target.thinking, 4.8f, dt)
+        curSpeaking = expLerp(curSpeaking, target.speaking, 4.8f, dt)
+        curSubtitleScrim = expLerp(curSubtitleScrim, if (hasSubtitle) 1f else 0f, 7.5f, dt)
+    }
+
+    private fun drawStatusCapsule(canvas: Canvas, cx: Float, cy: Float, accentColor: Int) {
+        val textW = labelPaint.measureText(label)
+        val indicatorW = when (phase) {
+            VoicePhase.RECORDING -> 16f * density
+            VoicePhase.WAITING -> 15f * density
+            else -> 9f * density
+        }
+        val gap = 6f * density
+        val padH = 12f * density
+        val pillH = 24f * density
+        val contentW = indicatorW + gap + textW
+        val pillW = contentW + padH * 2f
+
+        pillRect.set(cx - pillW * 0.5f, cy - pillH * 0.5f, cx + pillW * 0.5f, cy + pillH * 0.5f)
+        val r = pillH * 0.5f
+
+        // Frosted dark glass fill
+        uiPaint.shader = null
+        uiPaint.style = Paint.Style.FILL
+        uiPaint.color = Color.argb(158, 12, 20, 32)
+        canvas.drawRoundRect(pillRect, r, r, uiPaint)
+
+        // Subtle luminous rim tinted by current phase accent
+        strokePaint.strokeWidth = 1f * density
+        strokePaint.color = Color.argb(
+            95,
+            Color.red(accentColor),
+            Color.green(accentColor),
+            Color.blue(accentColor),
+        )
+        canvas.drawRoundRect(pillRect, r, r, strokePaint)
+
+        val startX = cx - contentW * 0.5f
+        // Left live indicator
+        when (phase) {
+            VoicePhase.RECORDING -> {
+                val barW = 2.1f * density
+                val barGap = 2.1f * density
+                val maxH = 11f * density
+                uiPaint.color = accentColor
+                for (i in 0 until 4) {
+                    val bh = max(3f * density, maxH * eqBars[i])
+                    val bx = startX + i * (barW + barGap)
+                    canvas.drawRoundRect(
+                        bx,
+                        cy - bh * 0.5f,
+                        bx + barW,
+                        cy + bh * 0.5f,
+                        barW * 0.5f,
+                        barW * 0.5f,
+                        uiPaint,
+                    )
+                }
+            }
+            VoicePhase.WAITING -> {
+                val dotR = 1.8f * density
+                for (i in 0 until 3) {
+                    val pulse = 0.35f + 0.65f * ((sin(phaseTime * 5.2f - i * 1.05f) + 1f) * 0.5f)
+                    uiPaint.color = Color.argb(
+                        (255 * pulse).toInt(),
+                        Color.red(accentColor),
+                        Color.green(accentColor),
+                        Color.blue(accentColor),
+                    )
+                    canvas.drawCircle(startX + 2.5f * density + i * 5f * density, cy, dotR, uiPaint)
+                }
+            }
+            else -> {
+                val pulse = 0.65f + 0.35f * sin(phaseTime * 3.2f)
+                uiPaint.color = Color.argb(
+                    (240 * pulse).toInt(),
+                    Color.red(accentColor),
+                    Color.green(accentColor),
+                    Color.blue(accentColor),
+                )
+                canvas.drawCircle(startX + 4f * density, cy, 3f * density, uiPaint)
+            }
+        }
+
+        // Crisp label text vertically centered inside pill
+        val fm = labelPaint.fontMetrics
+        val baseline = cy - (fm.ascent + fm.descent) * 0.5f
+        canvas.drawText(label, startX + indicatorW + gap, baseline, labelPaint)
     }
 
     /**
-     * Draw all of [text] below the orb, shrinking the font until the wrapped
-     * lines fit the available height. No ellipsis / truncation is applied.
+     * Draws all of [text] in the lower circular area, adapting each line's max width to the
+     * circular chord of the 480x480 round watch display so lines are never clipped by the bezel.
+     * Auto-scales from 13sp down to 7.5sp without truncation or ellipsis.
      */
-    private fun drawFittedText(
+    private fun drawCircularSafeSubtitle(
         canvas: Canvas,
         text: String,
-        cx: Float,
+        w: Float,
+        h: Float,
         top: Float,
-        maxWidth: Float,
-        availHeight: Float,
-        baseSizeSp: Float,
-        minSizeSp: Float,
-        color: Int,
-        highlightStart: Int = -1,
-        highlightAtNanos: Long = 0L,
-        highlightColor: Int = color,
+        bottom: Float,
+        accentColor: Int,
     ) {
+        val availHeight = bottom - top
         if (availHeight <= 0f) return
+
+        val cx = w * 0.5f
+        val cyScreen = h * 0.5f
+        val safeRadius = min(w, h) * 0.5f - 18f * density
+
+        fun chordWidthAt(y: Float): Float {
+            val dy = y - cyScreen
+            val sq = safeRadius * safeRadius - dy * dy
+            if (sq <= 0f) return w * 0.35f
+            return (2f * sqrt(sq)).coerceIn(w * 0.35f, w * 0.84f)
+        }
+
         var lines: List<WrappedLine>? = null
-        var size = baseSizeSp
-        while (size >= minSizeSp) {
-            detailPaint.textSize = size * density
-            val candidate = wrapLines(text, maxWidth, detailPaint)
-            val lineHeight = detailPaint.textSize * 1.22f
+        var sizeSp = 13f
+        val minSizeSp = 7.5f
+        while (sizeSp >= minSizeSp) {
+            subtitlePaint.textSize = sizeSp * density
+            val lineHeight = subtitlePaint.textSize * 1.26f
+            val candidate = wrapLinesCircular(text, top, lineHeight, ::chordWidthAt, subtitlePaint)
             if (candidate.size * lineHeight <= availHeight) {
                 lines = candidate
                 break
             }
-            size -= 0.5f
+            sizeSp -= 0.5f
         }
         if (lines == null) {
-            detailPaint.textSize = minSizeSp * density
-            lines = wrapLines(text, maxWidth, detailPaint)
+            subtitlePaint.textSize = minSizeSp * density
+            val lineHeight = subtitlePaint.textSize * 1.24f
+            lines = wrapLinesCircular(text, top, lineHeight, ::chordWidthAt, subtitlePaint)
         }
         if (lines.isEmpty()) return
-        val natural = detailPaint.textSize * 1.22f
-        val lineHeight = if (lines.size * natural > availHeight) {
-            (availHeight / lines.size).coerceAtLeast(detailPaint.textSize * 0.75f)
+
+        val naturalLH = subtitlePaint.textSize * 1.26f
+        val lineHeight = if (lines.size * naturalLH > availHeight) {
+            (availHeight / lines.size).coerceAtLeast(subtitlePaint.textSize * 0.85f)
         } else {
-            natural
+            naturalLH
         }
+
+        // Smoothly blend newly arrived / self-corrected suffix from phase accent -> crisp white
+        // over 480ms (full opacity throughout, zero flicker).
         val elapsed = if (highlightAtNanos == 0L) Long.MAX_VALUE else System.nanoTime() - highlightAtNanos
-        val highlightAlpha = if (highlightStart >= 0 && elapsed < 450_000_000L) {
-            ((1f - elapsed / 450_000_000f).coerceIn(0f, 1f) * 255f).toInt()
+        val highlightBlend = if (highlightStart >= 0 && elapsed < 480_000_000L) {
+            val f = (1f - elapsed / 480_000_000f).coerceIn(0f, 1f)
+            f * f // ease-out color settle
         } else {
-            0
+            0f
         }
-        detailPaint.textAlign = Paint.Align.LEFT
-        var baseline = top + detailPaint.textSize
+
+        val baseColor = Color.parseColor("#F5F9FD")
+        val hiColor = blendColor(baseColor, accentColor, highlightBlend)
+
+        var baseline = top + subtitlePaint.textSize
         for (line in lines) {
-            val lineWidth = detailPaint.measureText(line.text)
-            val startX = cx - lineWidth / 2f
+            val lineWidth = subtitlePaint.measureText(line.text)
+            val startX = cx - lineWidth * 0.5f
             val lineStart = line.start
             val lineEnd = lineStart + line.text.length
-            if (highlightAlpha > 0 && highlightStart < lineEnd) {
+
+            if (highlightBlend > 0.01f && highlightStart < lineEnd) {
                 if (highlightStart <= lineStart) {
-                    detailPaint.color = Color.argb(
-                        highlightAlpha,
-                        Color.red(highlightColor), Color.green(highlightColor), Color.blue(highlightColor),
-                    )
-                    canvas.drawText(line.text, startX, baseline, detailPaint)
+                    subtitlePaint.color = hiColor
+                    canvas.drawText(line.text, startX, baseline, subtitlePaint)
                 } else {
                     val split = (highlightStart - lineStart).coerceIn(0, line.text.length)
                     val prefix = line.text.substring(0, split)
                     val suffix = line.text.substring(split)
-                    detailPaint.color = color
-                    canvas.drawText(prefix, startX, baseline, detailPaint)
-                    detailPaint.color = Color.argb(
-                        highlightAlpha,
-                        Color.red(highlightColor), Color.green(highlightColor), Color.blue(highlightColor),
-                    )
-                    canvas.drawText(suffix, startX + detailPaint.measureText(prefix), baseline, detailPaint)
+                    subtitlePaint.color = baseColor
+                    canvas.drawText(prefix, startX, baseline, subtitlePaint)
+                    subtitlePaint.color = hiColor
+                    canvas.drawText(suffix, startX + subtitlePaint.measureText(prefix), baseline, subtitlePaint)
                 }
             } else {
-                detailPaint.color = color
-                canvas.drawText(line.text, startX, baseline, detailPaint)
+                subtitlePaint.color = baseColor
+                canvas.drawText(line.text, startX, baseline, subtitlePaint)
             }
             baseline += lineHeight
         }
-        detailPaint.textAlign = Paint.Align.CENTER
     }
 
     private data class WrappedLine(val text: String, val start: Int)
 
-    private fun wrapLines(text: String, maxWidth: Float, paint: Paint): List<WrappedLine> {
+    private fun wrapLinesCircular(
+        text: String,
+        top: Float,
+        lineHeight: Float,
+        chordWidthAt: (Float) -> Float,
+        paint: Paint,
+    ): List<WrappedLine> {
         val lines = ArrayList<WrappedLine>()
         val line = StringBuilder()
         var lineStart = 0
@@ -398,11 +689,11 @@ class VoiceOrbView @JvmOverloads constructor(
                 lineStart = i
                 continue
             }
+            val lineY = top + (lines.size + 0.5f) * lineHeight
+            val maxWidth = chordWidthAt(lineY)
             line.append(ch)
             if (line.length > 1 && paint.measureText(line.toString()) > maxWidth) {
                 if (ch in noStart) {
-                    // Closing punctuation stays on the previous line; subtitles should
-                    // never start a line with "，。？" etc.
                     i++
                     continue
                 }
@@ -418,27 +709,230 @@ class VoiceOrbView @JvmOverloads constructor(
         return lines
     }
 
-    private fun drawRing(
-        canvas: Canvas, cx: Float, cy: Float, radius: Float, strokeWidth: Float,
-        color: Int, rotation: Float, alpha: Float,
+    /** Clean multi-layer Canvas fallback if RuntimeShader is ever unavailable. */
+    private fun drawCanvasFallback(
+        canvas: Canvas,
+        w: Float,
+        h: Float,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        accentColor: Int,
     ) {
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = strokeWidth
-        paint.strokeCap = Paint.Cap.ROUND
-        paint.shader = SweepGradient(
-            cx, cy,
+        fallbackPaint.shader = RadialGradient(
+            w * 0.5f, h * 0.5f, max(w, h) * 0.65f,
+            intArrayOf(0xDE060B14.toInt(), 0xEE03060C.toInt(), 0xF7010205.toInt()),
+            floatArrayOf(0f, 0.65f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawRect(0f, 0f, w, h, fallbackPaint)
+
+        // Soft outer bloom
+        fallbackPaint.shader = RadialGradient(
+            cx, cy, radius * 2.4f,
             intArrayOf(
-                0x00000000,
-                Color.argb((255 * alpha).toInt(), Color.red(color), Color.green(color), Color.blue(color)),
+                Color.argb(120, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)),
                 0x00000000,
             ),
-            floatArrayOf(0f, 0.35f, 0.72f),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP,
         )
-        canvas.save()
-        canvas.rotate(rotation, cx, cy)
-        canvas.drawCircle(cx, cy, radius, paint)
-        canvas.restore()
-        paint.shader = null
-        paint.style = Paint.Style.FILL
+        canvas.drawCircle(cx, cy, radius * 2.4f, fallbackPaint)
+
+        // Core liquid glass sphere
+        fallbackPaint.shader = RadialGradient(
+            cx - radius * 0.25f, cy - radius * 0.30f, radius * 1.45f,
+            intArrayOf(Color.WHITE, accentColor, Color.rgb((curSR * 255).toInt(), (curSG * 255).toInt(), (curSB * 255).toInt())),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawCircle(cx, cy, radius, fallbackPaint)
+        fallbackPaint.shader = null
+    }
+
+    private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+    private fun expLerp(current: Float, target: Float, rate: Float, dt: Float): Float {
+        val factor = 1f - exp((-rate * dt).toDouble()).toFloat()
+        return current + (target - current) * factor
+    }
+
+    private fun blendColor(from: Int, to: Int, fraction: Float): Int {
+        val f = fraction.coerceIn(0f, 1f)
+        val r = (Color.red(from) + (Color.red(to) - Color.red(from)) * f).toInt()
+        val g = (Color.green(from) + (Color.green(to) - Color.green(from)) * f).toInt()
+        val b = (Color.blue(from) + (Color.blue(to) - Color.blue(from)) * f).toInt()
+        return Color.rgb(r, g, b)
+    }
+
+    companion object {
+        /**
+         * AGSL shader combining:
+         * 1. Deep AMOLED radial vignette
+         * 2. Apple Intelligence / One UI Watch circular bezel-hugging iridescent aurora
+         * 3. Wake ignition light ripple sweeping inward from the watch rim
+         * 4. 3D spherical refracted liquid-glass orb with multi-layer flowing silk plasma,
+         *    voice-reactive organic surface tension, Fresnel glass rim, top-left specular,
+         *    thinking orbital comet arc, and speaking acoustic resonance rings.
+         */
+        private val ORB_AGSL = """
+            uniform float2 iResolution;
+            uniform float iTime;
+            uniform float iAudio;
+            uniform float iWake;
+            uniform float iDismiss;
+            uniform float2 iOrbCenter;
+            uniform float iOrbRadius;
+            uniform float3 iColPrimary;
+            uniform float3 iColSecondary;
+            uniform float3 iColHighlight;
+            uniform float iEnergy;
+            uniform float iBezelIntensity;
+            uniform float iThinking;
+            uniform float iSpeaking;
+
+            float2 rot2(float2 p, float a) {
+                float c = cos(a);
+                float s = sin(a);
+                return float2(p.x * c - p.y * s, p.x * s + p.y * c);
+            }
+
+            half4 main(float2 fragCoord) {
+                float minDim = min(iResolution.x, iResolution.y);
+                float2 screenCenter = iResolution * 0.5;
+                float2 screenUv = (fragCoord - screenCenter) / (minDim * 0.5);
+                float screenR = length(screenUv);
+                float screenAngle = atan(screenUv.y, screenUv.x);
+
+                // 1. Deep OLED vignette backdrop
+                float bgAlpha = mix(0.84, 0.94, smoothstep(0.0, 0.95, screenR));
+                float3 col = mix(float3(0.018, 0.032, 0.058), float3(0.006, 0.011, 0.022), smoothstep(0.0, 1.0, screenR));
+
+                // 2. Circular bezel-hugging iridescent aurora (Apple Intelligence x One UI Watch)
+                float bezelWave = clamp(0.5
+                    + 0.24 * sin(screenAngle * 2.0 + iTime * 1.25)
+                    + 0.16 * sin(screenAngle * 3.0 - iTime * 1.85)
+                    + 0.10 * cos(screenAngle * 5.0 + iTime * 0.95), 0.0, 1.0);
+                float bezelThickness = 0.16 + 0.06 * iAudio + 0.04 * bezelWave;
+                float bezelOuter = smoothstep(1.0 - bezelThickness, 1.0, screenR);
+                float bezelRim = smoothstep(0.91, 0.995, screenR) * smoothstep(1.04, 0.985, screenR);
+                float3 bezelTint = mix(iColPrimary, iColSecondary, 0.5 + 0.5 * sin(screenAngle * 2.0 - iTime * 1.1));
+                bezelTint = mix(bezelTint, iColHighlight, 0.28 * (bezelWave * bezelWave));
+                float bezelVis = iBezelIntensity * (1.0 - iDismiss) * smoothstep(0.0, 0.35, iWake);
+                col += bezelTint * (bezelOuter * 0.42 * (0.55 + 0.45 * bezelWave) + bezelRim * 0.58) * bezelVis * (0.85 + 0.55 * iAudio);
+
+                // Wake ignition ripple sweeping smoothly inward from the bezel to the orb
+                if (iWake < 0.99) {
+                    float waveR = mix(1.02, 0.28, smoothstep(0.0, 1.0, iWake));
+                    float dWave = (screenR - waveR) * 22.0;
+                    float ring = exp(-dWave * dWave);
+                    float fade = sin(iWake * 3.14159265);
+                    col += mix(iColPrimary, iColHighlight, 0.60) * ring * fade * 0.48;
+                }
+
+                // 3. Orb local coordinates
+                float2 dVec = fragCoord - iOrbCenter;
+                float distPx = length(dVec);
+                float nr = distPx / max(iOrbRadius, 1.0);
+                float angle = atan(dVec.y, dVec.x);
+
+                // Subtle liquid surface tension: keep the silhouette noble and spherical
+                // (like Siri / Bixby) while internal silk plasma and bloom carry the energy.
+                float wobbleAmp = (0.005 + 0.020 * iAudio + 0.008 * iSpeaking) * (1.0 - 0.6 * iThinking);
+                float wobble = sin(angle * 3.0 + iTime * 2.7) * wobbleAmp
+                             + cos(angle * 5.0 - iTime * 3.5) * (wobbleAmp * 0.45);
+                float effR = 1.0 + wobble;
+                float orbDist = nr / effR;
+
+                // Soft multi-hue atmospheric bloom halo radiating around the orb
+                float haloFalloff = exp(-max(orbDist - 0.82, 0.0) * 2.15);
+                float haloSwirl = 0.5 + 0.5 * sin(angle * 2.0 + iTime * 1.35);
+                float3 haloCol = mix(iColPrimary, iColSecondary, haloSwirl);
+                col += haloCol * haloFalloff * (0.42 + 0.34 * iAudio + 0.14 * iSpeaking) * (1.0 - iDismiss);
+
+                // Speaking: serene concentric acoustic resonance ripples
+                if (iSpeaking > 0.01) {
+                    float sp1 = fract(iTime * 0.52);
+                    float sp2 = fract(iTime * 0.52 + 0.5);
+                    float dr1 = (nr - (1.12 + sp1 * 1.25)) * 16.0;
+                    float dr2 = (nr - (1.12 + sp2 * 1.25)) * 16.0;
+                    float ring1 = exp(-dr1 * dr1) * (1.0 - sp1) * smoothstep(0.0, 0.15, sp1);
+                    float ring2 = exp(-dr2 * dr2) * (1.0 - sp2) * smoothstep(0.0, 0.15, sp2);
+                    col += mix(iColPrimary, iColHighlight, 0.45) * (ring1 + ring2) * 0.42 * iSpeaking * (1.0 - iDismiss);
+                }
+
+                // Thinking: silky tapered orbital comet arc gliding around the sphere
+                if (iThinking > 0.01) {
+                    float dOrb = (nr - 1.32) * 20.0;
+                    float radialBand = exp(-dOrb * dOrb);
+                    float cometHead = mod(iTime * 2.4, 6.2831853) - 3.14159265;
+                    float diff = mod(cometHead - angle + 6.2831853, 6.2831853);
+                    float tail = exp(-diff * 2.2) * smoothstep(0.0, 0.12, diff + 0.08);
+                    float dh = min(diff, 6.2831853 - diff) * 5.0;
+                    float headGlow = exp(-dh * dh);
+                    float3 cometCol = mix(iColSecondary, iColHighlight, headGlow * 0.8 + 0.2);
+                    col += cometCol * radialBand * (tail * 0.72 + headGlow * 0.95) * iThinking * (1.0 - iDismiss);
+                }
+
+                // 4. 3D Liquid-Glass Orb Interior
+                float aa = 2.2 / max(iOrbRadius, 1.0);
+                float sphereMask = smoothstep(1.0 + aa, 1.0 - aa, orbDist);
+                if (sphereMask > 0.001) {
+                    float2 uv = (dVec / max(iOrbRadius, 1.0)) / effR;
+                    float r2 = clamp(dot(uv, uv), 0.0, 1.0);
+                    float z = sqrt(max(0.0, 1.0 - r2));
+
+                    // Spherical refraction lens distortion
+                    float2 p = uv / (0.58 + 0.42 * z);
+
+                    // Thinking vortex gently twists the inner plasma
+                    float twist = iThinking * (1.4 - r2) * 1.5;
+                    p = rot2(p, twist + iTime * 0.22);
+
+                    // Three overlapping Siri-like luminous silk plasma ribbons
+                    float2 q1 = rot2(p, iTime * 0.42);
+                    float w1 = sin(q1.x * 3.1 + sin(q1.y * 2.4 + iTime * 1.45) * 1.15);
+                    float ribbon1 = smoothstep(-0.35, 0.95, w1);
+
+                    float2 q2 = rot2(p, -iTime * 0.56 + 1.4);
+                    float w2 = cos(q2.y * 2.9 + sin(q2.x * 2.7 - iTime * 1.75) * 1.25);
+                    float ribbon2 = smoothstep(-0.25, 0.95, w2);
+
+                    float2 q3 = rot2(p, iTime * 0.34 - 0.8);
+                    float w3 = sin((q3.x + q3.y) * 2.6 + cos((q3.x - q3.y) * 2.1 + iTime * 2.1) * 0.9);
+                    float ribbon3 = smoothstep(0.05, 0.98, w3);
+
+                    // Rich deep liquid base so the luminous ribbons glow with true depth
+                    float3 orbCol = mix(iColPrimary * 0.22, iColSecondary * 0.28, 0.5 + 0.5 * uv.y);
+                    orbCol += iColPrimary * ribbon1 * (0.68 + 0.22 * iAudio);
+                    orbCol += iColSecondary * ribbon2 * (0.62 + 0.25 * iAudio);
+                    orbCol += iColHighlight * ribbon3 * (0.36 + 0.22 * iAudio);
+
+                    // Luminous living heart core
+                    float core = exp(-r2 * (2.6 - 0.55 * iAudio));
+                    orbCol += mix(iColPrimary, iColHighlight, 0.65) * core * (0.52 + 0.35 * iAudio);
+
+                    // 3D Fresnel glass rim illumination
+                    float fresnel = pow(max(1.0 - z, 0.0001), 2.35);
+                    float3 rimCol = mix(iColPrimary, iColHighlight, 0.5 + 0.5 * sin(angle * 2.0 + iTime * 1.5));
+                    orbCol += rimCol * fresnel * (0.85 + 0.25 * iAudio);
+
+                    // Top-left Liquid Glass specular catchlight
+                    float2 specVec = uv - float2(-0.30, -0.34);
+                    float spec = exp(-dot(specVec, specVec) * 9.5);
+                    orbCol += float3(1.0, 1.0, 1.0) * spec * 0.42;
+
+                    // Soft tone-mapping so bright peaks stay silky and never clip harshly
+                    orbCol = orbCol / (1.0 + orbCol * 0.32);
+
+                    col = mix(col, orbCol, sphereMask);
+                    bgAlpha = max(bgAlpha, sphereMask);
+                }
+
+                // Final premultiplied RGBA output
+                float finalAlpha = clamp(bgAlpha * (1.0 - iDismiss * 0.15), 0.0, 1.0);
+                return half4(clamp(col, 0.0, 1.0) * finalAlpha, finalAlpha);
+            }
+        """.trimIndent()
     }
 }
