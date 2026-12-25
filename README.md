@@ -19,6 +19,7 @@
 - **表盘刷新与语音手势复测完成**（2026-12-25 第 12 轮）：审批后表盘约 17 秒由「3 项待批」刷新为「2 项待批」（系统 `ComplicationDataRateLimitedEvaluator` 调度，非数据源 bug，见 [docs/19](docs/19-agent-pulse-watchface-and-complications.md) 第 6 节）；`VoiceController` 新增 <0.3 秒超短录音丢弃，快速点按/滚动不再产生「Vosk 未识别」垃圾消息，2.5 秒正常按住说话仍可完成 Qwen3-TTS 回复（见 [docs/22](docs/22-qwen3-tts-backend.md) 第 8 节）。
 - **海盐蓝 UI 主题落地**（2026-12-25 第 13 轮）：新增 `ui/WatchTheme.kt` 颜色 token；首页/会话/审批/设置统一近黑→深蓝渐变背景、卡片细描边、状态前导圆点、按连接状态着色的连接徽章与琥珀描边待审批横幅；真机首页截图 `docs/data/screenshot-home-seasalt-20261225.png`，说明见 [docs/24](docs/24-ui-seasalt-theme.md)。
 - **表盘美化完成**（2026-12-25 第 14 轮）：Agent Pulse WFF v2 升级为「海盐蓝潮汐」——深蓝径向渐变、双细环、青蓝/青绿弧线、`AGENT PULSE` 眉题、112sp 时间与两个胶囊状态槽；装饰层在 AOD 全部隐藏（AOD 仅细体时间）。真机截图 `docs/data/screenshot-agent-pulse-tidal-20261225.png`、预览图 `docs/data/watchface-agent-pulse-tidal-preview-20261225.png`，说明见 [docs/25](docs/25-watchface-tidal-design.md)。复杂功能 `UPDATE_PERIOD_SECONDS` 改为 0（仅事件驱动更新）。
+- **前台服务保活已上线**（2026-12-25 第 15 轮）：新增 `AgentConnectionService`（specialUse FGS + 低优先级常驻通知），App 启动时开启；真机确认 `isForeground=true`，按 HOME 后网关连接保持，灭屏 65 秒（Dozing）网关无断开日志。通知权限 `POST_NOTIFICATIONS` 首次启动时请求，FGS 权限已声明，详见 [docs/26](docs/26-foreground-service-keepalive.md)。
 - 已确认的关键事实：
   - 蓝牙版**有 Wi-Fi（2.4/5GHz）**、蓝牙 5.3，**没有 eSIM**；LTE 版才支持 eSIM，但外版 LTE 在国内开不了运营商 eSIM。
   - ADB 走 **无线调试**（`adb pair` / `adb connect`），没有 USB 口。
@@ -70,6 +71,7 @@
 | [docs/23-dshgo-design-study.md](docs/23-dshgo-design-study.md) | DSHgo 参考研究：PC 插件/桥接自愈/诊断日志等框架思路与海盐蓝美术风格借鉴 |
 | [docs/24-ui-seasalt-theme.md](docs/24-ui-seasalt-theme.md) | 海盐蓝 UI 主题 token、首页/卡片/徽章视觉整理与真机截图验证 |
 | [docs/25-watchface-tidal-design.md](docs/25-watchface-tidal-design.md) | Agent Pulse 海盐蓝潮汐 WFF 表盘设计、AOD 隐藏策略、预览/真机验证 |
+| [docs/26-foreground-service-keepalive.md](docs/26-foreground-service-keepalive.md) | 前台服务保活：specialUse FGS、常驻通知、灭屏 65s 连接不断验证 |
 
 ## 开发环境速查（本机）
 
