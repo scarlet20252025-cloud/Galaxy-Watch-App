@@ -1,0 +1,129 @@
+"""Unit tests for deterministic voice assistant watch actions.
+
+Run: python -m unittest test_voice_actions -v
+"""
+import unittest
+
+from voice_actions import parse_fast_command
+from voice_agent import VoiceAgent
+
+
+CTX = {
+    "screen": "conversation",
+    "session_id": "s1",
+    "session_title": "测试会话",
+    "workspace": "肥鱼不乐园",
+    "pending_approvals": 2,
+    "running_sessions": 1,
+    "wakeword_enabled": False,
+    "battery": 77,
+    "sessions": [
+        {"id": "s1", "title": "事件推送测试请求", "state": "idle", "working": False},
+        {"id": "s2", "title": "RCV变声器工具音源调研", "state": "working", "working": True},
+    ],
+}
+
+
+def action(text, ctx=None):
+    result = parse_fast_command(text, CTX if ctx is None else ctx)
+    if result is None:
+        return None
+    return result[1]
+
+
+class VoiceActionsTests(unittest.TestCase):
+    def test_navigation(self):
+        self.assertEqual(action("打开设置"), {"action": "navigate", "target": "settings"})
+        self.assertEqual(action("回到首页"), {"action": "navigate", "target": "home"})
+        self.assertEqual(action("打开审批"), {"action": "navigate", "target": "approvals"})
+        self.assertEqual(action("返回"), {"action": "navigate", "target": "back"})
+
+    def test_approval_requires_pending(self):
+        self.assertEqual(action("允许"), {"action": "approval_allow"})
+        self.assertEqual(action("拒绝"), {"action": "approval_deny"})
+        none_ctx = dict(CTX, pending_approvals=0)
+        reply, act = parse_fast_command("允许", none_ctx)
+        self.assertIsNone(act)
+        self.assertIn("没有待审批", reply)
+        reply, act = parse_fast_command("拒绝", none_ctx)
+        self.assertIsNone(act)
+
+    def test_session_lifecycle(self):
+        self.assertEqual(action("新建会话"), {"action": "session_new"})
+        self.assertEqual(action("停止生成"), {"action": "session_cancel"})
+        self.assertEqual(action("打开当前会话"), {"action": "session_current"})
+        self.assertEqual(action("打开会话设置"), {"action": "session_settings"})
+        self.assertEqual(action("打开会话 事件推送"), {"action": "session_open", "target": "s1"})
+        self.assertIsNone(action("打开会话 不存在的名字"))
+
+    def test_workspace_scoped_new_session(self):
+        self.assertEqual(
+            action("在工作区肥鱼不乐园新建会话"),
+            {"action": "session_new", "target": "肥鱼不乐园"},
+        )
+        self.assertEqual(
+            action("在工作区 作业 里新建一个会话"),
+            {"action": "session_new", "target": "作业"},
+        )
+
+    def test_rename_pin_archive(self):
+        self.assertEqual(
+            action("把当前会话重命名为测试标题"),
+            {"action": "session_rename", "text": "测试标题"},
+        )
+        self.assertEqual(
+            action("重命名当前会话为我的测试"),
+            {"action": "session_rename", "text": "我的测试"},
+        )
+        self.assertEqual(action("置顶当前会话"), {"action": "session_pin"})
+        self.assertEqual(action("取消置顶当前会话"), {"action": "session_unpin"})
+        self.assertEqual(action("归档当前会话"), {"action": "session_archive"})
+        self.assertEqual(action("恢复归档"), {"action": "session_unarchive"})
+
+    def test_effort(self):
+        self.assertEqual(
+            action("把思考强度调到高"),
+            {"action": "session_effort", "target": "high"},
+        )
+        self.assertEqual(
+            action("思考深度设为均衡"),
+            {"action": "session_effort", "target": "medium"},
+        )
+        self.assertEqual(
+            action("推理力度改成极致"),
+            {"action": "session_effort", "target": "ultra"},
+        )
+        self.assertEqual(
+            action("强度关闭"),
+            {"action": "session_effort", "target": "off"},
+        )
+        self.assertIsNone(action("思考强度调到超高"))
+
+    def test_prompt_and_volume(self):
+        self.assertEqual(
+            action("跟当前会话说 你好"),
+            {"action": "prompt_current", "text": "你好"},
+        )
+        self.assertEqual(action("音量大一点"), {"action": "volume_up"})
+        self.assertEqual(action("音量小一点"), {"action": "volume_down"})
+        self.assertEqual(
+            action("音量调到50"),
+            {"action": "volume_set", "target": "50"},
+        )
+        self.assertEqual(action("退出"), {"action": "voice_close"})
+
+    def test_wakeword(self):
+        self.assertEqual(action("开启语音唤醒"), {"action": "wakeword_on"})
+        self.assertEqual(action("关闭语音唤醒"), {"action": "wakeword_off"})
+
+    def test_agent_fast_path_without_llm(self):
+        # A fast command must succeed even with a bogus/empty API key: no LLM call.
+        agent = VoiceAgent(api_key="bogus-key-for-fast-path")
+        answer, follow_up, act = agent.reply_with_action("把思考强度调到高", "", CTX)
+        self.assertEqual(act, {"action": "session_effort", "target": "high"})
+        self.assertFalse(follow_up)
+        self.assertIn("思考强度", answer)
+
+
+if __name__ == "__main__":
+    unittest.main()

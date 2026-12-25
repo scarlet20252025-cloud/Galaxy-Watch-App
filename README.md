@@ -120,3 +120,4 @@
 | [docs/56-entry-fix-and-effort-voice.md](docs/56-entry-fix-and-effort-voice.md) | singleTop 修复运行中一键语音入口；语音切换思考强度 session_effort |
 | [docs/57-proactive-notification-and-motion.md](docs/57-proactive-notification-and-motion.md) | 常驻通知动态显示待审批/运行中任务；工作区折叠箭头旋转动效 |
 | [docs/58-assistant-entry-chip.md](docs/58-assistant-entry-chip.md) | 会话页顶部居中“助手”胶囊入口（与对话内语音输入明确区分） |
+| [docs/59-test-coverage-and-mute-status.md](docs/59-test-coverage-and-mute-status.md) | 语音操作 9 项单测补齐、29 项回归通过；静音状态与醒来后验证清单 |
