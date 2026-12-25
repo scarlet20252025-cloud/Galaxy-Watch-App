@@ -52,3 +52,14 @@ python tools/mock-gateway/server.py --port 8765 --voice-mode tts --tts-backend n
   --dsh-relay http://127.0.0.1:19390 --dsh-token-file C:/Users/63526/.dsh-watch-relay-token \
   --dsh-session-limit 8 --dsh-poll-seconds 10 --dsh-events
 ```
+
+## 手表端到端验证（2026-12-25 22:15）
+
+- 手表应用打开时首页显示 8 个真实 DSH 会话（含隔离测试会话），控制面经 `adb reverse` 连本机 8765 网关。
+- 22:15:25 通过中继 `/api/send` 向测试会话 `session-5f79886b-7a82-4f63-8241-cdaa61263978`
+  发送“请只回复：手表事件推送测试三”。
+- 网关日志：10 秒兜底轮询上次在 22:15:07/22:15:17 附近，本次 `DSH sync [22:15:26] ... messages=59→60→61`
+  在发送后约 1 秒内发生（不是等 10s 轮询）；手表首页随即显示新 preview“手表事件推送测试三”和
+  更新时间“22:15”（22:15:33 之前的 UI dump 已确认）。
+- 结论：DSH 事件 → SSE → Bridge 唤醒刷新 → 控制面快照广播 → 手表首页 2 秒内更新，端到端打通。
+- 测完已 force-stop WatchAgent 并恢复 `stay_on_while_plugged_in=0`、`screen_off_timeout=15000`、`Dozing`。
