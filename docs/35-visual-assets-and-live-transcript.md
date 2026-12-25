@@ -16,24 +16,22 @@
 | `docs/data/screenshot-voice-orb-recording-20261225.png` | 录音态截图（含声波条） |
 | `docs/data/screenshot-voice-orb-overlay-latest-20261225.png` | 最新监听态截图副本 |
 
-### 当前绘制参数（`VoiceOrbView.kt`）
+### 当前绘制参数（`VoiceOrbView.kt`，AGSL GPU 流体液态玻璃重制版）
 
-- 画布：Wear OS 480×480，坐标按像素；`density` 由系统提供（SM-L310 约 2.0）。
-- 球心：`cx = w/2`，`cy = h * 0.34`（上移，给底部字幕留空间）。
-- 基础半径：`baseR = min(w,h) * 0.105`；呼吸 `1 ± 0.055`，RECORDING 频率 5.2，其余 2.2。
-- 背景：全屏径向渐变 `#F2070C12 → #F60A1420 → #FB000000`。
-- 阶段强调色：默认/聆听 `#5BC8F5`；思考 `#F6B64B`；回答 `#34D8B4`；错误 `#EF5B5B`。
-- 光环：两条 `SweepGradient` 圆环，半径 `1.48R` / `1.24R`，旋转速度 `110°/s` / `-70°/s`。
-- 声波条：RECORDING 时下半弧 7 根短线，角度 `-70° + i*23.3°`，长度随 `sin(t*7.5 + i*1.7)` 波动。
-- 思考光点：WAITING / ACKNOWLEDGING 时沿 `1.48R` 轨道运行。
-- 标签：位于 `labelBaseline = cy + radius * 2.05`，文字 `#EAF2F8`，13sp medium；文案映射见 `labelFor()`。
-- **底部字幕条（新增）**：
-  - 范围：`bandTop = h * 0.625`，`bandBottom = h - 10*density`，左右各留 `w * 0.055`；圆角 `16*density`。
-  - 背景：`#C2000000`（半透明黑，压在悬浮球之上，避免被光环/声波遮挡）。
-  - 文字：白 `#FFFFFFFF`，自动字号 13sp → 7sp，自动换行，**不截断、不省略号**。
-  - 换行规则：字符级断行，但 `。，、？！；：）》」』】”’,.!?;:` 不放在行首（挂在前一行行尾）。
-  - 高亮动画：新追加或纠错的字符以阶段强调色显示，并在 450ms 内淡回白色；不重绘整屏、不清空旧文字，所以不会闪烁。
-- 退出动画：`VoiceOverlayController` 在 phase=IDLE 时 `alpha 0`、260ms 后移除悬浮窗。
+- 画布：Wear OS 480×480（API 34+ 原生 `RuntimeShader` AGSL 60fps GPU 渲染，带 Canvas fallback）。
+- 视觉架构（参考 Apple Intelligence / watchOS Siri 与 Samsung One UI Watch Galaxy AI / Bixby）：
+  - **环形表圈极光晕**：贴合 480×480 圆形表盘边缘的流光极光，唤醒时从表圈向中心汇入一圈唤醒光波；随实时人声响度与阶段色彩平滑呼吸。
+  - **3D 液态玻璃流体球**：球面折射 + 3 层丝绸状流体能量波 + Fresnel 边缘高光 + 左上角镜面反光；无字幕时居中 `cy = h * 0.435`（`baseR = 0.168`），字幕出现时通过临界阻尼弹簧平滑上移至 `cy = h * 0.305`（`baseR = 0.126`）。
+  - **实时声波驱动**：`VoiceController` 每 100ms 归一化麦克风 RMS 写入 `VoiceRuntime.audioLevel`（无额外 StateFlow 重组），以快起慢落包络驱动球体呼吸、流光速度、表圈亮度及状态胶囊内 4 段微均衡器。
+  - **阶段平滑过渡**：各阶段主/辅/高光三色与动效参数以指数插值平滑渐变，无突兀跳变：
+    - 唤醒 `ACKNOWLEDGING`：冰青 + 电光蓝 + 唤醒光波；
+    - 监听 `RECORDING`：海盐青 + 紫罗兰 + 霓虹粉虹彩 + 4 段实声微均衡器；
+    - 思考 `WAITING`：暖琥珀 + 玫金漩涡 + 渐隐轨道彗星弧；
+    - 回答 `PLAYING`：翠绿青 + 柔和同心声波涟漪；
+    - 错误 `ERROR`：柔和珊瑚红低频脉冲。
+  - **状态胶囊**：球体下方半透明磨砂胶囊（含实时状态指示器 + 12sp medium 文案）。
+  - **圆形安全字幕区**：底部羽化暗色渐变衬底（替代生硬黑框），每行最大宽度按 480×480 圆形弦长动态计算，避免被圆形表圈裁切；自动字号 13sp → 7.5sp 不截断、保留中文标点禁则，并修复旧版增量高亮透明度归零闪烁问题（平滑从强调色渐变回 `#F5F9FD` 白）。
+- 进出场动效：`VoiceOverlayController` 220ms 减速淡入 + 球体欠阻尼弹簧弹出；IDLE 时触发 `startDismiss()` 收缩淡出（280ms 加速退场）。
 
 ## 2. WFF 表盘资产
 

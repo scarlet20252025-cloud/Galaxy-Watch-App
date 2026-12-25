@@ -10,6 +10,8 @@ import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 
 /**
  * Always-on-top circular assistant orb using WindowManager overlay
@@ -96,7 +98,11 @@ object VoiceOverlayController {
             try {
                 manager.addView(view, lp)
                 view.animate().cancel()
-                view.animate().alpha(1f).setDuration(180).start()
+                view.animate()
+                    .alpha(1f)
+                    .setDuration(220)
+                    .setInterpolator(DecelerateInterpolator(2.2f))
+                    .start()
                 orbView = view
                 systemOverlayShowing = true
                 Log.i(TAG, "system overlay shown")
@@ -105,6 +111,7 @@ object VoiceOverlayController {
                 return
             }
         } else {
+            existing.cancelDismiss()
             existing.animate().cancel()
             existing.alpha = 1f
         }
@@ -113,12 +120,18 @@ object VoiceOverlayController {
 
     private fun hideAnimated() {
         val view = orbView ?: return
+        view.startDismiss()
         view.animate().cancel()
-        view.animate().alpha(0f).setDuration(260).withEndAction {
-            main.postDelayed({
-                if (currentPhase == VoicePhase.IDLE) removeOverlay()
-            }, 20)
-        }.start()
+        view.animate()
+            .alpha(0f)
+            .setDuration(280)
+            .setInterpolator(AccelerateInterpolator(1.6f))
+            .withEndAction {
+                main.postDelayed({
+                    if (currentPhase == VoicePhase.IDLE) removeOverlay()
+                }, 20)
+            }
+            .start()
     }
 
     private fun removeOverlay() {

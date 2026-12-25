@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -262,8 +263,8 @@ fun AgentApp() {
         if (!Settings.canDrawOverlays(context)) {
             AnimatedVisibility(
                 visible = voiceState.phase != VoicePhase.IDLE,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(280)),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 AndroidView(

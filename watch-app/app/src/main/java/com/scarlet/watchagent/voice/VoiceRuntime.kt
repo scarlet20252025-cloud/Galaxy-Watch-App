@@ -18,6 +18,8 @@ object VoiceRuntime {
     private var appContext: Context? = null
     private val _state = MutableStateFlow(VoiceUiState())
     val state: StateFlow<VoiceUiState> = _state.asStateFlow()
+    /** Live normalized microphone level (0..1), updated from the audio capture thread. */
+    @Volatile var audioLevel: Float = 0f
 
     @Synchronized
     fun ensureStarted(context: Context) {
@@ -28,6 +30,7 @@ object VoiceRuntime {
             controller = VoiceController(app) { state ->
                 _state.value = state
                 WakeWordBus.voiceActive = state.phase != VoicePhase.IDLE
+                if (state.phase != VoicePhase.RECORDING) audioLevel = 0f
                 VoiceOverlayController.onVoiceState(state)
             }
         }
@@ -78,6 +81,7 @@ object VoiceRuntime {
             return
         }
         if (_state.value.phase == VoicePhase.IDLE || _state.value.phase == VoicePhase.ERROR) {
+            audioLevel = 0f
             _state.value = VoiceUiState()
             VoiceOverlayController.onVoiceState(_state.value)
         }
