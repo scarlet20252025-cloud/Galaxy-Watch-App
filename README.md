@@ -26,6 +26,7 @@
 - **本地语音唤醒已集成并真机跑通**（2026-12-25 17:35，17:50 按用户纠正升级）：sherpa-onnx KWS wenetspeech 3.3M int8 模型进 APK assets（仅 armeabi-v7a），`WakeWordService` microphone FGS 常驻，设置页可开关（默认关闭，持久化）。**新流程**：唤醒词只负责唤醒 → 手表本地 TTS 固定应答“我在，请说。” → 进入指令聆听状态（能量 VAD：300ms 预录/静音 900ms 结束/6s 无语音放弃/最长 12s）→ 只把命令音频送 Vosk→DSH→本地 TTS；唤醒词与提示语不进命令。真机验证：唤醒后命令转写为“今天 天气 怎么样”（不再含唤醒词），DSH 回复“可以查，但我不知道你在哪个城市。告诉我城市名，我马上报今天天气。”，手表本地 TTS 朗读。APK 55MB。详见 docs/28-wakeword-kws.md 第 11、12 节。
 - **独立语音模块 VoiceAgent**（2026-12-25 18:10）：按用户要求语音唤醒/语音对话不再走 DSH。新增 `tools/mock-gateway/voice_agent.py`（无 DSH import），直连 OpenAI 兼容 `deepseek-v4.1-flash-1214`，自有 12 条短期记忆 + `get_current_time`/`get_weather`(Open-Meteo) 工具；网关 `--voice-agent` 启用。真机测试：唤醒→固定应答→VAD 命令采集→VoiceAgent 回复 1.33s（ASR 2.68s，总 end_to_reply 4.01s），手表本地 TTS 朗读；DSH 测试会话消息数语音前后均为 18（未写入 DSH）。首页新增语音回合底部浮层（`VoiceOverlay`）。详见 docs/31。
 - **SenseVoice ASR 接入**（2026-12-25 18:18）：下载并校验 `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17`（163MB，sha256 `7d1efa...347e`），新增 `--sherpa-asr-model`；PC 识别 2.45s 音频仅 0.14s，准确输出“今天天气怎么样？”；真机 18:18 实测 `asr=0.08s agent=0.84s end_to_reply=0.92s`（独立 VoiceAgent，无 DSH）。VAD 起说改为连续 2 帧（200ms）避免瞬态误触发。详见 docs/32。
+- **唤醒悬浮球（专业 AI 助手风格）**（2026-12-25 18:29）：新增 `VoiceRuntime` 进程级语音状态机与 `VoiceOrbView`（Canvas 发光球/旋转光环/阶段配色/声波条），通过 `VoiceOverlayController` 的 `TYPE_APPLICATION_OVERLAY` 悬浮窗居中显示在表盘/其他 App 之上（需 `SYSTEM_ALERT_WINDOW`，已 ADB 授权）；无权限时 App 内 fallback。无输入 6s 或回复播完后 260ms 淡出移除。KWS 命中现在直接调用 VoiceRuntime，不再依赖 DSH 会话页或 MainActivity 前台。截图 `docs/data/screenshot-voice-orb-overlay-20261225.png`。
 - 已确认的关键事实：
   - 蓝牙版**有 Wi-Fi（2.4/5GHz）**、蓝牙 5.3，**没有 eSIM**；LTE 版才支持 eSIM，但外版 LTE 在国内开不了运营商 eSIM。
   - ADB 走 **无线调试**（`adb pair` / `adb connect`），没有 USB 口。
@@ -85,6 +86,7 @@
 | [docs/30-latency-breakdown.md](docs/30-latency-breakdown.md) | 语音回复耗时拆解：VAD 修复、ASR 1.26s、DSH 工具 16.4s 瓶颈与网关优化 |
 | [docs/31-standalone-voice-agent.md](docs/31-standalone-voice-agent.md) | 独立语音模块 VoiceAgent（无 DSH 依赖）：直连 aliyun-dfy LLM、自有记忆/工具、真机计时与 DSH 隔离验证 |
 | [docs/32-sensevoice-asr.md](docs/32-sensevoice-asr.md) | SenseVoice int8 ASR 接入：0.08–0.26s 识别、准确率提升、网关启动命令与真机耗时 |
+| [docs/33-voice-orb-overlay.md](docs/33-voice-orb-overlay.md) | 专业 AI 助手风格：前台置顶居中圆形动画（VoiceOrbView + TYPE_APPLICATION_OVERLAY + 进程级 VoiceRuntime） |
 
 ## 开发环境速查（本机）
 

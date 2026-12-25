@@ -86,3 +86,14 @@
 - [ ] 观察耗电（至少一晚待机）；后续可进行第二轮（视需要再冻结健康/三星应用/多余表盘，或把 Assistant 改为 `uninstall --user 0`）。
 - [x] 记录禁用 39 个（原 2 + 本轮 37）；恢复方法见上。
 - [ ] 注意：ADB 无线调试端口在重启/息屏后可能变化；配对密钥已保存在本机，重启后 mDNS 可自动发现新端口，或重新读取 IP:端口。
+
+## Google Play 再次出现（2026-12-25 18:24）
+
+- 用户反馈“Google Play 怎么又复活了”。检查：`pm list packages -d` 仍包含 `com.android.vending`，
+  `dumpsys package com.android.vending` 显示 `enabled=3`（DISABLED_USER）+ `lastDisabledCaller: shell`，
+  即仍是禁用状态、并非真正 uninstall（`pm disable-user` 只对 User 0 改变启用状态，APK 仍安装在系统分区，
+  系统/Play 更新、Launcher 刷新或 OTA 动作可能让它重新露出来）。
+- 处理：执行 `adb shell pm uninstall --user 0 com.android.vending` 成功；随后 `pm list packages -d`
+  数量 39→38，`dumpsys` 显示 `User 0 ... installed=false`。
+- 恢复方法（如将来需要）：`adb shell cmd package install-existing --user 0 com.android.vending`。
+- 其余 38 个禁用包状态未变。

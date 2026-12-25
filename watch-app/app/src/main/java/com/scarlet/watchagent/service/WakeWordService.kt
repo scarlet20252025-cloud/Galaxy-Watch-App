@@ -22,6 +22,7 @@ import androidx.core.content.ContextCompat
 import com.scarlet.watchagent.MainActivity
 import com.scarlet.watchagent.R
 import com.scarlet.watchagent.voice.KwsEngine
+import com.scarlet.watchagent.voice.VoiceRuntime
 import com.scarlet.watchagent.voice.WakeWordBus
 
 /**
@@ -120,7 +121,8 @@ class WakeWordService : Service() {
                 }
                 if (hit != null) {
                     Log.i(TAG, "wake word: $hit")
-                    WakeWordBus.emit(hit)
+                    // Standalone voice turn: no DSH session / no UI collector needed.
+                    VoiceRuntime.handleWake(applicationContext, hit)
                     vibrate()
                     updateNotification("已唤醒：$hit")
                     cooldownUntil = System.currentTimeMillis() + COOLDOWN_MS

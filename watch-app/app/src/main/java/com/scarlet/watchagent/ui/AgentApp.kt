@@ -2,7 +2,11 @@ package com.scarlet.watchagent.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -26,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.material.MaterialTheme
@@ -61,7 +67,9 @@ import com.scarlet.watchagent.network.AgentStore
 import com.scarlet.watchagent.network.ConnectionState
 import com.scarlet.watchagent.service.WakeWordService
 import com.scarlet.watchagent.voice.VoiceController
+import com.scarlet.watchagent.voice.VoiceOrbView
 import com.scarlet.watchagent.voice.VoicePhase
+import com.scarlet.watchagent.voice.VoiceRuntime
 import com.scarlet.watchagent.voice.VoiceUiState
 import com.scarlet.watchagent.voice.WakeWordBus
 
@@ -104,13 +112,7 @@ fun AgentApp() {
     val context = LocalContext.current
     val store = remember { AgentRuntime.store }
     val client = remember { AgentRuntime.client }
-    var voiceState by remember { mutableStateOf(VoiceUiState()) }
-    val voice = remember {
-        VoiceController(context) { state ->
-            voiceState = state
-            WakeWordBus.voiceActive = state.phase != VoicePhase.IDLE
-        }
-    }
+    val voiceState by VoiceRuntime.state.collectAsState()
     var currentSessionId by remember { mutableStateOf("") }
     var wakeWordEnabled by remember {
         mutableStateOf(
@@ -119,45 +121,33 @@ fun AgentApp() {
         )
     }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        voiceState = if (granted) {
-            VoiceUiState(label = "麦克风已授权，请按住说话")
-        } else {
-            VoiceUiState(phase = VoicePhase.ERROR, label = "未授予麦克风权限（请再试一次）")
-        }
+        VoiceRuntime.setUiState(
+            if (granted) {
+                VoiceUiState(label = "麦克风已授权，请按住说话")
+            } else {
+                VoiceUiState(phase = VoicePhase.ERROR, label = "未授予麦克风权限（请再试一次）")
+            },
+        )
     }
     DisposableEffect(Unit) {
         AgentRuntime.ensureStarted(context)
-        onDispose { voice.release() }
+        VoiceRuntime.ensureStarted(context)
+        onDispose { }
     }
     val onVoiceHoldStart: (String) -> Unit = { sessionId ->
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            voice.start(sessionId)
+            VoiceRuntime.startPushToTalk(sessionId)
         } else {
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
-    val onVoiceHoldEnd: () -> Unit = { voice.stop() }
+    val onVoiceHoldEnd: () -> Unit = { VoiceRuntime.stop() }
     val sessions = store.sessions
     val approvals = store.approvals
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     BackHandler(enabled = screen != Screen.Home) {
         screen = Screen.Home
         currentSessionId = ""
-    }
-    LaunchedEffect(Unit) {
-        WakeWordBus.events.collect { keyword ->
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                voiceState = VoiceUiState(phase = VoicePhase.ERROR, label = "已唤醒，但缺麦克风权限")
-            } else if (voiceState.phase == VoicePhase.IDLE || voiceState.phase == VoicePhase.ERROR) {
-                val targetSession = currentSessionId.ifBlank { sessions.firstOrNull()?.id ?: "" }
-                WakeWordBus.voiceActive = true
-                voiceState = VoiceUiState(
-                    phase = VoicePhase.ACKNOWLEDGING,
-                    label = "已唤醒：$keyword，正在应答…",
-                )
-                voice.startWakeCommand(targetSession, "我在，请说。")
-            }
-        }
     }
 
     MaterialTheme {
@@ -169,8 +159,8 @@ fun AgentApp() {
                 connection = store.connection,
                 statusLine = store.statusLine,
                 onOpenSession = { id ->
-                    voice.stop()
-                    voiceState = VoiceUiState()
+                    VoiceRuntime.stop()
+                    VoiceRuntime.resetState()
                     currentSessionId = id
                     screen = Screen.SessionDetail(id)
                 },
@@ -199,17 +189,17 @@ fun AgentApp() {
                         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                             try {
                                 WakeWordService.start(context)
-                                voiceState = VoiceUiState(label = "语音唤醒已开启，请说“你好小智”")
+                                VoiceRuntime.setUiState(VoiceUiState(label = "语音唤醒已开启，请说“你好小智”"))
                             } catch (e: Exception) {
-                                voiceState = VoiceUiState(phase = VoicePhase.ERROR, label = "无法开启语音唤醒：${e.message}")
+                                VoiceRuntime.setUiState(VoiceUiState(phase = VoicePhase.ERROR, label = "无法开启语音唤醒：${e.message}"))
                             }
                         } else {
-                            voiceState = VoiceUiState(phase = VoicePhase.ERROR, label = "语音唤醒需要麦克风权限")
+                            VoiceRuntime.setUiState(VoiceUiState(phase = VoicePhase.ERROR, label = "语音唤醒需要麦克风权限"))
                             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     } else {
                         WakeWordService.stop(context)
-                        voiceState = VoiceUiState(label = "语音唤醒已关闭")
+                        VoiceRuntime.setUiState(VoiceUiState(label = "语音唤醒已关闭"))
                     }
                 },
             )
@@ -267,30 +257,22 @@ fun AgentApp() {
                 }
             }
         }
-        if (screen !is Screen.SessionDetail && voiceState.phase != VoicePhase.IDLE) {
-            VoiceOverlay(voiceState, Modifier.align(Alignment.BottomCenter))
+        // Fallback orb when SYSTEM_ALERT_WINDOW is not granted: visible in-app
+        // (the WindowManager overlay covers all apps when permission exists).
+        if (!Settings.canDrawOverlays(context)) {
+            AnimatedVisibility(
+                visible = voiceState.phase != VoicePhase.IDLE,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                AndroidView(
+                    factory = { ctx -> VoiceOrbView(ctx) },
+                    update = { view -> view.setState(voiceState) },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
-        }
-    }
-}
-
-@Composable
-private fun VoiceOverlay(state: VoiceUiState, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(8.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(CardBgAlt)
-            .border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-    ) {
-        Text(state.label, color = Accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
-        state.transcript?.let {
-            Text("你：$it", color = TextSecondary, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        state.reply?.let {
-            Text("助手：$it", color = TextPrimary, fontSize = 10.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
     }
 }
