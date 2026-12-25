@@ -120,6 +120,11 @@ LocalTts: utterance done            20:41:29.935
 - 仍是“变调近似”，不是声纹克隆；真正克隆需要训练/蒸馏小模型（见 docs/29）。
 - 重新构建/安装 `tts-engine-debug.apk` 后日志：`engine ready ...`、
   `prewarm + warmup done; ack cached samples=14004 sr=22050`，`tts_default_synth` 仍为自建引擎。
+- 2026-12-25 20:45 用**手表自身 TTS** 回放验证（`am start ... --es debug_tts "你好，小智"`，同时 KWS 门控开启）：
+  `KWS gate open rms=151 preRoll=4` → `LocalTts: utterance done` → `WakeWordService: wake word: 你好小智`
+  → `LocalTts: speak text=我在` → `utterance start` 13.224 → `utterance done` 13.888（**约 0.66s**）→ 悬浮球显示。
+  说明 1.20 音高下自建 TTS、ACK 缓存、能量门控 KWS 与悬浮球整条链路正常，且此轮未出现门控打开后识别不到唤醒词的问题
+  （此前 PC 扬声器一次未触发更可能是音量/时序；在真实近场仍应继续统计召回率）。
 
 ## 4. 当前语音链路
 

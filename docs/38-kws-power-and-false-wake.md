@@ -45,6 +45,8 @@
   每次 `KwsEngine.accept()` 前按 100ms 分块送 PCM。
 - 唤醒验证：20:38:22.543 `KWS gate open rms=153 preRoll=5` → 20:38:25.962
   `wake word: 你好小智` → `VoiceOverlay: system overlay shown`。
+- 补充验证（20:45，手表自身 TTS 回放“你好，小智”）：KWS gate 打开后稳定触发 `wake word: 你好小智`，
+  随后 ACK 缓存 0.66s 播完并显示悬浮球；说明能量门控/唤醒词在当前版本可用（PC 扬声器某次未触发更可能是音量低/时序）。
 - 失败尝试：把 gate 提到 280、缩短 hangover、或改用 Silero VAD 门控后，出现 gate 开但无
   `wake word` 日志（预录音回放无法让 zipformer 重新累积到关键词）。因此当前保留低 gate
   能量门，不采用 VAD 门控。
