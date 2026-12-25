@@ -30,6 +30,14 @@ object VoiceRuntime {
     val actions: SharedFlow<JSONObject> = _actions.asSharedFlow()
     /** Latest watch UI/DSH context attached to assistant voice.start requests. */
     @Volatile var watchContext: JSONObject? = null
+    /**
+     * Optional lazy builder supplied by AgentApp. Building the context JSON on
+     * every session/message update wastes main-thread work; instead build it
+     * only when voice actually starts or a proactive hint is needed.
+     */
+    @Volatile var watchContextProvider: (() -> JSONObject?)? = null
+
+    fun currentWatchContext(): JSONObject? = watchContextProvider?.invoke() ?: watchContext
     /** True while the mic belongs to the conversation voice-input module, not the assistant orb. */
     @Volatile private var conversationMode = false
     /** Live normalized microphone level (0..1), updated from the audio capture thread. */
@@ -80,7 +88,7 @@ object VoiceRuntime {
 
     /** Proactive status line shown in the assistant orb while it listens. */
     private fun proactiveHint(): String? {
-        val c = watchContext ?: return null
+        val c = currentWatchContext() ?: return null
         val pending = c.optInt("pending_approvals", 0)
         val running = c.optInt("running_sessions", 0)
         return when {

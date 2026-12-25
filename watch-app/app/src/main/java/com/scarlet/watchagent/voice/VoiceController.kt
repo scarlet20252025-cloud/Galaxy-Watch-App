@@ -384,7 +384,7 @@ class VoiceController(
                 return
             }
             val ctx = if (transcriptOnly) JSONObject() else try {
-                JSONObject(VoiceRuntime.watchContext?.toString() ?: "{}")
+                JSONObject(VoiceRuntime.currentWatchContext()?.toString() ?: "{}")
             } catch (_: Exception) {
                 JSONObject()
             }

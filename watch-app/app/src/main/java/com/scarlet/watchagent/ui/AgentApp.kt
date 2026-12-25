@@ -49,6 +49,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
@@ -203,7 +204,7 @@ fun AgentApp() {
     DisposableEffect(Unit) {
         AgentRuntime.ensureStarted(context)
         VoiceRuntime.ensureStarted(context)
-        onDispose { }
+        onDispose { VoiceRuntime.watchContextProvider = null }
     }
     val onVoiceHoldStart: (String) -> Unit = { sessionId ->
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -271,48 +272,52 @@ fun AgentApp() {
 
     // Voice assistant sees the current watch/DSH state, so it can answer about
     // approvals/running tasks/battery and act proactively instead of only chatting.
-    LaunchedEffect(screen, sessions, approvals, currentSessionId, wakeWordEnabled, lastWorkspace, store.models) {
-        val screenName = when (screen) {
-            is Screen.SessionDetail -> "conversation"
-            is Screen.SessionSettings -> "session_settings"
-            Screen.Home -> "home"
-            Screen.Settings -> "settings"
-            Screen.Approvals, is Screen.ApprovalDetail -> "approvals"
-        }
-        val listed = JSONArray()
-        sessions.take(10).forEach { s ->
-            listed.put(
-                JSONObject().put("id", s.id).put("title", s.title)
-                    .put("state", s.state.name.lowercase())
-                    .put("working", s.state == RunState.WORKING || s.state == RunState.WAITING_APPROVAL)
-            )
-        }
-        val modelArr = JSONArray()
-        store.models.forEach { g ->
-            g.models.forEach { m ->
-                if (modelArr.length() < 40) {
-                    modelArr.put(
-                        JSONObject().put("id", m.id).put("name", m.name)
-                            .put("provider", g.provider)
-                            .put("efforts", JSONArray(m.efforts))
-                    )
+    // Build the JSON lazily (only when voice starts / proactive hint is needed)
+    // instead of allocating it on every sessions/approvals/message update.
+    SideEffect {
+        VoiceRuntime.watchContextProvider = {
+            val screenName = when (screen) {
+                is Screen.SessionDetail -> "conversation"
+                is Screen.SessionSettings -> "session_settings"
+                Screen.Home -> "home"
+                Screen.Settings -> "settings"
+                Screen.Approvals, is Screen.ApprovalDetail -> "approvals"
+            }
+            val listed = JSONArray()
+            sessions.take(10).forEach { s ->
+                listed.put(
+                    JSONObject().put("id", s.id).put("title", s.title)
+                        .put("state", s.state.name.lowercase())
+                        .put("working", s.state == RunState.WORKING || s.state == RunState.WAITING_APPROVAL)
+                )
+            }
+            val modelArr = JSONArray()
+            store.models.forEach { g ->
+                g.models.forEach { m ->
+                    if (modelArr.length() < 40) {
+                        modelArr.put(
+                            JSONObject().put("id", m.id).put("name", m.name)
+                                .put("provider", g.provider)
+                                .put("efforts", JSONArray(m.efforts))
+                        )
+                    }
                 }
             }
+            val bm = context.getSystemService(BatteryManager::class.java)
+            val battery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+            val curTitle = sessions.firstOrNull { it.id == currentSessionId }?.title ?: ""
+            JSONObject()
+                .put("screen", screenName)
+                .put("session_id", currentSessionId)
+                .put("session_title", curTitle)
+                .put("workspace", sessions.firstOrNull { it.id == currentSessionId }?.workspace ?: lastWorkspace)
+                .put("pending_approvals", approvals.size)
+                .put("running_sessions", sessions.count { it.state == RunState.WORKING || it.state == RunState.WAITING_APPROVAL })
+                .put("wakeword_enabled", wakeWordEnabled)
+                .put("battery", battery)
+                .put("sessions", listed)
+                .put("models", modelArr)
         }
-        val bm = context.getSystemService(BatteryManager::class.java)
-        val battery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
-        val curTitle = sessions.firstOrNull { it.id == currentSessionId }?.title ?: ""
-        VoiceRuntime.watchContext = JSONObject()
-            .put("screen", screenName)
-            .put("session_id", currentSessionId)
-            .put("session_title", curTitle)
-            .put("workspace", sessions.firstOrNull { it.id == currentSessionId }?.workspace ?: lastWorkspace)
-            .put("pending_approvals", approvals.size)
-            .put("running_sessions", sessions.count { it.state == RunState.WORKING || it.state == RunState.WAITING_APPROVAL })
-            .put("wakeword_enabled", wakeWordEnabled)
-            .put("battery", battery)
-            .put("sessions", listed)
-            .put("models", modelArr)
     }
 
     // Navigate to a session created by the assistant as soon as it appears in the

@@ -10,6 +10,7 @@
 | OkHttp 协议层 pingInterval | 15s | 30s | 保持 NAT/反向隧道活性，同时减半心跳 |
 | 状态摘要 / 通知回调 | 每次消息增量都触发 `onSummaryChanged` 与 `onNotificationSummary` | 仅在摘要文本/待审批数/运行数/连接状态变化时触发 | 流式回复时每条消息都会更新 store，避免手表表盘复杂功能和通知反复刷新 |
 | 前台通知更新 | 每次回调都 post 一个 runnable | 600ms 尾部去抖合并为一个 runnable | 一批 snapshot/delta 只产生一次通知更新 |
+| 语音上下文 JSON（session/models/screen/battery） | 每次 sessions/approvals 变化都在 Compose LaunchedEffect 里重建 | **改为懒构建**：AgentApp 用 `SideEffect` 只登记 `VoiceRuntime.watchContextProvider`，仅在语音启动/主动提示时构建 | 避免流式消息/会话列表更新时在主线程反复分配 JSONArray 与查询电池 |
 
 确认项：
 - `WakeWordService` 未启用（KWS 默认关闭、`wakeword_enabled=false`）；只有 `AgentConnectionService` 一个 FGS。
@@ -24,8 +25,10 @@
 | 进程 PSS | 81,133 KB | 72,566 KB |
 | 进程 RSS | 143,144 KB | 122,828 KB |
 | CPU | 1.5% | 1.5% |
-| 冷启动 WaitTime | 未测 | **3,029 ms** |
+| 冷启动 WaitTime | 未测 | **3,029 ms**（懒构建复测 3,023 ms） |
 | FGS | AgentConnectionService foregroundId=1001 | 同 |
+
+补充复测（04:02，含懒构建上下文改动）：冷启动 3,023 ms，PSS 78,063 KB / RSS 138,024 KB，采样时 CPU 0%；PSS 随进程预热与采样时点有波动（72.6–78 MB），稳定结论只以“冷启动 3.0s、无持续动画、无 KWS、单一 FGS”为准。
 
 限制：两次 PSS 都是刚启动/运行一段时间后的单次采样，不是长时间稳态对比；手表当时在**无线充电**（level 31%、status=2），无法做可靠的熄屏放电 mAh 测试；`am start -W` 的 WaitTime 只反映 Activity 启动返回，不等同于首帧渲染时间。
 
@@ -56,5 +59,5 @@
 
 - 需要拔掉无线充电后做 1 小时以上熄屏待机采样，对比优化前后 mAh/min 与 CPU；当前充电状态不能下结论。
 - 可进一步压缩 DSH 快照：8 个会话 × 最多 40 条消息 + 长文本，重连时仍可能传输数百 KB；可考虑仅首页会话摘要、进入会话再拉 history，或在服务端截断超长消息。
-- 手表 `watchContext` 仍会在 sessions/approvals 变化时重建 JSON（含模型列表最多 40 个）；可改为语音启动时按需构建，减少流式消息更新时的主线程分配。
+- ~~手表 `watchContext` 仍会在 sessions/approvals 变化时重建 JSON~~ → 已改为懒构建（见上表）；后续可继续减少 Compose 重组的 `watchContextProvider` 赋值与电池查询。
 - 前端 Compose 重组未做 Layout Inspector/Baseline Profile 采样；`am start -W` 3.0s 对智能手表属可接受但可继续用 baseline profile 优化首帧。
