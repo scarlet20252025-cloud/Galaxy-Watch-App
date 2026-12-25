@@ -22,6 +22,7 @@ import kotlin.math.sqrt
 data class WatchMetrics(
     val isRound: Boolean,
     val button: Dp,
+    val headerButton: Dp,
     val headerInset: Dp,
     val headerTop: Dp,
     val composerWidth: Dp,
@@ -41,8 +42,9 @@ fun watchMetrics(): WatchMetrics {
     val scale = (w / 240f).coerceIn(0.8f, 1.3f)
     fun sz(dp: Float): Float = dp * scale
     val button = max(sz(36f), 36f)
+    val headerButton = max(sz(32f), 32f)
     val radius = min(w, h) / 2f - 4f
-    val headerHalf = button + sz(48f) / 2f
+    val headerHalf = headerButton + sz(48f) / 2f
     val headerTop = if (round) {
         max(sz(22f), (h / 2f - sqrt((radius * radius - headerHalf * headerHalf).coerceAtLeast(0f))).roundToInt().toFloat())
     } else {
@@ -53,7 +55,7 @@ fun watchMetrics(): WatchMetrics {
         val dy = max(abs(y1 - h / 2f), abs(y2 - h / 2f))
         return (w / 2f - sqrt((radius * radius - dy * dy).coerceAtLeast(0f))).coerceAtLeast(0f)
     }
-    val r2 = button / 2f
+    val r2 = headerButton / 2f
     val circleInset = if (round) {
         w / 2f - sqrt(
             ((radius - r2) * (radius - r2) - (headerTop + r2 - h / 2f) * (headerTop + r2 - h / 2f)).coerceAtLeast(0f),
@@ -61,7 +63,7 @@ fun watchMetrics(): WatchMetrics {
     } else {
         sz(24f)
     }
-    val headerInset = max(circleInset, insetForBand(headerTop, headerTop + button) - sz(10f))
+    val headerInset = max(circleInset, insetForBand(headerTop, headerTop + headerButton) - sz(10f))
     val gap = sz(1f)
     val inputHeight = button
     // The input row itself must sit above the curved bottom bezel. Even without
@@ -74,6 +76,7 @@ fun watchMetrics(): WatchMetrics {
     return WatchMetrics(
         isRound = round,
         button = button.dp,
+        headerButton = headerButton.dp,
         headerInset = headerInset.dp,
         headerTop = headerTop.dp,
         composerWidth = composerWidth.dp,

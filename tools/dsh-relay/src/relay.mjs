@@ -1420,6 +1420,59 @@ export class RelayServer {
       return
     }
 
+    if (path === '/api/session/action' && req.method === 'POST') {
+      const body = await readJsonBody(req)
+      const sessionId = String(body.id ?? '')
+      const action = String(body.action ?? '')
+      if (sessionId === '') {
+        json(res, 400, { ok: false, error: '缺少 id' })
+        return
+      }
+      const methods = {
+        pin: 'workspace/pinSession',
+        unpin: 'workspace/unpinSession',
+        archive: 'workspace/archiveSession',
+        unarchive: 'workspace/unarchiveSession',
+      }
+      try {
+        let value
+        if (action === 'rename') {
+          const title = String(body.title ?? '').trim()
+          if (title === '') { json(res, 400, { ok: false, error: '缺少 title' }); return }
+          value = await this.link.rpc('session/rename', { request: { sessionId, title } })
+        } else if (Object.hasOwn(methods, action)) {
+          value = await this.link.rpc(methods[action], { request: { sessionId } })
+        } else {
+          json(res, 400, { ok: false, error: `不支持的会话操作：${action}` })
+          return
+        }
+        this.invalidateSessionIndex()
+        json(res, 200, { ok: true, action, value })
+      } catch (error) {
+        json(res, 409, { ok: false, error: `会话 ${action} 失败：${String(error.message)}` })
+      }
+      return
+    }
+
+    if (path === '/api/session-state' && req.method === 'GET') {
+      try {
+        // Read-only-equivalent probe: unpin/unarchive with a non-existent id
+        // returns the current registry lists and changes nothing.
+        const [pinnedResult, archivedResult] = await Promise.all([
+          this.link.rpc('workspace/unpinSession', { request: { sessionId: '__watchagent_probe__' } }),
+          this.link.rpc('workspace/unarchiveSession', { request: { sessionId: '__watchagent_probe__' } }),
+        ])
+        json(res, 200, {
+          ok: true,
+          pinned: pinnedResult?.pinnedSessionIds ?? [],
+          archived: archivedResult?.archivedSessionIds ?? [],
+        })
+      } catch (error) {
+        json(res, 500, { ok: false, error: `读取会话置顶/归档状态失败：${String(error.message)}` })
+      }
+      return
+    }
+
     if (path === '/api/session/rename' && req.method === 'POST') {
       const body = await readJsonBody(req)
       const sessionId = String(body.id ?? '')

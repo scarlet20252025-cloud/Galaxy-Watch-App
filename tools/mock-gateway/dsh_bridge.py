@@ -94,6 +94,23 @@ class DshRelayClient:
     def get_models(self):
         return self.get("/api/models")
 
+    def session_action(self, sid, action, title=""):
+        body = {"id": sid, "action": action}
+        if title:
+            body["title"] = title
+        return self.post("/api/session/action", body)
+
+    def get_session_state(self):
+        return self.get("/api/session-state")
+
+    def rename_session(self, sid, title):
+        self.client.session_action(sid, "rename", title=title)
+        return True
+
+    def session_action(self, sid, action):
+        self.client.session_action(sid, action)
+        return True
+
     def resolve_approval(self, event_id, allowed):
         decision = "allowed-once" if allowed else "rejected"
         return self.post("/api/approval", {"eventId": event_id, "decision": decision})
@@ -268,6 +285,13 @@ class DshBridge:
                     if detail:
                         details[sid] = detail
 
+        try:
+            flag_state = self.client.get_session_state() or {}
+        except Exception:
+            flag_state = {}
+        pinned_ids = set(flag_state.get("pinned") or [])
+        archived_ids = set(flag_state.get("archived") or [])
+
         approvals_raw = (self.client.get_approvals() or {}).get("approvals") or []
         approvals = []
         pending_by_session = {}
@@ -371,6 +395,8 @@ class DshBridge:
                 "model": str(s.get("model") or detail.get("model") or ""),
                 "provider": str(s.get("provider") or detail.get("provider") or ""),
                 "effort": str(s.get("effort") or detail.get("effort") or ""),
+                "pinned": sid in pinned_ids,
+                "archived": sid in archived_ids,
                 "activity": activity,
                 "steps": turn_steps,
             })

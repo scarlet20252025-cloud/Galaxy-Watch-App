@@ -146,7 +146,7 @@ class Gateway:
     def snapshot(self):
         actions = ["session.prompt", "approval.respond", "history.request", "ping"]
         if self.dsh is not None:
-            actions += ["session.cancel", "session.create", "session.model", "prompt.queue", "prompt.steer"]
+            actions += ["session.cancel", "session.create", "session.model", "prompt.queue", "prompt.steer", "session.rename", "session.pin", "session.unpin", "session.archive", "session.unarchive"]
         return {"v": 1, "type": "snapshot", "seq": self.seq,
                 "payload": {"sessions": self.sessions, "approvals": self.approvals,
                             "messages": self.messages,
@@ -246,6 +246,27 @@ class Gateway:
                 await self.dsh.async_refresh()
                 await self.send(client, {"v": 1, "type": "command.result",
                                          "payload": {"action": typ, "ok": True, **payload}})
+            except Exception as e:
+                log(typ, "failed:", e)
+                await self.send(client, {"v": 1, "type": "command.result",
+                                         "payload": {"action": typ, "ok": False, "error": str(e),
+                                                     "session_id": sid}})
+        elif typ in ("session.rename", "session.pin", "session.unpin", "session.archive", "session.unarchive"):
+            payload = obj.get("payload") or {}
+            sid = str(payload.get("session_id") or "")
+            try:
+                if self.dsh is None:
+                    raise RuntimeError("backend does not support " + typ)
+                if typ == "session.rename":
+                    title = str(payload.get("title") or "").strip()
+                    if not title:
+                        raise RuntimeError("title is empty")
+                    await asyncio.to_thread(self.dsh.rename_session, sid, title)
+                else:
+                    await asyncio.to_thread(self.dsh.session_action, sid, typ.split(".", 1)[1])
+                await self.dsh.async_refresh()
+                await self.send(client, {"v": 1, "type": "command.result",
+                                         "payload": {"action": typ, "ok": True, "session_id": sid}})
             except Exception as e:
                 log(typ, "failed:", e)
                 await self.send(client, {"v": 1, "type": "command.result",

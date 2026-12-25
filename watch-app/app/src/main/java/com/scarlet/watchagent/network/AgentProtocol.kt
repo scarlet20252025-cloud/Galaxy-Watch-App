@@ -124,6 +124,14 @@ object AgentProtocol {
             )
             .toString()
 
+    fun sessionRename(sessionId: String, title: String): String =
+        JSONObject().put("v", 1).put("type", "session.rename")
+            .put("payload", JSONObject().put("session_id", sessionId).put("title", title)).toString()
+
+    fun sessionAction(sessionId: String, action: String): String =
+        JSONObject().put("v", 1).put("type", action)
+            .put("payload", JSONObject().put("session_id", sessionId)).toString()
+
     fun sessionCancel(sessionId: String): String =
         JSONObject()
             .put("v", 1)
@@ -231,6 +239,8 @@ object AgentProtocol {
         model = obj.optString("model", ""),
         provider = obj.optString("provider", ""),
         effort = obj.optString("effort", ""),
+        pinned = obj.optBoolean("pinned", false),
+        archived = obj.optBoolean("archived", false),
         activity = obj.optString("activity", ""),
         steps = (obj.optJSONArray("steps")?.let { arr ->
             buildList {

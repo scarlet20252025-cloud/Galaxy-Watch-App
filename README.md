@@ -111,3 +111,4 @@
 | [docs/47-round-safe-and-compact.md](docs/47-round-safe-and-compact.md) | 按 DSH Watch WatchLayout 移植圆屏安全区（按钮/输入框在圆内）、压缩固定控件释放 58% 消息区、步骤卡默认折叠 |
 | [docs/48-wearos-ui-study-and-redesign.md](docs/48-wearos-ui-study-and-redesign.md) | 学习官方 Compose for Wear OS 样例/设计原则后的 UI 重构：字体层级、配色对比、滚动头、scrim 顶栏、圆弦安全区 |
 | [docs/49-session-settings-workspace-and-topbar-fix.md](docs/49-session-settings-workspace-and-topbar-fix.md) | 对话级设置（模型/强度/置顶/复制 ID）、首页工作区分组、移除顶部黑块；待真机安装验证 |
+| [docs/50-dsh-session-actions-and-final-layout.md](docs/50-dsh-session-actions-and-final-layout.md) | 通过 DSH 原生 RPC 接入真实重命名/置顶/归档（非本地假状态）、透明 48dp 顶栏、对话设置实测 |

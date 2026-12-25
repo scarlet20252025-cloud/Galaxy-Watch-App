@@ -244,6 +244,25 @@ class AgentClient(
         }
     }
 
+    fun renameSession(sessionId: String, title: String) {
+        val ws = socket ?: return
+        val t = title.trim()
+        if (t.isEmpty()) return
+        main.post { try { ws.send(AgentProtocol.sessionRename(sessionId, t)); store.logDiagnostic("session.rename sent") } catch (_: Exception) {} }
+    }
+
+    fun pinSession(sessionId: String, pinned: Boolean) {
+        val ws = socket ?: return
+        val action = if (pinned) "session.pin" else "session.unpin"
+        main.post { try { ws.send(AgentProtocol.sessionAction(sessionId, action)); store.logDiagnostic("$action sent") } catch (_: Exception) {} }
+    }
+
+    fun archiveSession(sessionId: String, archived: Boolean) {
+        val ws = socket ?: return
+        val action = if (archived) "session.archive" else "session.unarchive"
+        main.post { try { ws.send(AgentProtocol.sessionAction(sessionId, action)); store.logDiagnostic("$action sent") } catch (_: Exception) {} }
+    }
+
     fun cancelSession(sessionId: String) {
         val ws = socket ?: return
         main.post {

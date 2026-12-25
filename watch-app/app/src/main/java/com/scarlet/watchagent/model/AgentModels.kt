@@ -36,6 +36,8 @@ data class AgentSession(
     val model: String = "",
     val provider: String = "",
     val effort: String = "",
+    val pinned: Boolean = false,
+    val archived: Boolean = false,
     /** Server-computed live activity label, e.g. 深度求索中 / 正在执行 ops_bash / 等待审批. */
     val activity: String = "",
     /** Compact steps of the current turn (only while running, trimmed server-side). */
