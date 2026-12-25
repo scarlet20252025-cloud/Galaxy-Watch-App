@@ -41,7 +41,7 @@ _WEATHER_CODES = {
     95: "雷阵雨", 96: "雷阵雨伴冰雹", 99: "强雷阵雨伴冰雹",
 }
 
-_SYSTEM_PROMPT = """你是手表上的语音助手。请用自然、口语化的简体中文回答，尽量简短（通常 1-3 句，不超过 80 字），不要使用 Markdown、列表、标题或表情符号；数字和单位用口语读法。需要实时天气或准确日期/时间时可以调用工具，其余问题直接回答。不要声称自己是 DSH 或某个会话。"""
+_SYSTEM_PROMPT = """你是手表上的语音助手。请用自然、口语化的简体中文回答，尽量简短（通常 1-3 句，不超过 80 字），不要使用 Markdown、列表、标题或表情符号；数字和单位用口语读法。需要实时天气或准确日期/时间时可以调用工具，其余问题直接回答。不要声称自己是 DSH 或某个会话。如果用户的话不完整、信息不足、可能被误识别，或者你想向用户追问/确认，请先调用 request_follow_up 工具，再提出你的问题；这样手表会在你回答完后自动继续聆听用户的输入。不需要追问时不要调用该工具。"""
 
 
 def load_api_key(credentials_path: str | None = None, key_name: str = DEFAULT_KEY_NAME,
@@ -106,6 +106,20 @@ class VoiceAgent:
                             "city": {"type": "string", "description": "中文城市名，例如 广州、北京"},
                         },
                         "required": ["city"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "request_follow_up",
+                    "description": "当你需要用户补充信息、澄清或追问时调用；手表会在你回答完后自动继续聆听下一句输入。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "reason": {"type": "string", "description": "为什么需要继续聆听（可选）"},
+                        },
+                        "required": [],
                     },
                 },
             },
@@ -181,7 +195,19 @@ class VoiceAgent:
             return self._current_time_text()
         if name == "get_weather":
             return self._get_weather(str(arguments.get("city") or ""))
+        if name == "request_follow_up":
+            return "已开启语音继续聆听；请在回复中直接向用户提出追问。"
         return "未知工具：%s" % name
+
+    @staticmethod
+    def _looks_like_follow_up(answer: str) -> bool:
+        text = (answer or "").strip()
+        if not text:
+            return False
+        if text.endswith(("？", "?")):
+            return True
+        cues = ("告诉我", "再说一遍", "再说一次", "请补充", "哪个城市", "确认一下", "你是想", "方便说说")
+        return any(cue in text for cue in cues)
 
     # -------------------------------------------------------------- LLM calls
     def _post_chat(self, messages: list[dict], tools: list[dict]) -> dict:
@@ -192,7 +218,7 @@ class VoiceAgent:
             "tool_choice": "auto",
             "stream": False,
             "temperature": 0.5,
-            "max_tokens": 400,
+            "max_tokens": 1000,
         }
         req = urllib.request.Request(
             self.base_url + "/chat/completions",
@@ -232,21 +258,32 @@ class VoiceAgent:
 
     def reply(self, transcript: str, session_id: str = "") -> str:
         """Answer one user utterance. Never raises; returns fallback text."""
+        text, _ = self.reply_ex(transcript, session_id)
+        return text
+
+    def reply_ex(self, transcript: str, session_id: str = "") -> tuple[str, bool]:
+        """Return (answer, follow_up). follow_up asks the watch to listen again.
+
+        Explicit model control: the model can call the ``request_follow_up``
+        tool. As a safety net, a final question (?.?. or common follow-up cues)
+        also keeps the microphone open without a new wake word.
+        """
         text = (transcript or "").strip()
         if not text:
-            return "我没有听清，请再说一次。"
+            return "我没有听清，请再说一次。", False
         t_start = time.monotonic()
         if any(k in text for k in ("清空对话", "重新开始", "忘掉之前", "新话题", "清空记忆")):
             self.history = []
-            return "好的，我们重新开始。"
+            return "好的，我们重新开始。", False
         if not self.api_key:
-            return "语音助手还没有配置模型密钥，请检查 VOICE_AGENT_API_KEY。"
+            return "语音助手还没有配置模型密钥，请检查 VOICE_AGENT_API_KEY。", False
         tools = self._tool_schemas()
         messages: list[dict] = [
             {"role": "system", "content": _SYSTEM_PROMPT + " 当前本地时间：" + self._current_time_text() + "。"},
         ] + list(self.history) + [{"role": "user", "content": text}]
         llm_calls = 0
         tool_time = 0.0
+        follow_up = False
         try:
             for _ in range(3):
                 t_llm = time.monotonic()
@@ -271,6 +308,8 @@ class VoiceAgent:
                         t_tool = time.monotonic()
                         result = self._run_tool(name, args)
                         tool_time += time.monotonic() - t_tool
+                        if name == "request_follow_up":
+                            follow_up = True
                         self.log("VoiceAgent tool: %s(%.60s) -> %.100s [%.2fs]" % (
                             name, json.dumps(args, ensure_ascii=False), result, time.monotonic() - t_tool))
                         messages.append({
@@ -282,17 +321,18 @@ class VoiceAgent:
                 answer = str(msg.get("content") or "").strip()
                 if not answer:
                     answer = "我没想好怎么回答，请再说一次。"
+                follow_up = follow_up or self._looks_like_follow_up(answer)
                 self.history.append({"role": "user", "content": text})
                 self.history.append({"role": "assistant", "content": answer})
                 self._trim_history()
-                self.log("VoiceAgent timing: total=%.2fs llm_calls=%d tool_time=%.2fs reply_len=%d" % (
-                    time.monotonic() - t_start, llm_calls, tool_time, len(answer)))
-                return answer
+                self.log("VoiceAgent timing: total=%.2fs llm_calls=%d tool_time=%.2fs reply_len=%d follow_up=%s" % (
+                    time.monotonic() - t_start, llm_calls, tool_time, len(answer), follow_up))
+                return answer, follow_up
             self.log("VoiceAgent: tool loop exceeded; returning fallback")
-            return "这个问题我想得有点久，请换个说法再试一次。"
+            return "这个问题我想得有点久，请换个说法再试一次。", False
         except Exception as e:
             self.log("VoiceAgent error: %s: %s" % (type(e).__name__, str(e)[:200]))
-            return "语音助手暂时出错了，请稍后再试。"
+            return "语音助手暂时出错了，请稍后再试。", False
 
 
 def main():

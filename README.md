@@ -27,6 +27,8 @@
 - **独立语音模块 VoiceAgent**（2026-12-25 18:10）：按用户要求语音唤醒/语音对话不再走 DSH。新增 `tools/mock-gateway/voice_agent.py`（无 DSH import），直连 OpenAI 兼容 `deepseek-v4.1-flash-1214`，自有 12 条短期记忆 + `get_current_time`/`get_weather`(Open-Meteo) 工具；网关 `--voice-agent` 启用。真机测试：唤醒→固定应答→VAD 命令采集→VoiceAgent 回复 1.33s（ASR 2.68s，总 end_to_reply 4.01s），手表本地 TTS 朗读；DSH 测试会话消息数语音前后均为 18（未写入 DSH）。首页新增语音回合底部浮层（`VoiceOverlay`）。详见 docs/31。
 - **SenseVoice ASR 接入**（2026-12-25 18:18）：下载并校验 `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17`（163MB，sha256 `7d1efa...347e`），新增 `--sherpa-asr-model`；PC 识别 2.45s 音频仅 0.14s，准确输出“今天天气怎么样？”；真机 18:18 实测 `asr=0.08s agent=0.84s end_to_reply=0.92s`（独立 VoiceAgent，无 DSH）。VAD 起说改为连续 2 帧（200ms）避免瞬态误触发。详见 docs/32。
 - **唤醒悬浮球（专业 AI 助手风格）**（2026-12-25 18:29）：新增 `VoiceRuntime` 进程级语音状态机与 `VoiceOrbView`（Canvas 发光球/旋转光环/阶段配色/声波条），通过 `VoiceOverlayController` 的 `TYPE_APPLICATION_OVERLAY` 悬浮窗居中显示在表盘/其他 App 之上（需 `SYSTEM_ALERT_WINDOW`，已 ADB 授权）；无权限时 App 内 fallback。无输入 6s 或回复播完后 260ms 淡出移除。KWS 命中现在直接调用 VoiceRuntime，不再依赖 DSH 会话页或 MainActivity 前台。截图 `docs/data/screenshot-voice-orb-overlay-20261225.png`。
+- **短应答 + AI 追问跟随聆听**（2026-12-25 18:38）：唤醒应答改为只说“我在”（TTS 2.44s→1.71s）；VoiceAgent 新增 `request_follow_up` 工具，`voice.reply` 带 `follow_up` 字段；手表 TTS 播完后若 follow_up=true 自动重开麦克风进入“请继续说…”聆听（最多连续 6 轮，无需再说唤醒词）。真机验证：第一轮问天气未说城市 → AI 调用 request_follow_up 并追问；TTS 说完后自动开始 listening；第二轮说“广州” → 调天气工具回复并由 TTS 朗读。KWS 5 分钟灭屏采样消耗 2.556mAh（≈30.7mA，估算待机 13.6h；仅控制面 FGS 基线 5.1mA）。详见 docs/34。
+- **视觉资产 + 实时字幕 + 本地音色入库**（2026-12-25 晚）：语音唤醒悬浮球（`VoiceOrbView.kt`/`VoiceOverlayController.kt`）、WFF 表盘（`watch-app/watchface/`）、全部截图在 `docs/data/`；TTS 音色资产在 `assets/tts/xiao_ya/` 与 `assets/tts/soft-child-design-2.wav`（下载脚本 `tools/tts/fetch_tts_engine.py`）。字幕改为底部圆角黑底、自动换行不截断、新/纠错字符 450ms 高亮淡出；服务端 partial 增量+稳定纠错；TTS 播放期间屏蔽麦克风帧防自听；唤醒/追问立即进入输入态。模型：`deepseek-v4.1-flash-1214`（`max_tokens=1000`）。详见 [docs/35](docs/35-visual-assets-and-live-transcript.md)、[docs/36](docs/36-tts-voice-assets.md)。
 - 已确认的关键事实：
   - 蓝牙版**有 Wi-Fi（2.4/5GHz）**、蓝牙 5.3，**没有 eSIM**；LTE 版才支持 eSIM，但外版 LTE 在国内开不了运营商 eSIM。
   - ADB 走 **无线调试**（`adb pair` / `adb connect`），没有 USB 口。
@@ -87,6 +89,9 @@
 | [docs/31-standalone-voice-agent.md](docs/31-standalone-voice-agent.md) | 独立语音模块 VoiceAgent（无 DSH 依赖）：直连 aliyun-dfy LLM、自有记忆/工具、真机计时与 DSH 隔离验证 |
 | [docs/32-sensevoice-asr.md](docs/32-sensevoice-asr.md) | SenseVoice int8 ASR 接入：0.08–0.26s 识别、准确率提升、网关启动命令与真机耗时 |
 | [docs/33-voice-orb-overlay.md](docs/33-voice-orb-overlay.md) | 专业 AI 助手风格：前台置顶居中圆形动画（VoiceOrbView + TYPE_APPLICATION_OVERLAY + 进程级 VoiceRuntime） |
+| [docs/34-followup-short-prompt.md](docs/34-followup-short-prompt.md) | 短应答“我在” + AI 自主追问 follow_up 自动继续聆听；KWS 5 分钟耗电采样（约 30.7mA） |
+| [docs/35-visual-assets-and-live-transcript.md](docs/35-visual-assets-and-live-transcript.md) | 语音唤醒动画/WFF 表盘资产清单与参数；底部字幕条、动态增量+纠错显示、回声隔离 |
+| [docs/36-tts-voice-assets.md](docs/36-tts-voice-assets.md) | 手表本地 TTS 音色资产：xiao_ya 模型、soft-child-design-2 参考音色、下载脚本与许可 |
 
 ## 开发环境速查（本机）
 

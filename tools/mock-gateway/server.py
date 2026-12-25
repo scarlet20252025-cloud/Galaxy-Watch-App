@@ -284,10 +284,74 @@ class Gateway:
         await self.broadcast({"v": 1, "type": "session.delta", "seq": self.seq,
                               "payload": {"session": s}})
 
+    async def _voice_partial_loop(self, writer, voice_buffer, turn_id, stop_event):
+        """Emit live partial transcripts while audio is still arriving."""
+        if self.sensevoice is None:
+            return
+        last_text = ""
+        pending_text = ""
+        pending_count = 0
+        try:
+            while not stop_event.is_set():
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=0.35)
+                    break
+                except asyncio.TimeoutError:
+                    pass
+                if writer.is_closing():
+                    break
+                data = bytes(voice_buffer)
+                if len(data) < 6400:
+                    continue
+                try:
+                    text, _ = await asyncio.to_thread(self.sensevoice.transcribe, data)
+                except Exception:
+                    continue
+                text = text.strip()
+                core = "".join(ch for ch in text if ch not in "。？！，,.?!、：:；; ")
+                if not text or len(core) < 2 or text == last_text:
+                    continue
+                # Incremental growth is sent immediately. A genuine revision (shorter
+                # text, or a different suffix not explained by one trailing character)
+                # must stay identical for two polls (~0.7 s) before replacing the
+                # displayed text: this gives dynamic self-correction without flicker.
+                common = 0
+                for a, b in zip(text, last_text):
+                    if a != b:
+                        break
+                    common += 1
+                is_extension = (not last_text) or text.startswith(last_text) or (
+                    len(text) > len(last_text) and common >= max(1, len(last_text) - 1)
+                )
+                should_send = False
+                if is_extension:
+                    should_send = True
+                    pending_text = ""
+                    pending_count = 0
+                else:
+                    if text == pending_text:
+                        pending_count += 1
+                    else:
+                        pending_text = text
+                        pending_count = 1
+                    if pending_count >= 2:
+                        should_send = True
+                        pending_text = ""
+                        pending_count = 0
+                if should_send and not stop_event.is_set() and not writer.is_closing():
+                    last_text = text
+                    await self.send(writer, {
+                        "v": 1, "type": "voice.partial", "turn_id": turn_id, "text": text,
+                    })
+        except Exception as e:
+            log("voice partial error:", e)
+
     async def handle_voice(self, reader, writer):
         voice_buffer = bytearray()
         turn_id = None
         voice_session_id = ""
+        partial_task = None
+        partial_stop = None
         while True:
             opcode, payload = await read_frame(reader)
             if opcode == 0x1:
@@ -299,14 +363,32 @@ class Gateway:
                     continue
                 typ = obj.get("type")
                 if typ == "voice.start":
+                    if partial_task is not None:
+                        partial_stop.set()
+                        try:
+                            await partial_task
+                        except Exception:
+                            pass
+                        partial_task = None
                     voice_buffer.clear()
                     turn_id = obj.get("turn_id")
                     voice_session_id = obj.get("session_id") or ""
                     await self.send(writer, {"v": 1, "type": "voice.ready", "turn_id": turn_id})
+                    if self.voice_mode == "tts" and self.sensevoice is not None:
+                        partial_stop = asyncio.Event()
+                        partial_task = asyncio.create_task(
+                            self._voice_partial_loop(writer, voice_buffer, turn_id, partial_stop))
                 elif typ == "voice.end":
                     t = obj.get("turn_id") or turn_id
                     n = len(voice_buffer)
                     dur = n / 32000.0
+                    if partial_task is not None:
+                        partial_stop.set()
+                        try:
+                            await partial_task
+                        except Exception:
+                            pass
+                        partial_task = None
                     t_voice = time.monotonic()
                     log("voice.end bytes=%d duration=%.2fs" % (n, dur))
                     if self.voice_mode == "tts":
@@ -319,13 +401,14 @@ class Gateway:
                         if self.voice_agent is not None:
                             # Standalone direct-LLM voice agent: independent of DSH
                             # sessions/relay; own memory and tools. Never writes to DSH.
+                            follow_up = False
                             if is_usable_transcript(transcript, engine):
                                 t_agent0 = time.monotonic()
-                                reply_text = await asyncio.to_thread(
-                                    self.voice_agent.reply, transcript, voice_session_id)
+                                reply_text, follow_up = await asyncio.to_thread(
+                                    self.voice_agent.reply_ex, transcript, voice_session_id)
                                 t_agent1 = time.monotonic()
-                                log("voice pipeline standalone transcript=%r reply=%r" % (
-                                    transcript, reply_text))
+                                log("voice pipeline standalone transcript=%r reply=%r follow_up=%s" % (
+                                    transcript, reply_text, follow_up))
                                 log("voice timing standalone wall=%s asr=%.2fs agent=%.2fs end_to_reply=%.2fs" % (
                                     time.strftime("%H:%M:%S"), t_asr - t_voice,
                                     t_agent1 - t_agent0, t_agent1 - t_voice))
@@ -334,10 +417,13 @@ class Gateway:
                                 log("voice pipeline standalone skip asr=%s transcript=%r" % (
                                     engine, transcript))
                             await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t, "text": transcript})
-                            await self.send(writer, {"v": 1, "type": "voice.reply", "turn_id": t, "text": reply_text})
+                            await self.send(writer, {
+                                "v": 1, "type": "voice.reply", "turn_id": t,
+                                "text": reply_text, "follow_up": bool(follow_up),
+                            })
                             await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t})
-                            log("voice standalone reply sent wall=%s transcript=%r" % (
-                                time.strftime("%H:%M:%S"), transcript))
+                            log("voice standalone reply sent wall=%s transcript=%r follow_up=%s" % (
+                                time.strftime("%H:%M:%S"), transcript, follow_up))
                             continue
                         if self.dsh_voice is not None:
                             # Real DSH mode: send the transcript to the mapped DSH
@@ -406,6 +492,13 @@ class Gateway:
                 if len(voice_buffer) % 32000 < len(payload):
                     log("voice audio received bytes=%d" % len(voice_buffer))
             elif opcode == 0x8:
+                if partial_task is not None:
+                    partial_stop.set()
+                    try:
+                        await partial_task
+                    except Exception:
+                        pass
+                    partial_task = None
                 log("voice client close")
                 break
             elif opcode == 0x9:

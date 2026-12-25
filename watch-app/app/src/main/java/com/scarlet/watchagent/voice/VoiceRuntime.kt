@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * VoiceAgent gateway ignores session_id entirely.
  */
 object VoiceRuntime {
-    private const val WAKE_PROMPT = "我在，请说。"
+    private const val WAKE_PROMPT = "我在"
     private var controller: VoiceController? = null
     private var appContext: Context? = null
     private val _state = MutableStateFlow(VoiceUiState())

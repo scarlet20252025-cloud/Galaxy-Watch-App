@@ -6,6 +6,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -48,6 +49,7 @@ class VoiceController(
     private var socket: WebSocket? = null
     private var recordThread: Thread? = null
     private var audioTrack: AudioTrack? = null
+    private var echoCanceler: AcousticEchoCanceler? = null
     @Volatile private var stopRequested = false
     @Volatile private var phase = VoicePhase.IDLE
     @Volatile private var turnId: String = ""
@@ -62,6 +64,9 @@ class VoiceController(
     @Volatile private var normalClose = false
     @Volatile private var serverDone = false
     @Volatile private var replyDone = true
+    @Volatile private var followUpRequested = false
+    @Volatile private var followUpMode = false
+    @Volatile private var followUpCount = 0
 
     private fun post(update: VoiceUiState) {
         // Keep the previous ASR/TTS lines until the new turn replaces them. Besides being
@@ -101,6 +106,9 @@ class VoiceController(
         commandMode = false
         speechDetected = false
         noSpeech = false
+        followUpRequested = false
+        followUpMode = false
+        followUpCount = 0
         this.sessionId = sessionId
         turnId = UUID.randomUUID().toString()
         post(VoiceUiState(phase = VoicePhase.CONNECTING, label = "连接语音…", transcript = null, reply = null))
@@ -123,29 +131,55 @@ class VoiceController(
         commandMode = true
         speechDetected = false
         noSpeech = false
+        followUpRequested = false
+        followUpMode = false
+        followUpCount = 0
         lastTranscript = null
         lastReply = null
         this.sessionId = sessionId
         turnId = UUID.randomUUID().toString()
         val token = turnId
         post(VoiceUiState(phase = VoicePhase.ACKNOWLEDGING, label = "已唤醒，正在应答…", transcript = null, reply = null))
-        // Fallback in case the TTS callback never fires; usually it fires right after the prompt.
-        main.postDelayed({
-            if (turnId == token && phase == VoicePhase.ACKNOWLEDGING) beginCommandSocket(token)
-        }, 2500)
-        localTts.speak(prompt) {
-            if (turnId == token && phase == VoicePhase.ACKNOWLEDGING) {
-                // Leave a short guard gap so the prompt's speaker tail is not captured.
-                main.postDelayed({
-                    if (turnId == token && phase == VoicePhase.ACKNOWLEDGING) beginCommandSocket(token)
-                }, 200)
-            }
-        }
+        // Enter the input state immediately: the TTS prompt plays while the command
+        // socket connects. The recording loop ignores mic frames while the local TTS
+        // is speaking (SM-L310 has no AcousticEchoCanceler), so the prompt is never
+        // transcribed; capture begins the moment the prompt finishes.
+        localTts.speak(prompt) {}
+        beginCommandSocket(token)
     }
 
     private fun beginCommandSocket(token: String) {
         post(VoiceUiState(phase = VoicePhase.CONNECTING, label = "请说指令…", transcript = null, reply = null))
         openVoiceSocket()
+    }
+
+    /** Re-open the microphone for a follow-up turn decided by the AI. */
+    private fun startFollowUp() {
+        if (released) return
+        followUpRequested = false
+        followUpCount += 1
+        followUpMode = true
+        // Keep the current reply TTS playing: follow-up listening opens immediately
+        // (barge-in) instead of waiting for the assistant to finish speaking.
+        val oldSocket = socket
+        stopRequested = false
+        normalClose = false
+        serverDone = false
+        replyDone = true
+        bytesSent = 0
+        commandMode = true
+        speechDetected = false
+        noSpeech = false
+        lastTranscript = null
+        // Keep lastReply: the orb can still show the assistant's question while
+        // listening for the follow-up, until the first partial transcript arrives.
+        turnId = UUID.randomUUID().toString()
+        post(VoiceUiState(phase = VoicePhase.CONNECTING, label = "请继续说…", transcript = null, reply = null))
+        openVoiceSocket()
+        try {
+            oldSocket?.close(1000, "followup")
+        } catch (_: Exception) {
+        }
     }
 
     private fun openVoiceSocket() {
@@ -196,6 +230,7 @@ class VoiceController(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (webSocket !== socket) return
             val obj = try {
                 JSONObject(text)
             } catch (_: Exception) {
@@ -203,6 +238,25 @@ class VoiceController(
             }
             when (obj.optString("type")) {
                 "voice.ready" -> {}
+                "voice.partial" -> {
+                    val partial = obj.optString("text").trim()
+                    val current = lastTranscript.orEmpty()
+                    // Accept both extensions and server-confirmed corrections. The
+                    // server only sends a suffix correction after it is stable across
+                    // two polls, so this updates cleanly without flicker.
+                    if (partial.isNotEmpty() && partial != current) {
+                        lastTranscript = partial
+                        Log.i(TAG, "voice.partial: $partial")
+                        post(
+                            VoiceUiState(
+                                phase = if (phase == VoicePhase.IDLE) VoicePhase.RECORDING else phase,
+                                label = if (followUpMode) "请继续说…" else "请说指令…",
+                                transcript = partial,
+                                reply = null,
+                            ),
+                        )
+                    }
+                }
                 "voice.transcript" -> {
                     lastTranscript = obj.optString("text")
                     main.post {
@@ -218,7 +272,10 @@ class VoiceController(
                 }
                 "voice.reply" -> {
                     lastReply = obj.optString("text")
-                    Log.i(TAG, "voice.reply received: ${(lastReply ?: "").take(40)}")
+                    followUpRequested = obj.optBoolean("follow_up", false)
+                    val replyTurn = turnId
+                    val startFollowUpNow = followUpRequested && followUpCount < 6
+                    Log.i(TAG, "voice.reply received follow_up=$followUpRequested: ${(lastReply ?: "").take(40)}")
                     serverDone = false
                     replyDone = false
                     // Text is synthesized locally on the watch (Sherpa-ONNX TTS engine),
@@ -226,8 +283,10 @@ class VoiceController(
                     // "**", backticks and bullets are not read aloud. Keep the turn
                     // active until the utterance finishes so the KWS mic stays paused.
                     localTts.speak(toSpeechText(lastReply ?: ""), onComplete = {
-                        replyDone = true
-                        main.post { finishIfDone() }
+                        if (turnId == replyTurn) {
+                            replyDone = true
+                            main.post { finishIfDone() }
+                        }
                     })
                     main.post {
                         onState(
@@ -238,6 +297,15 @@ class VoiceController(
                                 reply = lastReply,
                             ),
                         )
+                    }
+                    if (startFollowUpNow) {
+                        // Follow-up is active now: enter input state immediately and
+                        // listen while the reply is still being spoken (barge-in).
+                        main.post {
+                            if (turnId == replyTurn && followUpRequested && followUpCount < 6) {
+                                startFollowUp()
+                            }
+                        }
                     }
                 }
                 "voice.done" -> {
@@ -258,6 +326,7 @@ class VoiceController(
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (webSocket !== socket) return
             if (bytes.size == 0) return
             if (audioTrack == null) {
                 startTrack()
@@ -277,20 +346,24 @@ class VoiceController(
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (webSocket !== socket) return
             Log.w(TAG, "voice ws failure: ${t.message}")
             if (normalClose) {
-                releaseTrack()
+                if (webSocket === socket) releaseTrack()
                 return
             }
-            if (phase != VoicePhase.IDLE) {
-                post(VoiceUiState(phase = VoicePhase.ERROR, label = "语音连接失败（点按重试）", transcript = lastTranscript, reply = lastReply))
+            if (webSocket === socket) {
+                if (phase != VoicePhase.IDLE) {
+                    post(VoiceUiState(phase = VoicePhase.ERROR, label = "语音连接失败（点按重试）", transcript = lastTranscript, reply = lastReply))
+                }
+                stopRequested = true
+                releaseTrack()
             }
-            stopRequested = true
-            releaseTrack()
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             Log.i(TAG, "voice ws closed: $code $reason")
+            if (webSocket !== socket) return
             if (!normalClose && (phase == VoicePhase.ACKNOWLEDGING || phase == VoicePhase.CONNECTING || phase == VoicePhase.RECORDING || phase == VoicePhase.WAITING)) {
                 post(VoiceUiState(phase = VoicePhase.IDLE, label = "按住说话（16k PCM）", transcript = lastTranscript, reply = lastReply))
             }
@@ -302,9 +375,12 @@ class VoiceController(
     private fun startRecording(webSocket: WebSocket) {
         val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val bufSize = maxOf(minBuf, CHUNK_BYTES * 2)
+        // Keep VOICE_RECOGNITION: VOICE_COMMUNICATION on SM-L310 (Wear OS 7)
+        // delivered near-silent mic samples (rms ~12-120) and commands were lost.
+        val source = MediaRecorder.AudioSource.VOICE_RECOGNITION
         val recorder = try {
             AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                source,
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -326,12 +402,29 @@ class VoiceController(
             post(VoiceUiState(phase = VoicePhase.ERROR, label = "无法开始录音（点按重试）"))
             return
         }
-        post(VoiceUiState(phase = VoicePhase.RECORDING, label = if (commandMode) "请说指令…" else "● 录音中 0.0s · 松开停止"))
+        if (commandMode) {
+            val available = AcousticEchoCanceler.isAvailable()
+            var enabled = false
+            if (available) {
+                try {
+                    echoCanceler?.release()
+                    echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.also {
+                        it.enabled = true
+                        enabled = it.enabled
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            Log.i(TAG, "command audio source=$source AEC available=$available enabled=$enabled")
+        }
+        post(VoiceUiState(phase = VoicePhase.RECORDING, label = if (commandMode) (if (followUpMode) "请继续说…" else "请说指令…") else "● 录音中 0.0s · 松开停止"))
         recordThread = Thread {
             val buffer = ByteArray(CHUNK_BYTES)
             var lastUpdate = 0L
             val preRoll = java.util.ArrayDeque<ByteArray>()
             val captureStart = System.currentTimeMillis()
+            var listenStart = captureStart
+            var ttsGuardUntil = 0L
             var speechStartAt = 0L
             var lastVoiceAt = 0L
             var onsetStreak = 0
@@ -343,6 +436,26 @@ class VoiceController(
                     val chunk = buffer.copyOf(n)
                     val now = System.currentTimeMillis()
                     if (commandMode) {
+                        // The input state is shown immediately, but while the local
+                        // TTS prompt/reply is still playing (plus a short tail guard),
+                        // discard mic frames. SM-L310 reports AcousticEchoCanceler
+                        // unavailable; without this guard the speaker echo is
+                        // transcribed as a fake user turn.
+                        if (localTts.isSpeaking()) {
+                            ttsGuardUntil = now + 200
+                            listenStart = now
+                            preRoll.clear()
+                            onsetStreak = 0
+                            speechDetected = false
+                            continue
+                        }
+                        if (now < ttsGuardUntil) {
+                            listenStart = now
+                            preRoll.clear()
+                            onsetStreak = 0
+                            speechDetected = false
+                            continue
+                        }
                         val rms = rms16(chunk, n)
                         if (++vadDebugTick >= 10) {
                             vadDebugTick = 0
@@ -351,8 +464,10 @@ class VoiceController(
                         if (!speechDetected) {
                             preRoll.addLast(chunk)
                             while (preRoll.size > PREROLL_CHUNKS) preRoll.removeFirst()
-                            // Require two consecutive loud frames (200 ms) so a single
-                            // click or speaker transient does not end the listening window.
+                            // Higher onset threshold (700 RMS) + two consecutive loud
+                            // frames (200 ms): real near-mic speech is 1300-3300 RMS,
+                            // while TTS tail/ambient is ~300-500, so we can open the mic
+                            // quickly after the prompt without being fooled by echo.
                             if (rms >= ONSET_RMS) onsetStreak++ else onsetStreak = 0
                             if (onsetStreak >= 2) {
                                 speechDetected = true
@@ -364,10 +479,19 @@ class VoiceController(
                                     webSocket.send(c.toByteString())
                                     bytesSent += c.size
                                 }
-                                main.post { onState(VoiceUiState(phase = VoicePhase.RECORDING, label = "● 正在聆听指令…")) }
-                            } else if (now - captureStart >= NO_SPEECH_TIMEOUT_MS) {
+                                main.post {
+                                    onState(
+                                        VoiceUiState(
+                                            phase = VoicePhase.RECORDING,
+                                            label = "● 正在聆听指令…",
+                                            transcript = lastTranscript,
+                                            reply = lastReply,
+                                        ),
+                                    )
+                                }
+                            } else if (now - listenStart >= NO_SPEECH_TIMEOUT_MS) {
                                 noSpeech = true
-                                Log.i(TAG, "command listen timeout: no speech (%.0f ms)".format(now - captureStart))
+                                Log.i(TAG, "command listen timeout: no speech (%.0f ms)".format(now - listenStart))
                                 break
                             }
                         } else {
@@ -391,6 +515,8 @@ class VoiceController(
                                         VoiceUiState(
                                             phase = VoicePhase.RECORDING,
                                             label = "● 正在聆听指令 %.1fs".format(secs),
+                                            transcript = lastTranscript,
+                                            reply = lastReply,
                                         ),
                                     )
                                 }
@@ -407,6 +533,8 @@ class VoiceController(
                                     VoiceUiState(
                                         phase = VoicePhase.RECORDING,
                                         label = "● 录音中 %.1fs · 松开停止".format(secs),
+                                        transcript = lastTranscript,
+                                        reply = lastReply,
                                     ),
                                 )
                             }
@@ -420,6 +548,11 @@ class VoiceController(
                 } catch (_: Exception) {
                 }
                 recorder.release()
+                try {
+                    echoCanceler?.release()
+                } catch (_: Exception) {
+                }
+                echoCanceler = null
                 if (!released && phase != VoicePhase.ERROR) {
                     if (commandMode) {
                         if (noSpeech || !speechDetected || bytesSent < MIN_VOICE_BYTES) {
@@ -497,6 +630,12 @@ class VoiceController(
     private fun finishIfDone() {
         if (!serverDone || !replyDone) return
         if (phase == VoicePhase.IDLE || phase == VoicePhase.ERROR) return
+        if (followUpRequested && followUpCount < 6) {
+            // AI asked a clarifying question / wants more input: reopen the
+            // microphone without requiring another wake word.
+            startFollowUp()
+            return
+        }
         post(
             VoiceUiState(
                 phase = VoicePhase.IDLE,
@@ -588,12 +727,12 @@ class VoiceController(
         private const val SAMPLE_RATE = 16000
         private const val CHUNK_BYTES = 3200 // 100 ms of 16 kHz mono PCM16
         private const val MIN_VOICE_BYTES = SAMPLE_RATE * 2 * 3 / 10 // ignore < 0.3 s accidental presses
-        private const val WAKE_PROMPT = "我在，请说。"
-        private const val ONSET_RMS = 400.0
-        private const val KEEP_RMS = 200.0
+        private const val WAKE_PROMPT = "我在"
+        private const val ONSET_RMS = 700.0
+        private const val KEEP_RMS = 250.0
         private const val PREROLL_CHUNKS = 3
-        private const val NO_SPEECH_TIMEOUT_MS = 6000L
-        private const val SILENCE_END_MS = 650L
-        private const val MAX_COMMAND_MS = 8000L
+        private const val NO_SPEECH_TIMEOUT_MS = 8000L
+        private const val SILENCE_END_MS = 1300L
+        private const val MAX_COMMAND_MS = 15000L
     }
 }

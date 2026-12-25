@@ -5,6 +5,7 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
@@ -22,6 +23,7 @@ object VoiceOverlayController {
     private var appContext: Context? = null
     private var wm: WindowManager? = null
     private var orbView: VoiceOrbView? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     @Volatile private var currentPhase: VoicePhase = VoicePhase.IDLE
     @Volatile var systemOverlayShowing: Boolean = false
         private set
@@ -67,11 +69,30 @@ object VoiceOverlayController {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
                 PixelFormat.TRANSLUCENT,
             )
             lp.gravity = Gravity.CENTER
             view.alpha = 0f
+            // Wake the display if the watch was asleep; the overlay is otherwise
+            // invisible until the user touches the watch.
+            try {
+                @Suppress("DEPRECATION")
+                val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock?.let { if (it.isHeld) it.release() }
+                wakeLock = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                        PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                        PowerManager.ON_AFTER_RELEASE,
+                    "watchagent:voice-orb",
+                ).apply {
+                    setReferenceCounted(false)
+                    acquire(30_000L)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "wake lock failed: ${t.message}")
+            }
             try {
                 manager.addView(view, lp)
                 view.animate().cancel()
@@ -108,6 +129,10 @@ object VoiceOverlayController {
         }
         orbView = null
         systemOverlayShowing = false
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Throwable) {
+        }
         Log.i(TAG, "system overlay removed")
     }
 }

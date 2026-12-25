@@ -23,7 +23,12 @@ class VoiceOrbView @JvmOverloads constructor(
 ) : View(context, attrs) {
     private var phase: VoicePhase = VoicePhase.IDLE
     private var label: String = ""
+    private var transcript: String = ""
+    private var replyText: String = ""
     private var startNanos: Long = 0L
+    private var highlightStart: Int = 0
+    private var highlightAtNanos: Long = 0L
+    private var lastShownText: String = ""
     private val density = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -32,20 +37,66 @@ class VoiceOrbView @JvmOverloads constructor(
         textSize = 13f * density
         typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
     }
+    private val detailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#CFE7F7")
+        textAlign = Paint.Align.CENTER
+        textSize = 11f * density
+        typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
+    }
 
     fun setState(state: VoiceUiState) {
         // Keep the last active frame while the host fades the overlay out.
         if (state.phase == VoicePhase.IDLE) return
         phase = state.phase
         label = labelFor(state.phase, state.label)
+        // Real-time ASR text while listening / thinking; during reply playback show
+        // the full reply (auto-fitted, never ellipsized). For an immediate follow-up
+        // turn, keep the assistant's question visible until the user's partial arrives.
+        val rawTranscript = state.transcript?.trim().orEmpty()
+        val rawReply = state.reply?.trim().orEmpty()
+        when (state.phase) {
+            VoicePhase.ACKNOWLEDGING -> {
+                transcript = ""
+                replyText = ""
+            }
+            VoicePhase.PLAYING -> {
+                transcript = ""
+                replyText = rawReply
+            }
+            else -> {
+                transcript = rawTranscript
+                replyText = if (rawTranscript.isEmpty()) rawReply else ""
+            }
+        }
+        // Track the incremental/corrected suffix so new or corrected characters
+        // glow briefly (dynamic incremental display + dynamic self-correction)
+        // without blanking or blinking the whole subtitle.
+        val shownText = when {
+            transcript.isNotEmpty() &&
+                (phase == VoicePhase.RECORDING || phase == VoicePhase.CONNECTING || phase == VoicePhase.WAITING) -> transcript
+            replyText.isNotEmpty() &&
+                (phase == VoicePhase.PLAYING || phase == VoicePhase.CONNECTING ||
+                    phase == VoicePhase.RECORDING || phase == VoicePhase.WAITING) -> replyText
+            else -> ""
+        }
+        if (shownText != lastShownText) {
+            var common = 0
+            while (common < lastShownText.length && common < shownText.length &&
+                lastShownText[common] == shownText[common]) {
+                common++
+            }
+            highlightStart = common
+            highlightAtNanos = System.nanoTime()
+            lastShownText = shownText
+        }
         if (startNanos == 0L) startNanos = System.nanoTime()
         postInvalidateOnAnimation()
     }
 
     private fun labelFor(p: VoicePhase, raw: String): String = when (p) {
         VoicePhase.ACKNOWLEDGING -> "已唤醒"
-        VoicePhase.CONNECTING -> "正在连接…"
-        VoicePhase.RECORDING -> "请说指令…"
+        VoicePhase.CONNECTING -> if (raw.contains("继续")) "请继续说…" else "正在连接…"
+        VoicePhase.RECORDING -> if (raw.contains("继续")) "请继续说…" else "请说指令…"
         VoicePhase.WAITING -> "思考中…"
         VoicePhase.PLAYING -> "正在回答…"
         VoicePhase.ERROR -> if (raw.isNotBlank()) raw.take(16) else "语音出错了"
@@ -58,8 +109,9 @@ class VoiceOrbView @JvmOverloads constructor(
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
         val cx = w / 2f
-        val cy = h * 0.44f
-        val baseR = min(w, h) * 0.125f
+        // Leave the lower third as a dedicated subtitle band (video-subtitle style).
+        val cy = h * 0.34f
+        val baseR = min(w, h) * 0.105f
         val now = System.nanoTime()
         val t = if (startNanos == 0L) 0f else ((now - startNanos) / 1_000_000_000.0).toFloat()
 
@@ -152,13 +204,170 @@ class VoiceOrbView @JvmOverloads constructor(
             paint.style = Paint.Style.FILL
         }
 
+        val labelBaseline = cy + radius * 2.05f
         if (label.isNotEmpty()) {
             paint.shader = null
             paint.color = Color.parseColor("#B6C8D8")
             textPaint.color = Color.parseColor("#EAF2F8")
-            canvas.drawText(label, cx, cy + radius * 2.35f, textPaint)
+            canvas.drawText(label, cx, labelBaseline, textPaint)
+        }
+        val subtitle = when {
+            transcript.isNotEmpty() &&
+                (phase == VoicePhase.RECORDING || phase == VoicePhase.CONNECTING || phase == VoicePhase.WAITING) -> transcript
+            replyText.isNotEmpty() &&
+                (phase == VoicePhase.PLAYING || phase == VoicePhase.CONNECTING ||
+                    phase == VoicePhase.RECORDING || phase == VoicePhase.WAITING) -> replyText
+            else -> ""
+        }
+        if (subtitle.isNotEmpty()) {
+            // Dedicated bottom subtitle plate: rounded dark background with padding,
+            // drawn after the orb so the pulsing halo never covers the text.
+            val bandLeft = w * 0.055f
+            val bandRight = w * 0.945f
+            val bandTop = h * 0.625f
+            val bandBottom = h - 10f * density
+            paint.shader = null
+            paint.style = Paint.Style.FILL
+            paint.color = Color.parseColor("#C2000000")
+            canvas.drawRoundRect(
+                bandLeft, bandTop, bandRight, bandBottom,
+                16f * density, 16f * density, paint,
+            )
+            val padX = 12f * density
+            val padY = 8f * density
+            drawFittedText(
+                canvas, subtitle, cx,
+                top = bandTop + padY,
+                maxWidth = (bandRight - bandLeft) - padX * 2f,
+                availHeight = (bandBottom - bandTop) - padY * 2f,
+                baseSizeSp = 13f, minSizeSp = 7f,
+                color = Color.parseColor("#FFFFFFFF"),
+                highlightStart = highlightStart,
+                highlightAtNanos = highlightAtNanos,
+                highlightColor = accent,
+            )
         }
         if (phase != VoicePhase.IDLE) postInvalidateOnAnimation()
+    }
+
+    /**
+     * Draw all of [text] below the orb, shrinking the font until the wrapped
+     * lines fit the available height. No ellipsis / truncation is applied.
+     */
+    private fun drawFittedText(
+        canvas: Canvas,
+        text: String,
+        cx: Float,
+        top: Float,
+        maxWidth: Float,
+        availHeight: Float,
+        baseSizeSp: Float,
+        minSizeSp: Float,
+        color: Int,
+        highlightStart: Int = -1,
+        highlightAtNanos: Long = 0L,
+        highlightColor: Int = color,
+    ) {
+        if (availHeight <= 0f) return
+        var lines: List<WrappedLine>? = null
+        var size = baseSizeSp
+        while (size >= minSizeSp) {
+            detailPaint.textSize = size * density
+            val candidate = wrapLines(text, maxWidth, detailPaint)
+            val lineHeight = detailPaint.textSize * 1.22f
+            if (candidate.size * lineHeight <= availHeight) {
+                lines = candidate
+                break
+            }
+            size -= 0.5f
+        }
+        if (lines == null) {
+            detailPaint.textSize = minSizeSp * density
+            lines = wrapLines(text, maxWidth, detailPaint)
+        }
+        if (lines.isEmpty()) return
+        val natural = detailPaint.textSize * 1.22f
+        val lineHeight = if (lines.size * natural > availHeight) {
+            (availHeight / lines.size).coerceAtLeast(detailPaint.textSize * 0.75f)
+        } else {
+            natural
+        }
+        val elapsed = if (highlightAtNanos == 0L) Long.MAX_VALUE else System.nanoTime() - highlightAtNanos
+        val highlightAlpha = if (highlightStart >= 0 && elapsed < 450_000_000L) {
+            ((1f - elapsed / 450_000_000f).coerceIn(0f, 1f) * 255f).toInt()
+        } else {
+            0
+        }
+        detailPaint.textAlign = Paint.Align.LEFT
+        var baseline = top + detailPaint.textSize
+        for (line in lines) {
+            val lineWidth = detailPaint.measureText(line.text)
+            val startX = cx - lineWidth / 2f
+            val lineStart = line.start
+            val lineEnd = lineStart + line.text.length
+            if (highlightAlpha > 0 && highlightStart < lineEnd) {
+                if (highlightStart <= lineStart) {
+                    detailPaint.color = Color.argb(
+                        highlightAlpha,
+                        Color.red(highlightColor), Color.green(highlightColor), Color.blue(highlightColor),
+                    )
+                    canvas.drawText(line.text, startX, baseline, detailPaint)
+                } else {
+                    val split = (highlightStart - lineStart).coerceIn(0, line.text.length)
+                    val prefix = line.text.substring(0, split)
+                    val suffix = line.text.substring(split)
+                    detailPaint.color = color
+                    canvas.drawText(prefix, startX, baseline, detailPaint)
+                    detailPaint.color = Color.argb(
+                        highlightAlpha,
+                        Color.red(highlightColor), Color.green(highlightColor), Color.blue(highlightColor),
+                    )
+                    canvas.drawText(suffix, startX + detailPaint.measureText(prefix), baseline, detailPaint)
+                }
+            } else {
+                detailPaint.color = color
+                canvas.drawText(line.text, startX, baseline, detailPaint)
+            }
+            baseline += lineHeight
+        }
+        detailPaint.textAlign = Paint.Align.CENTER
+    }
+
+    private data class WrappedLine(val text: String, val start: Int)
+
+    private fun wrapLines(text: String, maxWidth: Float, paint: Paint): List<WrappedLine> {
+        val lines = ArrayList<WrappedLine>()
+        val line = StringBuilder()
+        var lineStart = 0
+        val noStart = "。，、？！；：）》」』】”’,.!?;:"
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            if (ch == '\n') {
+                if (line.isNotEmpty()) lines.add(WrappedLine(line.toString(), lineStart))
+                line.setLength(0)
+                i++
+                lineStart = i
+                continue
+            }
+            line.append(ch)
+            if (line.length > 1 && paint.measureText(line.toString()) > maxWidth) {
+                if (ch in noStart) {
+                    // Closing punctuation stays on the previous line; subtitles should
+                    // never start a line with "，。？" etc.
+                    i++
+                    continue
+                }
+                line.setLength(line.length - 1)
+                lines.add(WrappedLine(line.toString(), lineStart))
+                lineStart = i
+                line.setLength(0)
+                continue
+            }
+            i++
+        }
+        if (line.isNotEmpty()) lines.add(WrappedLine(line.toString(), lineStart))
+        return lines
     }
 
     private fun drawRing(

@@ -6,8 +6,10 @@ from __future__ import annotations
 class SenseVoiceAsr:
     def __init__(self, model_dir: str, num_threads: int = 2, language: str = "zh"):
         import os
+        import threading
         import sherpa_onnx
 
+        self._lock = threading.Lock()
         self.model_dir = model_dir
         self.language = language or "zh"
         model_candidates = [
@@ -35,8 +37,9 @@ class SenseVoiceAsr:
         import numpy as np
 
         samples = np.frombuffer(pcm16k, dtype=np.int16).astype(np.float32) / 32768.0
-        stream = self.recognizer.create_stream()
-        stream.accept_waveform(16000, samples)
-        self.recognizer.decode_stream(stream)
-        text = stream.result.text.strip()
+        with self._lock:
+            stream = self.recognizer.create_stream()
+            stream.accept_waveform(16000, samples)
+            self.recognizer.decode_stream(stream)
+            text = stream.result.text.strip()
         return text, "sensevoice"
