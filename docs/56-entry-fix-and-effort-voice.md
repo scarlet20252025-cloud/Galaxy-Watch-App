@@ -38,7 +38,31 @@
   `WatchVoiceGateway`；手表新版 APK 已安装。`session_effort` 的端到端语音真机测试留待下一轮
   结合真实会话确认（避免在用户当前会话上误改强度）。
 
-## 3. 相关运行状态
+## 3. session_effort 真机端到端验证（第 5 轮补做）
+
+在测试会话 `事件推送测试请求`（`session-5f79886b-7a82-4f63-8241-cdaa61263978`，原 effort=`high`）上执行：
+
+1. 手表进入该会话详情，通过单顶 `onNewIntent` 触发一键语音（`am start --ez start_voice true`），
+   PC 扬声器播放“把思考强度调到低”；
+2. 远端 `voice.log`：
+   - `voice pipeline standalone transcript='思考强度调到低' reply='好的，思考强度调到低。' ... action={'action': 'session_effort', 'target': 'low'}`
+   - `VoiceAgent fast-command: '思考强度调到低' -> action={'action': 'session_effort', 'target': 'low'}`（0 LLM 调用，`end_to_reply=0.19s`）
+   - `tts=sherpa pcm_bytes=72992 tts_s=0.24`
+3. 手表 logcat：
+   - `VoiceController: voice.partial: 思考下。` → `思考强度调到低。`
+   - `VoiceController: voice action: {"action":"session_effort","target":"low"}`
+   - `voice.reply received follow_up=false: 好的，思考强度调到低。`
+4. 中继 `/api/sessions` 复核：该会话 `effort` 从 `high` 变为 **`low`**（`running=True` 状态下也可切换）。
+5. 测试后通过中继 `/api/model` 把 effort 恢复为 `high`，并确认列表显示 `high`。
+
+说明：
+- 第一次测试时 PC 音频被对话内独立的转写入口（transcribe-only）收到，未进入助手；随后在
+  同一会话中重新用单顶一键语音触发助手，才得到上面的结果。两个语音模块在日志中可清楚区分
+  （`mode=assistant` vs `mode=transcribe`）。
+- 至此 `session_effort` 的快速解析、助手动作回传、手表 `setSessionModel`、DSH effort 生效全链路
+  真机通过；LLM `watch_action` 路径此前已用真实云端 LLM 单独回归过 `volume_down`。
+
+## 4. 相关运行状态
 
 - 本地控制面网关：job `bash-85ba12f954af4a9f`（真实 DSH relay，Aap 增量、按工作区新建会话、
   主动横幅逻辑均已生效）。
