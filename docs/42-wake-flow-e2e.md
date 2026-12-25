@@ -57,3 +57,17 @@ voice standalone reply sent ... tts=sherpa pcm_bytes=75790 tts_s=0.54
 - 真实人声/安静与嘈杂环境下的唤醒召回率、误唤醒率（目前只做了 PC 扬声器自测）。
 - 静默唤醒（Shizuku shell UID 后台 KWS）仍只有 PoC；系统 Bixby 使用 `CAPTURE_AUDIO_HOTWORD` 才能静默。
 - DSH 审批真实事件回归、DSH 事件推送（当前 3 秒轮询）与完整整日耗电验收。
+
+## 补充：熄屏 Dozing 下唤醒（2026-12-25 22:05）
+
+- 在设置页开启 KWS 后按 HOME + `KEYCODE_SLEEP`，确认 `mWakefulness=Dozing`；PC 扬声器播放
+  “你好小智”+ 指令（相隔约 3 秒）。
+- 22:05:11.975 在 Dozing 状态下命中 `wake word: 你好小智`；随即 ADD `VoiceOrbView`
+  （`FLAG_NOT_FOCUSABLE` 系统悬浮窗，带唤醒 wakelock 把屏幕点亮）并显示 `VoiceOverlay: system overlay shown`。
+- 22:05:12.457 播放预制 ACK（22582B），随后采集指令 → 远端回复（18.113）→ 22:05:18.269
+  `AudioTrack ready` 播放；22:05:24.684 播放结束后关闭，22:05:24.770 `KWS listen start` 恢复监听，
+  22:05:25.031 悬浮窗移除。全程无错误 UI。
+- 注：这次 PC 扬声器语音被远端 ASR 识别成“变成猫娘”，Assistant 正确拒绝；这属于 PC 模拟音源的识别误差，
+  不影响“Dozing 下能被唤醒 + 悬浮球唤醒屏幕 + 完整语音回合”的结论。
+- 测完已 force-stop 并删除 `shared_prefs/agent_runtime.xml`（回到唤醒词默认关闭），恢复
+  `stay_on_while_plugged_in=0`、`screen_off_timeout=15000`、`Dozing`。
