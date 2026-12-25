@@ -88,3 +88,13 @@ ADB="E:/Android/Sdk/platform-tools/adb.exe"
 - [ ] 测 Wi-Fi 2.4/5GHz 连接、蓝牙连手机共享网络
 - [ ] 装一个前台服务跑一晚，记录耗电（配 `adb shell dumpsys battery`）
 - [ ] 跑一次 `adb shell getprop ro.build.version.sdk` 记录 API level，写进 README
+
+## 6. 实机验收记录（2026-12-25）
+
+- 型号：`SM-L310`（`ro.product.model`，44mm 蓝牙版 / 外版），`ro.product.name=fresh7blue`
+- 系统：**Android 16**（`ro.build.version.release=16`），**SDK 36**（`ro.build.version.sdk=36`）
+- 构建：`BP2A.250325.020.L310XXS2BZF4`
+- ABI：**`armeabi-v7a,armeabi`** —— 只有 32 位用户空间；任何 native `.so`（sherpa-onnx KWS、Opus 编码器等）必须提供 `armeabi-v7a` 版本，或改用纯 Kotlin/Java 实现
+- 存储：`/data` 22G，已用 700M，可用 21G；包数量 251
+- 电池（`dumpsys battery`）：level 54%、wireless powered=true、`mSavedBatteryAsoc=100`（电池健康 100%）
+- 无线 ADB（2026-12-25）：手表开「无线调试」→「使用配对码配对设备」得到配对端口+6 位码；电脑用 `adb pair <ip>:<配对端口> <码>` 配对成功后，`adb connect <ip>:<无线调试端口>` 连通（`adb devices -l` 显示 `192.168.137.184:46113 device product:fresh7blue model:SM_L310`）。IP/端口会变，配对密钥保存在本机，端口变了只需重新 `adb connect`，配对弹窗过期需要重新要码。

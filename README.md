@@ -3,9 +3,10 @@
 > 在 Galaxy Watch 7（Wear OS）上运行的 **Agent 对话管理 + 语音唤醒实时 AI 语音** 手表端应用。
 > LLM / TTS / ASR 部署在自建服务器，手表只负责界面、音频采集/播放与网络流式接入。
 
-## 当前状态（2026-12-24）
+## 当前状态（2026-12-25）
 
 - 硬件已到手：**外版 Galaxy Watch 7 44mm 蓝牙版**（Wear OS），已与 **一加 Ace 2V（ColorOS 16 国行）** 配对成功（实测：拔掉 SIM 卡后完成配对，详见 [docs/07](docs/07-phone-pairing.md)）。
+- **无线 ADB 已打通**（2026-12-25）：`adb pair` 配对 + `adb connect` 成功。实机读取：`SM-L310`、Android 16 / SDK 36、ABI `armeabi-v7a`（仅 32 位用户空间）、`/data` 22G（可用 21G）、251 个包、构建 `L310XXS2BZF4`、电池健康 100%。详见 [docs/01](docs/01-galaxy-watch-7-adb.md) 第 6 节。
 - 仓库处于 **调研准备阶段**：目前只有调研文档，还没有代码。
 - 已确认的关键事实：
   - 蓝牙版**有 Wi-Fi（2.4/5GHz）**、蓝牙 5.3，**没有 eSIM**；LTE 版才支持 eSIM，但外版 LTE 在国内开不了运营商 eSIM。
