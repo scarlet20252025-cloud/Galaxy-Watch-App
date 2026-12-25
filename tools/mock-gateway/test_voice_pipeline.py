@@ -75,6 +75,22 @@ class VoicePipelineTests(unittest.TestCase):
         self.assertEqual(engine, "fallback")
         self.assertIn("1.0", text)
 
+    def test_clean_for_tts_strips_markdown(self):
+        raw = "**重点**\n- 第一项\n`code` [链接](https://example.com)\n```py\nprint(1)\n```"
+        out = vp.clean_for_tts(raw)
+        self.assertNotIn("**", out)
+        self.assertNotIn("`", out)
+        self.assertNotIn("```", out)
+        self.assertIn("第一项", out)
+        self.assertIn("链接", out)
+        self.assertIn("代码已显示在屏幕上", out)
+
+    def test_strip_wake_prefix(self):
+        self.assertEqual(vp.strip_wake_prefix("你好小智，今天天气怎么样"), "今天天气怎么样")
+        self.assertEqual(vp.strip_wake_prefix("小智小智 现在几点"), "现在几点")
+        self.assertEqual(vp.strip_wake_prefix("你好肥鱼"), "")
+        self.assertEqual(vp.strip_wake_prefix("今天天气怎么样"), "今天天气怎么样")
+
 
 if __name__ == "__main__":
     unittest.main()

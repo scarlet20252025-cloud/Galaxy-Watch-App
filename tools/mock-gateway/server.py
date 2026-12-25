@@ -32,7 +32,7 @@ import struct
 import sys
 import time
 
-from voice_pipeline import is_usable_transcript, make_reply, synth_tts_pcm, transcribe
+from voice_pipeline import is_usable_transcript, make_reply, strip_wake_prefix, synth_tts_pcm, transcribe
 from dsh_bridge import DshBridge
 from dsh_voice import DshVoiceLoop
 from voice_agent import VoiceAgent
@@ -403,7 +403,11 @@ class Gateway:
                             # Standalone direct-LLM voice agent: independent of DSH
                             # sessions/relay; own memory and tools. Never writes to DSH.
                             follow_up = False
-                            if is_usable_transcript(transcript, engine):
+                            stripped = strip_wake_prefix(transcript)
+                            if is_usable_transcript(transcript, engine) and is_usable_transcript(stripped, engine):
+                                if stripped != transcript:
+                                    log("voice wake prefix stripped: %r -> %r" % (transcript, stripped))
+                                transcript = stripped
                                 t_agent0 = time.monotonic()
                                 reply_text, follow_up = await asyncio.to_thread(
                                     self.voice_agent.reply_ex, transcript, voice_session_id)
