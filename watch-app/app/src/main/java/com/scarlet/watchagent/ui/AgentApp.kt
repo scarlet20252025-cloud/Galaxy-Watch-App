@@ -1,6 +1,10 @@
 package com.scarlet.watchagent.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +44,7 @@ import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.material.MaterialTheme
 import androidx.wear.compose.material.Text
 import androidx.wear.compose.material.TimeText
+import androidx.core.content.ContextCompat
 import com.scarlet.watchagent.data.MockData
 import com.scarlet.watchagent.model.AgentSession
 import com.scarlet.watchagent.model.ApprovalRequest
@@ -50,6 +55,9 @@ import com.scarlet.watchagent.network.AgentClient
 import com.scarlet.watchagent.network.AgentRuntime
 import com.scarlet.watchagent.network.AgentStore
 import com.scarlet.watchagent.network.ConnectionState
+import com.scarlet.watchagent.voice.VoiceController
+import com.scarlet.watchagent.voice.VoicePhase
+import com.scarlet.watchagent.voice.VoiceUiState
 
 private val Bg = Color(0xFF0B0F14)
 private val CardBg = Color(0xFF151C25)
@@ -90,9 +98,31 @@ fun AgentApp() {
     val context = LocalContext.current
     val store = remember { AgentRuntime.store }
     val client = remember { AgentRuntime.client }
+    var voiceState by remember { mutableStateOf(VoiceUiState()) }
+    val voice = remember { VoiceController(context) { voiceState = it } }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            voice.start()
+        } else {
+            voiceState = VoiceUiState(phase = VoicePhase.ERROR, label = "未授予麦克风权限（点按重试）")
+        }
+    }
     DisposableEffect(Unit) {
         AgentRuntime.ensureStarted(context)
-        onDispose { }
+        onDispose { voice.release() }
+    }
+    val onVoiceClick: () -> Unit = {
+        when (voiceState.phase) {
+            VoicePhase.RECORDING -> voice.stop()
+            VoicePhase.CONNECTING, VoicePhase.WAITING, VoicePhase.PLAYING -> Unit
+            else -> {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    voice.start()
+                } else {
+                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+        }
     }
     val sessions = store.sessions
     val approvals = store.approvals
@@ -134,6 +164,8 @@ fun AgentApp() {
                         messages = store.messagesFor(current.id),
                         pendingApprovals = approvals.count { it.sessionId == current.id },
                         connected = store.connection == ConnectionState.CONNECTED,
+                        voiceState = voiceState,
+                        onVoiceClick = onVoiceClick,
                         onBack = { screen = Screen.Home },
                         onOpenApprovals = { screen = Screen.Approvals },
                         onQuickPrompt = { text ->
@@ -327,6 +359,8 @@ private fun SessionDetailScreen(
     messages: List<ChatMessage>,
     pendingApprovals: Int,
     connected: Boolean,
+    voiceState: VoiceUiState,
+    onVoiceClick: () -> Unit,
     onBack: () -> Unit,
     onOpenApprovals: () -> Unit,
     onQuickPrompt: (String) -> Unit,
@@ -410,20 +444,45 @@ private fun SessionDetailScreen(
                 }
             }
             item {
-                Box(
+                val recording = voiceState.phase == VoicePhase.RECORDING
+                val enabled = voiceState.phase == VoicePhase.IDLE || voiceState.phase == VoicePhase.ERROR || recording
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(CardBgAlt)
+                        .background(if (recording) AccentDim else CardBgAlt)
+                        .clickable(enabled = enabled, onClick = onVoiceClick)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     Text(
-                        "语音输入（即将接入）· 点按说话",
-                        color = TextMuted,
+                        voiceState.label,
+                        color = when {
+                            recording -> TextPrimary
+                            voiceState.phase == VoicePhase.ERROR -> Danger
+                            else -> TextSecondary
+                        },
                         fontSize = 11.sp,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    voiceState.transcript?.let {
+                        Text(
+                            "ASR：$it",
+                            color = TextMuted,
+                            fontSize = 10.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        )
+                    }
+                    voiceState.reply?.let {
+                        Text(
+                            "TTS：$it",
+                            color = TextMuted,
+                            fontSize = 10.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
+                        )
+                    }
                 }
             }
         }

@@ -12,6 +12,14 @@ Protocol v1:
   server -> {"v":1,"type":"message.upsert","seq":N,"payload":{"message":{...}}}
   snapshot payload also includes "messages": [...]
 
+Voice WebSocket (/ws/voice, binary PCM16 16k mono):
+  client -> {"v":1,"type":"voice.start","turn_id":"...","format":"pcm16","sample_rate":16000,"channels":1}
+  client -> binary PCM16 frames (20-100 ms chunks)
+  client -> {"v":1,"type":"voice.end","turn_id":"..."}
+  server -> {"v":1,"type":"voice.ready"} / voice.transcript / voice.reply
+  server -> binary echoed PCM16 chunks
+  server -> {"v":1,"type":"voice.done","turn_id":"..."}
+
 Run: python tools/mock-gateway/server.py [--port 8765]
 """
 import argparse
@@ -187,6 +195,50 @@ class Gateway:
                               "payload": {"session": s}})
         log("auto-reply:", sid, "seq", self.seq)
 
+    async def handle_voice(self, reader, writer):
+        voice_buffer = bytearray()
+        turn_id = None
+        while True:
+            opcode, payload = await read_frame(reader)
+            if opcode == 0x1:
+                text = payload.decode("utf-8", errors="replace")
+                log("voice text:", text[:240])
+                try:
+                    obj = json.loads(text)
+                except Exception:
+                    continue
+                typ = obj.get("type")
+                if typ == "voice.start":
+                    voice_buffer.clear()
+                    turn_id = obj.get("turn_id")
+                    await self.send(writer, {"v": 1, "type": "voice.ready", "turn_id": turn_id})
+                elif typ == "voice.end":
+                    t = obj.get("turn_id") or turn_id
+                    n = len(voice_buffer)
+                    dur = n / 32000.0
+                    log("voice.end bytes=%d duration=%.2fs" % (n, dur))
+                    await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t,
+                                              "text": "(Mock) 收到 %.1f 秒音频" % dur})
+                    await self.send(writer, {"v": 1, "type": "voice.reply", "turn_id": t,
+                                              "text": "(Mock TTS) 回传 %d 字节 PCM16" % n})
+                    for i in range(0, n, 3200):
+                        writer.write(encode_frame(0x2, bytes(voice_buffer[i:i + 3200])))
+                        await writer.drain()
+                    await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t})
+                    log("voice echo sent bytes=%d" % n)
+            elif opcode == 0x2:
+                voice_buffer.extend(payload)
+                if len(voice_buffer) % 32000 < len(payload):
+                    log("voice audio received bytes=%d" % len(voice_buffer))
+            elif opcode == 0x8:
+                log("voice client close")
+                break
+            elif opcode == 0x9:
+                writer.write(encode_frame(0xA, payload))
+                await writer.drain()
+            elif opcode == 0xA:
+                pass
+
     async def simulate(self):
         await asyncio.sleep(4)
         s = self.session("s2")
@@ -262,6 +314,21 @@ def make_handler(gateway):
         writer.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                       f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode("latin1"))
         await writer.drain()
+        request_line = request.decode("latin1").split("\r\n", 1)[0]
+        parts = request_line.split(" ")
+        path = parts[1] if len(parts) > 1 else "/"
+        if path.startswith("/ws/voice"):
+            log("voice client connected", peer)
+            try:
+                await gateway.handle_voice(reader, writer)
+            except asyncio.IncompleteReadError:
+                pass
+            except Exception as e:
+                log("voice error:", e)
+            finally:
+                writer.close()
+                log("voice disconnected", peer)
+            return
         gateway.clients.add(writer)
         log("client connected", peer, "clients:", len(gateway.clients))
         try:

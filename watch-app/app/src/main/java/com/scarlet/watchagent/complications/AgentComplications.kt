@@ -2,6 +2,7 @@ package com.scarlet.watchagent.complications
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.util.Log
 import androidx.wear.watchface.complications.data.ComplicationData
 import androidx.wear.watchface.complications.data.ComplicationType
 import androidx.wear.watchface.complications.data.NoDataComplicationData
@@ -57,7 +58,12 @@ abstract class AgentComplicationService : SuspendingComplicationDataSourceServic
 
 /** Shows idle / working / waiting_approval / error / offline. */
 class AgentStatusComplicationService : AgentComplicationService() {
-    override fun currentText(): String = AgentRuntime.store.agentSummary
+    override fun currentText(): String {
+        val store = AgentRuntime.store
+        Log.i(TAG, "status request: summary=${store.agentSummary} pending=${store.pendingCount} approvals=${store.approvals.size} online=${store.connection} snapshot=${store.snapshotReceived}")
+        return store.agentSummary
+    }
+
     override fun previewText(): String = "空闲"
 }
 
@@ -66,9 +72,12 @@ class AgentPendingComplicationService : AgentComplicationService() {
     override fun currentText(): String {
         AgentRuntime.ensureStarted(applicationContext)
         val store = AgentRuntime.store
+        Log.i(TAG, "pending request: summary=${store.agentSummary} pending=${store.pendingCount} approvals=${store.approvals.size} online=${store.connection} snapshot=${store.snapshotReceived}")
         if (store.agentSummary == "离线" || store.agentSummary == "同步中") return "—"
         return if (store.pendingCount > 0) "${store.pendingCount} 项待批" else "无待批"
     }
 
     override fun previewText(): String = "3 项待批"
 }
+
+private const val TAG = "AgentComp"

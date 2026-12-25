@@ -61,6 +61,14 @@ ADB="E:/Android/Sdk/platform-tools/adb.exe"
 
 > 注意：`adb reverse` 依赖 adb server 存活；本机调试时用后台常驻进程保持。不要在其他命令末尾执行 `adb kill-server`，否则反向隧道会断。
 
+## 语音 MVP（2026-12-25 实现）
+
+- 源码：`voice/VoiceController.kt`（OkHttp WebSocket `/ws/voice` + AudioRecord 16 kHz PCM16 采集 + AudioTrack 播放）、`ui/AgentApp.kt` 语音面板与权限申请、`AndroidManifest.xml` 新增 `RECORD_AUDIO`。
+- 使用：会话详情滚到底部 → 点「点按说话（PCM16 16 kHz）」→ 再次点按停止；录制期间每 100 ms 发送 3200 字节二进制帧；网关返回文本（ASR/TTS）与回显 PCM。
+- Mock 网关 `../tools/mock-gateway/server.py` 已支持 `/ws/voice`（同一 8765 端口）：`voice.start` → 二进制 PCM → `voice.end` → `voice.transcript`/`voice.reply`/二进制回显/`voice.done`。
+- 真机验证：14.7 秒 / 470400 字节录音与回显、UI 显示「ASR：(Mock) 收到 14.7 秒音频」「TTS：(Mock TTS) 回传 470400 字节 PCM16」并回到待机；第二次 26.6 秒 / 851200 字节通过；细节见 [docs/20](../docs/20-voice-mvp-pcm.md)。
+- 注意：需授予 `RECORD_AUDIO`（调试可 `adb shell pm grant com.scarlet.watchagent android.permission.RECORD_AUDIO`）；当前 PCM16 256 kbps、半双工、Mock 回显，无真实 ASR/LLM/TTS、无 Opus/AEC、无前台服务。
+
 ## Agent Pulse 表盘（2026-12-25 实现）
 
 - 独立模块 `watchface/`（`com.scarlet.watchagent.watchface`）：WFF 格式版本 2，`hasCode=false`；数字时钟 + 2 个 `SHORT_TEXT EMPTY` 复杂功能槽（slotId 1 = Agent 状态，slotId 2 = 待审批数）；预览图 `watchface/src/main/res/drawable/preview.png`。
@@ -85,5 +93,5 @@ ADB="E:/Android/Sdk/platform-tools/adb.exe"
 1. ~~接入控制面 WebSocket：`AgentClient` + `AgentStateStore`（先本地 mock server）~~ ✅ 2026-12-25 已完成并真机联调；~~消息同步 + 快速指令~~ ✅ 第二轮已完成并真机验证（见上）。下一步：消息分页/ack 与失败重试、端点持久化/自定义、认证/配对码、对接真实网关（DSH relay/AAP 适配）。
 2. 升级工具链到 docs/02 推荐版本（Gradle 9.9.4 下载完成后）。
 3. ~~做 WFF 表盘原型 + `ComplicationDataSourceService`（Agent 状态 / 待审批数）~~ ✅ 基础版已上表验证（见上）；下一步：验证表盘动态刷新延迟/点击槽位打开 App、AOD/视觉优化、WFF validator 校验。
-4. 语音：`AudioRecord` 16k + Opus + WSS（先半双工）。
+4. ~~语音：`AudioRecord` 16k + WSS（先半双工）~~ ✅ PCM16 回显版已真机验证（见上）；下一步接真实 ASR/LLM/TTS、Opus 编码、AEC/打断、语音结果写入会话。
 5. 性能优化与真机耗电回归。

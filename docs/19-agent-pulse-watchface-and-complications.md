@@ -118,6 +118,7 @@ S="192.168.137.184:44357"
 ## 5. 后续
 
 - 验证并优化表盘动态刷新：调整 `UPDATE_PERIOD_SECONDS`，或在表盘可见时触发审批变化，确认「3 项待批 → 2 项待批」能在可接受时间内刷新；记录真实延迟。
+- 2026-12-25 第 4 轮补充观察：重装 App 后重新绑定复杂功能时，若系统未实际调用 DataSource（日志无 `AgentComp` 输出），表盘会显示 `getPreviewData` 的占位文本「空闲 / 3 项待批」；需要排查 provider 请求时机/缓存与权限，并确保日志里能看到 `AgentComp` 的实时状态输出。已在 `AgentComplications.kt` 增加 `currentText()` 的 `Log.i("AgentComp", ...)` 诊断日志。该问题未在本轮解决。
 - 验证点击槽位 → 打开 `MainActivity` 的 `PendingIntent`。
 - 表盘视觉迭代：可加状态图标（`MONOCHROMATIC_IMAGE`）/进度环、AOD 状态点；用 WFF validator 校验。
 - 处理进程死亡/启动：表盘首帧可能显示 `—`，runtime 重连并收到快照后会刷新。
