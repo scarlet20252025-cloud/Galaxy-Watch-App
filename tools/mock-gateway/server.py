@@ -419,9 +419,9 @@ async def main():
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--voice-mode", choices=["tts", "echo"], default="tts")
     ap.add_argument("--vosk-model", default="")
-    ap.add_argument("--llm-url", default="", help="OpenAI-compatible base URL or full /chat/completions URL")
-    ap.add_argument("--llm-model", default="gpt-4o-mini")
-    ap.add_argument("--llm-api-key", default="")
+    ap.add_argument("--llm-url", default=os.environ.get("WATCH_LLM_URL", ""), help="OpenAI-compatible base URL or full /chat/completions URL")
+    ap.add_argument("--llm-model", default=os.environ.get("WATCH_LLM_MODEL", "gpt-4o-mini"))
+    ap.add_argument("--llm-api-key", default=os.environ.get("WATCH_LLM_API_KEY", ""))
     ap.add_argument("--tts-backend", choices=["sapi", "qwen"], default="sapi",
                     help="sapi=Windows Huihui; qwen=local coopanion-soft-voice Qwen3-TTS")
     ap.add_argument("--coopanion-runtime", default=os.environ.get("COOPANION_TTS_RUNTIME", ""),

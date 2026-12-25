@@ -2,15 +2,74 @@
 <WatchFace width="450" height="450">
     <Metadata key="CLOCK_TYPE" value="DIGITAL" />
     <Metadata key="PREVIEW_TIME" value="10:08:00" />
-    <Scene backgroundColor="#ff000000">
+    <Scene backgroundColor="#ff04070c">
+
+        <!-- Decorative layer: hidden in ambient mode to keep AOD black and power-efficient. -->
+        <Group x="0" y="0" width="450" height="450" name="tidal_decor" alpha="255">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+
+            <!-- Deep sea-salt radial glow -->
+            <PartDraw x="0" y="0" width="450" height="450">
+                <Ellipse x="0" y="0" width="450" height="450">
+                    <Fill color="#FF07111A">
+                        <RadialGradient centerX="225" centerY="210" radius="235"
+                            colors="#FF143A52 #FF0A1B28 #FF04070C" positions="0 0.55 1" />
+                    </Fill>
+                </Ellipse>
+            </PartDraw>
+
+            <!-- Thin concentric rings -->
+            <PartDraw x="0" y="0" width="450" height="450">
+                <Ellipse x="30" y="30" width="390" height="390">
+                    <Stroke thickness="1.5" color="#334E6B80" />
+                </Ellipse>
+                <Ellipse x="42" y="42" width="366" height="366">
+                    <Stroke thickness="1" color="#225BC8F5" />
+                </Ellipse>
+            </PartDraw>
+
+            <!-- Tidal accent arcs -->
+            <PartDraw x="0" y="0" width="450" height="450">
+                <Arc centerX="225" centerY="225" width="390" height="390" startAngle="-140" endAngle="-105">
+                    <Stroke thickness="4" color="#FF5BC8F5" cap="ROUND" />
+                </Arc>
+                <Arc centerX="225" centerY="225" width="390" height="390" startAngle="55" endAngle="85">
+                    <Stroke thickness="4" color="#CC34D8B4" cap="ROUND" />
+                </Arc>
+                <Arc centerX="225" centerY="225" width="390" height="390" startAngle="-55" endAngle="-40">
+                    <Stroke thickness="2" color="#885BC8F5" cap="ROUND" />
+                </Arc>
+            </PartDraw>
+
+            <!-- Brand label above the clock -->
+            <PartText x="0" y="64" width="450" height="24">
+                <Text align="CENTER">
+                    <Font family="SYNC_TO_DEVICE" size="12" weight="MEDIUM" letterSpacing="0.18" color="#FF7FD6F5">AGENT PULSE</Font>
+                </Text>
+            </PartText>
+
+            <!-- Pills behind the two complication slots -->
+            <PartDraw x="0" y="0" width="450" height="450">
+                <RoundRectangle x="108" y="247" width="234" height="56" cornerRadiusX="28" cornerRadiusY="28">
+                    <Fill color="#3316222F" />
+                    <Stroke thickness="1.5" color="#554F6B7D" />
+                </RoundRectangle>
+                <RoundRectangle x="144" y="315" width="162" height="46" cornerRadiusX="23" cornerRadiusY="23">
+                    <Fill color="#2216222F" />
+                    <Stroke thickness="1.5" color="#66F6B64B" />
+                </RoundRectangle>
+            </PartDraw>
+        </Group>
+
+        <!-- Clock: bright sea-salt white in interactive mode; thin white only in ambient. -->
         <DigitalClock x="0" y="0" width="450" height="450">
-            <TimeText format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" x="0" y="108" width="450" height="130" alpha="255">
+            <TimeText format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" x="0" y="96" width="450" height="132" alpha="255">
                 <Variant mode="AMBIENT" target="alpha" value="0" />
-                <Font family="SYNC_TO_DEVICE" size="118" weight="MEDIUM" slant="NORMAL" color="#ffffffff" />
+                <Font family="SYNC_TO_DEVICE" size="112" weight="MEDIUM" slant="NORMAL" color="#FFF2F8FD" />
             </TimeText>
-            <TimeText format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" x="0" y="108" width="450" height="130" alpha="0">
+            <TimeText format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" x="0" y="96" width="450" height="132" alpha="0">
                 <Variant mode="AMBIENT" target="alpha" value="255" />
-                <Font family="SYNC_TO_DEVICE" size="118" weight="THIN" slant="NORMAL" color="#ffffffff" />
+                <Font family="SYNC_TO_DEVICE" size="112" weight="THIN" slant="NORMAL" color="#FFFFFFFF" />
             </TimeText>
         </DigitalClock>
 
@@ -18,10 +77,10 @@
         <ComplicationSlot x="105" y="244" width="240" height="64" slotId="1" displayName="agent_status_label" supportedTypes="SHORT_TEXT EMPTY">
             <BoundingOval x="0" y="0" width="240" height="64" outlinePadding="2.0" />
             <Complication type="SHORT_TEXT">
-                <PartText x="0" y="0" width="240" height="64" tintColor="#00E5A0">
+                <PartText x="0" y="0" width="240" height="64" tintColor="#FF9AD9F5">
                     <Variant mode="AMBIENT" target="alpha" value="0" />
                     <Text align="CENTER" ellipsis="TRUE">
-                        <Font family="SYNC_TO_DEVICE" size="32" />
+                        <Font family="SYNC_TO_DEVICE" size="30" weight="MEDIUM" />
                         <Template><![CDATA[%s]]><Parameter expression="[COMPLICATION.TEXT]" /></Template>
                     </Text>
                 </PartText>
@@ -32,10 +91,10 @@
         <ComplicationSlot x="135" y="312" width="180" height="56" slotId="2" displayName="pending_approvals_label" supportedTypes="SHORT_TEXT EMPTY">
             <BoundingOval x="0" y="0" width="180" height="56" outlinePadding="2.0" />
             <Complication type="SHORT_TEXT">
-                <PartText x="0" y="0" width="180" height="56" tintColor="#FFB74D">
+                <PartText x="0" y="0" width="180" height="56" tintColor="#FFF6B64B">
                     <Variant mode="AMBIENT" target="alpha" value="0" />
                     <Text align="CENTER" ellipsis="TRUE">
-                        <Font family="SYNC_TO_DEVICE" size="26" />
+                        <Font family="SYNC_TO_DEVICE" size="24" weight="MEDIUM" />
                         <Template><![CDATA[%s]]><Parameter expression="[COMPLICATION.TEXT]" /></Template>
                     </Text>
                 </PartText>

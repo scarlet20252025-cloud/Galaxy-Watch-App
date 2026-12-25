@@ -46,6 +46,7 @@
 - 新参数 `--tts-backend {sapi,qwen}` 和 `--coopanion-runtime`（也可用环境变量
   `COOPANION_TTS_RUNTIME`）；`qwen` 必须给 runtime 路径，否则启动报错。
 - 启动：`python tools/mock-gateway/server.py --port 8765 --voice-mode tts --vosk-model C:/Users/63526/voice-models/vosk-model-small-cn-0.22 --tts-backend qwen --coopanion-runtime "E:/MC/gpt/coopanion-soft-voice/.runtime/release-0.5.10-final/coopanion-local-voice-0.5.10-windows-x64"`
+- LLM 相关环境变量：`WATCH_LLM_URL`（OpenAI 兼容 base URL 或完整 `/chat/completions`）、`WATCH_LLM_MODEL`、`WATCH_LLM_API_KEY`；不传时回退占位回复，命令行的 `--llm-url/--llm-model/--llm-api-key` 优先于环境变量。
 - 语音日志增加 `tts=qwen|sapi` 字段，便于确认实际后端。
 
 ## 4. 实测数据（2026-12-25）
