@@ -7,7 +7,9 @@
 
 - 硬件已到手：**外版 Galaxy Watch 7 44mm 蓝牙版**（Wear OS），已与 **一加 Ace 2V（ColorOS 16 国行）** 配对成功（实测：拔掉 SIM 卡后完成配对，详见 [docs/07](docs/07-phone-pairing.md)）。
 - **无线 ADB 已打通**（2026-12-25）：`adb pair` 配对 + `adb connect` 成功。实机读取：`SM-L310`、Android 16 / SDK 36、ABI `armeabi-v7a`（仅 32 位用户空间）、`/data` 22G（可用 21G）、251 个包、构建 `L310XXS2BZF4`、电池健康 100%。详见 [docs/01](docs/01-galaxy-watch-7-adb.md) 第 6 节。
-- 仓库处于 **调研准备阶段**：目前只有调研文档，还没有代码。
+- **最小 Compose for Wear OS 工程已建成并装到手表运行**（`watch-app/`，`com.scarlet.watchagent`）：`assembleDebug` 通过，`adb install` 成功，`MainActivity` 已显示；构建/安装说明见 [watch-app/README.md](watch-app/README.md)。
+  - 工程暂用本机可用、可快速下载的保守组合：Gradle 8.8 / AGP 8.6.1 / Kotlin 2.0.21 / Wear Compose 1.4.0 / compileSdk 35（中文路径需 `android.overridePathCheck=true`）；后续再迁到 [docs/02](docs/02-wear-os-dev.md) 推荐的 AGP 9.5.3 / Kotlin 2.5.0 / Wear Compose 1.7.2。
+- **第一轮精简已完成**：冻结 37 个包（Play 商店、Google 助手/Bixby 唤醒、Samsung Global Goals、Google 地图、三星账号/云、遥测、测试工具等），保留语音/TTS、媒体、健康、输入法、连接组件与表盘引擎；记录/恢复命令见 [docs/16](docs/16-debloat-log.md)。
 - 已确认的关键事实：
   - 蓝牙版**有 Wi-Fi（2.4/5GHz）**、蓝牙 5.3，**没有 eSIM**；LTE 版才支持 eSIM，但外版 LTE 在国内开不了运营商 eSIM。
   - ADB 走 **无线调试**（`adb pair` / `adb connect`），没有 USB 口。
@@ -49,6 +51,7 @@
 | [docs/13-wearos-dev-guidelines.md](docs/13-wearos-dev-guidelines.md) | 拾词仓库分析 + 官方/开源 Wear OS 开发资料筛选与规范清单 |
 | [docs/14-watchface-resources-and-design.md](docs/14-watchface-resources-and-design.md) | 表盘资源、Watch Face Format 规则与 4 套 Agent 表盘设计方案 |
 | [docs/15-agent-communication-capabilities.md](docs/15-agent-communication-capabilities.md) | 表盘/手表与 Agent 的通信通道、能力清单、控制面/语音面协议与验收 |
+| [docs/16-debloat-log.md](docs/16-debloat-log.md) | 2026-12-25 第一轮精简记录：基线、冻结包、保留项、恢复方法 |
 
 ## 开发环境速查（本机）
 

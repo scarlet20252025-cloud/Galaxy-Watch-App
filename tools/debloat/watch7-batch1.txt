@@ -1,0 +1,56 @@
+# Galaxy Watch 7 (SM-L310, Wear OS 7 / Android 16) — debloat batch 1
+# Only packages verified present in docs/data/packages-baseline-20261225.txt.
+# Method: pm disable-user --user 0 (reversible: restore-watch7-batch1.sh / pm enable --user 0)
+# Reference: CleanYourWatch, akssmax/watch-debloat, galaxy-watch-safe-debloat + Bilibili BV1mr421T7EL
+# Keep: speech/TTS engines, media management/session, keyboard, phone, health, watchface runtime, GMS.
+
+# --- store, ads, demo ---
+com.android.vending
+com.google.android.apps.wearable.retailattractloop
+com.android.adservices.api
+com.google.android.partnersetup
+com.samsung.sree
+com.samsung.sree.classic
+com.samsung.sree.countdown
+com.samsung.sree.digital
+com.samsung.sree.spin
+com.google.android.apps.maps
+
+# --- voice assistants (NOT TTS / speech services) ---
+com.samsung.android.bixby.agent
+com.samsung.android.bixby.wakeup
+com.google.android.wearable.assistant
+
+# --- Samsung account / cloud / store / pay / smart switch ---
+com.samsung.android.wearable.samsungaccount
+com.samsung.android.scloud
+com.samsung.android.samsungpay.gear
+com.sec.android.app.samsungapps
+com.sec.android.easyMover
+com.samsung.android.wear.smartswitchassistant
+com.microsoft.office.outlook
+com.samsung.android.oneconnect
+
+# --- telemetry / diagnostics ---
+com.samsung.android.dqagent
+com.sec.android.diagmonagent
+com.samsung.android.watch.runestone.app
+
+# --- factory / test tools ---
+com.sec.android.app.hwmoduletest
+com.sec.android.app.wlantest
+com.sec.android.app.servicemodeapp
+com.samsung.android.providers.factory
+com.sem.factoryapp
+com.sec.facatfunction
+com.sec.android.app.factorykeystring
+com.sec.hiddenmenu
+
+# --- CTS test stubs ---
+com.android.cts.ctsshim
+com.android.cts.priv.ctsshim
+
+# --- decorative fonts ---
+com.monotype.android.font.chococooky
+com.monotype.android.font.cooljazz
+com.monotype.android.font.rosemary

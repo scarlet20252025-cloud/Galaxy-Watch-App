@@ -9,6 +9,7 @@
 - 本机已有：JDK 17/21、`E:\Android\Sdk`（android-35、build-tools 35.0.0）、SDK adb 37.0.3；**没有 Android Studio**。
 - 建一个空 Compose for Wear OS 工程，`assembleDebug` 通过。
 - 验收：`app-debug.apk` 产出；`adb install` 能装到模拟器（如可用）。
+- **2026-12-25 进度**：已完成最小工程 `watch-app/`（Gradle 8.8 / AGP 8.6.1 / Kotlin 2.0.21 / Wear Compose 1.4.0 / compileSdk 35）；`assembleDebug` 通过，`adb install` 到 SM-L310 成功，`MainActivity` 已显示（见 [watch-app/README.md](../watch-app/README.md)）。工具链升级到 AGP 9.5.3/Gradle 9.9.4 待下载条件改善。
 
 ### M1 手表到手与 ADB
 - 完成 [01 文档](01-galaxy-watch-7-adb.md) 第 5 节验收清单。

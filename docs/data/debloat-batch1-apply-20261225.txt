@@ -1,0 +1,92 @@
+connected to 192.168.137.184:46677
+=== batch1 apply Fri Dec 25 13:28:29 CST 2026
+--- com.android.vending
+Package com.android.vending new state: disabled-user
+--- com.google.android.apps.wearable.retailattractloop
+Package com.google.android.apps.wearable.retailattractloop new state: disabled-user
+--- com.android.adservices.api
+Package com.android.adservices.api new state: disabled-user
+--- com.google.android.partnersetup
+Package com.google.android.partnersetup new state: disabled-user
+--- com.samsung.sree
+Package com.samsung.sree new state: disabled-user
+--- com.samsung.sree.classic
+Package com.samsung.sree.classic new state: disabled-user
+--- com.samsung.sree.countdown
+Package com.samsung.sree.countdown new state: disabled-user
+--- com.samsung.sree.digital
+Package com.samsung.sree.digital new state: disabled-user
+--- com.samsung.sree.spin
+Package com.samsung.sree.spin new state: disabled-user
+--- com.google.android.apps.maps
+Package com.google.android.apps.maps new state: disabled-user
+--- com.samsung.android.bixby.agent
+Package com.samsung.android.bixby.agent new state: disabled-user
+--- com.samsung.android.bixby.wakeup
+Package com.samsung.android.bixby.wakeup new state: disabled-user
+--- com.google.android.wearable.assistant
+Package com.google.android.wearable.assistant new state: disabled-user
+--- com.samsung.android.wearable.samsungaccount
+Package com.samsung.android.wearable.samsungaccount new state: disabled-user
+--- com.samsung.android.scloud
+Package com.samsung.android.scloud new state: disabled-user
+--- com.samsung.android.samsungpay.gear
+Package com.samsung.android.samsungpay.gear new state: disabled-user
+--- com.sec.android.app.samsungapps
+Package com.sec.android.app.samsungapps new state: disabled-user
+--- com.sec.android.easyMover
+Package com.sec.android.easyMover new state: disabled-user
+--- com.samsung.android.wear.smartswitchassistant
+Package com.samsung.android.wear.smartswitchassistant new state: disabled-user
+--- com.microsoft.office.outlook
+Package com.microsoft.office.outlook new state: disabled-user
+--- com.samsung.android.oneconnect
+Package com.samsung.android.oneconnect new state: disabled-user
+--- com.samsung.android.dqagent
+Package com.samsung.android.dqagent new state: disabled-user
+--- com.sec.android.diagmonagent
+Package com.sec.android.diagmonagent new state: disabled-user
+--- com.samsung.android.watch.runestone.app
+Package com.samsung.android.watch.runestone.app new state: disabled-user
+--- com.sec.android.app.hwmoduletest
+Package com.sec.android.app.hwmoduletest new state: disabled-user
+--- com.sec.android.app.wlantest
+Package com.sec.android.app.wlantest new state: disabled-user
+--- com.sec.android.app.servicemodeapp
+Package com.sec.android.app.servicemodeapp new state: disabled-user
+--- com.samsung.android.providers.factory
+Package com.samsung.android.providers.factory new state: disabled-user
+--- com.sem.factoryapp
+Package com.sem.factoryapp new state: disabled-user
+--- com.sec.facatfunction
+Package com.sec.facatfunction new state: disabled-user
+--- com.sec.android.app.factorykeystring
+Package com.sec.android.app.factorykeystring new state: disabled-user
+--- com.sec.hiddenmenu
+Package com.sec.hiddenmenu new state: disabled-user
+--- com.android.cts.ctsshim
+Package com.android.cts.ctsshim new state: disabled-user
+--- com.android.cts.priv.ctsshim
+Package com.android.cts.priv.ctsshim new state: disabled-user
+--- com.monotype.android.font.chococooky
+Package com.monotype.android.font.chococooky new state: disabled-user
+--- com.monotype.android.font.cooljazz
+Package com.monotype.android.font.cooljazz new state: disabled-user
+--- com.monotype.android.font.rosemary
+Package com.monotype.android.font.rosemary new state: disabled-user
+=== critical enabled check
+package:com.samsung.android.wearable.setupwizard.fota
+package:com.wssyncmldm
+package:com.samsung.wear.watchface.runtime
+package:com.google.android.wearable.protolayout.renderer
+package:com.samsung.android.watch.watchface.complicationhelper
+package:com.samsung.android.wearable.media.sessions
+package:com.sec.android.app.bluetoothagent
+package:com.samsung.android.secondconnection
+package:com.google.wear.services
+package:com.samsung.android.clientconnection
+package:com.samsung.android.honeyboard
+package:com.samsung.android.wear.musictransfer
+package:com.google.android.wearable.healthservices
+package:com.samsung.android.watch.watchface.companionhelper
+package:com.samsung.android.wearable.music

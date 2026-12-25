@@ -1,0 +1,3 @@
+=== disabled before
+package:com.google.android.gms.supervision
+package:com.samsung.android.wearable.setupwizard
