@@ -122,3 +122,4 @@
 | [docs/58-assistant-entry-chip.md](docs/58-assistant-entry-chip.md) | 会话页顶部居中“助手”胶囊入口（与对话内语音输入明确区分） |
 | [docs/59-test-coverage-and-mute-status.md](docs/59-test-coverage-and-mute-status.md) | 语音操作 9 项单测补齐、29 项回归通过；静音状态与醒来后验证清单 |
 | [docs/60-voice-model-switch.md](docs/60-voice-model-switch.md) | 语音切换模型 session_model、自动加载模型目录并注入助手上下文；30 项单测通过 |
+| [docs/61-incremental-sync-tests.md](docs/61-incremental-sync-tests.md) | 增量投影与按会话消息订阅的网关单测（快照/增量/审批/结构变化）；32 项单测通过 |
