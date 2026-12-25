@@ -308,7 +308,9 @@ class VoiceController(
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    // Route TTS replies through the Assistant volume category instead of
+                    // the media/voice-call stream (Wear OS volume settings: 语音助手).
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )
@@ -323,6 +325,7 @@ class VoiceController(
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         audioTrack = track
+        Log.i(TAG, "AudioTrack ready: usage=${track.audioAttributes.usage} contentType=${track.audioAttributes.contentType} stream=${track.audioAttributes}")
         try {
             track.play()
         } catch (e: Exception) {

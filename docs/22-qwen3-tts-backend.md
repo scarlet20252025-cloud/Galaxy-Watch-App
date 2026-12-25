@@ -91,3 +91,25 @@ onPress = {
 - 仍是半双工 PCM16；Opus、AEC、VAD 打断、真实 LLM 尚未完成。
 - 自定义音色包（非 `soft-child-design-2`）需要完整 CUDA/PyTorch 运行时，便携 speech-only 包不支持。
 - 用户建议参考的 DSHgo 设计笔记见 [docs/23](23-dshgo-design-study.md)。
+
+## 7. 音量归类：把语音播放归到“语音助手”
+
+2026-12-25 用户指出：手表音量设置里有「媒体 / 系统 / 语音助手」分类，希望 WatchAgent 的语音
+归到语音助手而不是媒体。`VoiceController.startTrack()` 原来使用
+`AudioAttributes.USAGE_VOICE_COMMUNICATION`，现改为：
+
+```kotlin
+AudioAttributes.Builder()
+    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+    .build()
+```
+
+真机验证（15:56）：
+
+- `logcat` 的 `VoiceController` 日志：`usage=16 contentType=1 stream=AudioAttributes: usage=USAGE_ASSISTANT content=CONTENT_TYPE_SPEECH`；
+- `adb shell dumpsys audio` 中该 App 的 AudioTrack 记录为
+  `package:com.scarlet.watchagent type:android.media.AudioTrack attr:... usage=USAGE_ASSISTANT ...`；
+- 系统音频策略存在 `STREAM_ASSISTANT` / `VOLUME GROUP AUDIO_STREAM_ASSISTANT`，与设置中的「语音助手」音量对应。
+
+（当前 `AudioTrack` 额外打印了上面的属性日志，便于后续回归确认；正式发布可降级为 debug 日志。）
