@@ -2,6 +2,7 @@ package com.scarlet.watchagent.network
 
 import com.scarlet.watchagent.model.AgentCapabilities
 import com.scarlet.watchagent.model.AgentSession
+import com.scarlet.watchagent.model.AgentStep
 import com.scarlet.watchagent.model.ApprovalRequest
 import com.scarlet.watchagent.model.ChatMessage
 import com.scarlet.watchagent.model.MessageRole
@@ -66,6 +67,33 @@ object AgentProtocol {
         text = obj.optString("text", ""),
         time = obj.optString("time", ""),
         sessionId = obj.optString("session_id", ""),
+        seq = obj.optLong("seq", 0L),
+        thinking = obj.optString("thinking", ""),
+        tools = stringList(obj.optJSONArray("tools")),
+    )
+
+    private fun stringList(arr: org.json.JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val v = arr.optString(i, "")
+            if (v.isNotBlank()) out.add(v)
+        }
+        return out
+    }
+
+    fun stepFromJson(obj: JSONObject): AgentStep = AgentStep(
+        seq = obj.optLong("seq", 0L),
+        kind = obj.optString("kind", ""),
+        label = obj.optString("label", ""),
+        detail = obj.optString("detail", ""),
+        status = obj.optString("status", ""),
+        isError = obj.optBoolean("is_error", false),
+        time = obj.optString("time", ""),
+        role = obj.optString("role", ""),
+        thinking = obj.optString("thinking", ""),
+        text = obj.optString("text", ""),
+        tools = stringList(obj.optJSONArray("tools")),
     )
 
     fun roleFromWire(value: String): MessageRole = when (value.lowercase()) {
@@ -169,6 +197,12 @@ object AgentProtocol {
         hasMore = obj.optBoolean("has_more", false),
         beforeSeq = obj.optLong("before_seq", 0L),
         model = obj.optString("model", ""),
+        activity = obj.optString("activity", ""),
+        steps = (obj.optJSONArray("steps")?.let { arr ->
+            buildList {
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { add(stepFromJson(it)) }
+            }
+        } ?: emptyList()),
     )
 
     fun approvalFromJson(obj: JSONObject): ApprovalRequest = ApprovalRequest(

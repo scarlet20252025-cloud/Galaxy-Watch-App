@@ -39,6 +39,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -347,127 +353,129 @@ private fun HomeScreen(
 ) {
     val listState = rememberScalingLazyListState()
     Box(Modifier.fillMaxSize()) {
-        ScalingLazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            contentPadding = PaddingValues(top = 26.dp, bottom = 22.dp, start = 10.dp, end = 10.dp),
-        ) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+        Column(Modifier.fillMaxSize()) {
+            // Fixed top bar: never scrolls under the clock/bezel, so the title and
+            // the two round buttons stay reachable and readable.
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 28.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                val canCreate = capabilities.supports("session.create")
+                RoundIconButton(
+                    glyph = if (canCreate) "add" else "refresh",
+                    contentDescription = if (canCreate) "新建会话" else "刷新连接",
+                    onClick = if (canCreate) onCreateSession else onOpenSettings,
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    val canCreate = capabilities.supports("session.create")
-                    RoundIconButton(
-                        glyph = if (canCreate) "add" else "refresh",
-                        contentDescription = if (canCreate) "新建会话" else "刷新连接",
-                        onClick = if (canCreate) onCreateSession else onOpenSettings,
+                    Text("会话", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "${sessions.size} 会话 · ${approvals.size} 待审批",
+                        color = TextSecondary,
+                        fontSize = 10.sp,
                     )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text("会话", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "${sessions.size} 会话 · ${approvals.size} 待审批",
-                            color = TextSecondary,
-                            fontSize = 10.sp,
-                        )
-                    }
-                    RoundIconButton("gear", "控制台", onOpenSettings)
                 }
+                RoundIconButton("gear", "控制台", onOpenSettings)
             }
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    val connColor = connectionColor(connection)
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(connColor.copy(alpha = 0.13f))
-                            .border(1.dp, connColor.copy(alpha = 0.38f), RoundedCornerShape(12.dp))
-                            .clickable(onClick = onOpenSettings)
-                            .padding(horizontal = 10.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(connColor))
-                        Spacer(Modifier.width(5.dp))
-                        Text("${connection.label} · ${statusLine}", color = TextSecondary, fontSize = 10.sp)
-                    }
-                }
-            }
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xB8122A3E))
-                        .border(1.dp, Accent.copy(alpha = 0.42f), RoundedCornerShape(20.dp))
-                        .clickable(onClick = onQuickVoice)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier.size(34.dp).clip(CircleShape).background(AccentDim),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        MicGlyph(Modifier.size(18.dp), Accent)
-                    }
-                    Spacer(Modifier.width(9.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("说句话", color = Accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Text("点一下直接语音 · 不常驻麦克风", color = TextSecondary, fontSize = 9.sp)
-                    }
-                    Text("›", color = Accent, fontSize = 22.sp)
-                }
-            }
-            if (approvals.isNotEmpty()) {
+            ScalingLazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 30.dp, start = 10.dp, end = 10.dp),
+            ) {
                 item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(WatchColors.AmberContainer.copy(alpha = 0.9f))
-                            .border(1.dp, WatchColors.AmberBorder, RoundedCornerShape(18.dp))
-                            .clickable(onClick = onOpenApprovals)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
                     ) {
+                        val connColor = connectionColor(connection)
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(connColor.copy(alpha = 0.13f))
+                                .border(1.dp, connColor.copy(alpha = 0.38f), RoundedCornerShape(12.dp))
+                                .clickable(onClick = onOpenSettings)
+                                .padding(horizontal = 10.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(6.dp).clip(CircleShape).background(Amber))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    "${approvals.size} 项审批等你决定",
-                                    color = Amber,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                            }
-                            Text("查看 ›", color = Amber, fontSize = 11.sp)
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(connColor))
+                            Spacer(Modifier.width(5.dp))
+                            Text("${connection.label} · $statusLine", color = TextSecondary, fontSize = 10.sp)
                         }
                     }
                 }
-            }
-            items(count = sessions.size) { index ->
-                val session = sessions[index]
-                SessionRow(session = session, onClick = { onOpenSession(session.id) })
-            }
-            item {
-                Text(
-                    "DSH · 事件推送 · 审批在手表内完成",
-                    color = TextMuted,
-                    fontSize = 9.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                )
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color(0xB8122A3E))
+                            .border(1.dp, Accent.copy(alpha = 0.42f), RoundedCornerShape(20.dp))
+                            .clickable(onClick = onQuickVoice)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier.size(34.dp).clip(CircleShape).background(AccentDim),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            MicGlyph(Modifier.size(18.dp), Accent)
+                        }
+                        Spacer(Modifier.width(9.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("说句话", color = Accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("点一下直接语音 · 不常驻麦克风", color = TextSecondary, fontSize = 9.sp)
+                        }
+                        Text("›", color = Accent, fontSize = 22.sp)
+                    }
+                }
+                if (approvals.isNotEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(WatchColors.AmberContainer.copy(alpha = 0.9f))
+                                .border(1.dp, WatchColors.AmberBorder, RoundedCornerShape(18.dp))
+                                .clickable(onClick = onOpenApprovals)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(6.dp).clip(CircleShape).background(Amber))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "${approvals.size} 项审批等你决定",
+                                        color = Amber,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                                Text("查看 ›", color = Amber, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+                items(count = sessions.size) { index ->
+                    val session = sessions[index]
+                    SessionRow(session = session, onClick = { onOpenSession(session.id) })
+                }
+                item {
+                    Text(
+                        "DSH · 事件推送 · 审批在手表内完成",
+                        color = TextMuted,
+                        fontSize = 9.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    )
+                }
             }
         }
         TimeText(Modifier.align(Alignment.TopCenter))
@@ -548,18 +556,48 @@ private fun SessionDetailScreen(
 ) {
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val ordered = remember(messages) { messages.sortedBy { it.seq } }
     val working = session.state == RunState.WORKING || session.state == RunState.WAITING_APPROVAL
     val canStop = capabilities.supports("session.cancel")
     val hasOlder = session.hasMore && session.beforeSeq > 0L
-    LaunchedEffect(messages.size, session.id) {
-        if (messages.isNotEmpty()) {
-            val lastIndex = (if (hasOlder) 1 else 0) + messages.size - 1
-            runCatching { listState.animateScrollToItem(lastIndex) }
+    val hasLive = session.activity.isNotBlank() || session.steps.isNotEmpty() || working
+    val isAtBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            info.totalItemsCount == 0 ||
+                (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= info.totalItemsCount - 2
         }
     }
+    // Auto-follow bottom. `follow` only turns off when the user actually drags
+    // the list; streaming updates must never pull them away from history.
+    var follow by remember(session.id) { mutableStateOf(true) }
+    val dragged by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(session.id) {
+        snapshotFlow { listState.layoutInfo.totalItemsCount }.collect { count ->
+            if (count > 0 && follow) runCatching { listState.scrollToItem(count - 1) }
+        }
+    }
+    LaunchedEffect(dragged) {
+        if (dragged) {
+            follow = false
+        } else {
+            withFrameNanos { }
+            follow = isAtBottom
+        }
+    }
+    LaunchedEffect(ordered.size, ordered.lastOrNull()?.id, session.steps.size, session.activity) {
+        if (follow) {
+            withFrameNanos { }
+            val last = listState.layoutInfo.totalItemsCount - 1
+            if (last >= 0) runCatching { listState.scrollToItem(last) }
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
+        // Fixed top bar (never scrolls, never hidden behind the bezel).
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 16.dp, bottom = 2.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 20.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             RoundIconButton(
@@ -580,10 +618,17 @@ private fun SessionDetailScreen(
                             .background(if (connected) stateColor(session.state) else TextMuted),
                     )
                     Spacer(Modifier.width(4.dp))
+                    val status = when {
+                        !connected -> "未连接"
+                        session.activity.isNotBlank() -> session.activity
+                        else -> session.state.label
+                    }
                     Text(
-                        if (connected) session.state.label else "未连接",
+                        status,
                         color = if (connected) stateColor(session.state) else TextMuted,
                         fontSize = 9.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -606,41 +651,70 @@ private fun SessionDetailScreen(
                 Text("$pendingApprovals 项审批待处理", color = Amber, fontSize = 10.sp)
             }
         }
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 6.dp),
-        ) {
-            if (hasOlder) {
-                item {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                            .background(CardBgAlt)
-                            .clickable(enabled = connected && !historyLoading) { onLoadOlder() }
-                            .padding(vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 10.dp),
+            ) {
+                if (hasOlder) {
+                    item {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .background(CardBgAlt)
+                                .clickable(enabled = connected && !historyLoading) { onLoadOlder() }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (historyLoading) "加载中…" else "↑ 加载更早消息",
+                                color = if (connected) Accent else TextMuted, fontSize = 11.sp,
+                            )
+                        }
+                    }
+                }
+                if (ordered.isEmpty() && !hasLive) {
+                    item {
                         Text(
-                            if (historyLoading) "加载中…" else "↑ 加载更早消息",
-                            color = if (connected) Accent else TextMuted, fontSize = 11.sp,
+                            "暂无消息。在下方输入框发消息，或点麦克风直接说话。",
+                            color = TextMuted, fontSize = 11.sp, textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 20.dp),
                         )
                     }
                 }
+                items(count = ordered.size) { index -> MessageBubble(ordered[index]) }
+                if (hasLive) {
+                    item { LiveActivityCard(session) }
+                }
+                item { Spacer(Modifier.height(1.dp)) }
             }
-            if (messages.isEmpty()) {
-                item {
-                    Text(
-                        "暂无消息；在下方输入框发消息，或点麦克风直接说话。",
-                        color = TextMuted, fontSize = 11.sp, textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 20.dp),
-                    )
+        }
+        if (!follow && !isAtBottom) {
+            // Dedicated strip above the composer: never covers message text.
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp)).background(Color(0xE60C2234))
+                        .border(1.dp, Accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .clickable {
+                            follow = true
+                            scope.launch {
+                                val last = listState.layoutInfo.totalItemsCount - 1
+                                if (last >= 0) runCatching { listState.animateScrollToItem(last) }
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 2.dp),
+                ) {
+                    Text("↓ 回到最新消息", color = Accent, fontSize = 9.sp)
                 }
             }
-            items(count = messages.size) { index -> MessageBubble(messages[index]) }
         }
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(
@@ -706,8 +780,86 @@ private fun SessionDetailScreen(
             Text(
                 "${if (session.model.isBlank()) "默认模型" else session.model} · ${if (connected) "在线" else "离线"}",
                 color = TextMuted, fontSize = 9.sp,
-                modifier = Modifier.padding(top = 2.dp).clickable(enabled = connected, onClick = onOpenSettings),
+                modifier = Modifier.padding(top = 1.dp).clickable(enabled = connected, onClick = onOpenSettings),
             )
+        }
+    }
+}
+
+/** Live turn panel: activity + compact tool steps; static (no continuous animation) for battery. */
+@Composable
+private fun LiveActivityCard(session: AgentSession) {
+    val activity = session.activity.ifBlank {
+        if (session.state == RunState.WORKING) "正在处理…" else "步骤记录"
+    }
+    var expandedStep by remember(session.id) { mutableStateOf(-1) }
+    val steps = session.steps
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            .background(Color(0xCC0E2234))
+            .border(1.dp, Accent.copy(alpha = if (session.state == RunState.WORKING) 0.42f else 0.20f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(7.dp).clip(CircleShape)
+                    .background(if (session.state == RunState.WORKING) Accent else TextMuted),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                activity, color = if (session.state == RunState.WORKING) Accent else TextSecondary,
+                fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (steps.isNotEmpty()) Text("${steps.size} 步", color = TextMuted, fontSize = 9.sp)
+        }
+        if (steps.isNotEmpty()) {
+            Spacer(Modifier.height(3.dp))
+            val shown = steps.takeLast(3)
+            shown.forEachIndexed { idx, st ->
+                val running = st.status == "running" || st.status == "pending" || st.status == "in_progress"
+                val failed = st.isError || st.status == "error"
+                val expanded = expandedStep == idx
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable { expandedStep = if (expanded) -1 else idx }
+                        .padding(vertical = 2.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            when {
+                                running -> "◌"
+                                failed -> "✕"
+                                else -> "✓"
+                            },
+                            color = when {
+                                running -> Accent
+                                failed -> Danger
+                                else -> Green
+                            },
+                            fontSize = 10.sp,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        val stepLabel = st.label.ifBlank { st.kind.ifBlank { "步骤" } }
+                        Text(
+                            stepLabel,
+                            color = if (running) Accent else TextSecondary,
+                            fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            st.detail, color = TextMuted, fontSize = 9.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (expanded && st.detail.isNotBlank()) {
+                        Text(
+                            st.detail, color = TextSecondary, fontSize = 9.sp, lineHeight = 13.sp,
+                            modifier = Modifier.padding(start = 14.dp, top = 2.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -736,29 +888,121 @@ private fun QuickActionChip(
 private fun MessageBubble(message: ChatMessage) {
     val isUser = message.role == MessageRole.USER
     val isSystem = message.role == MessageRole.SYSTEM
-    val bubbleColor = when {
-        isUser -> AccentDim
-        isSystem -> WatchColors.SystemBubble
-        else -> CardBg
+    var expanded by remember(message.id) { mutableStateOf(false) }
+    val hasMeta = message.thinking.isNotBlank() || message.tools.isNotEmpty()
+    if (isSystem) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Text(
+                message.text, color = TextMuted, fontSize = 10.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+            )
+        }
+        return
     }
+    val label = if (isUser) "你" else "Agent"
+    val timeLabel = if (message.time.isNotBlank()) " · ${message.time}" else ""
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
     ) {
-        Box(
-            modifier = Modifier
-                .widthIn(max = 225.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(bubbleColor)
-                .padding(horizontal = 11.dp, vertical = 8.dp),
-        ) {
-            Text(
-                message.text,
-                color = if (isUser) TextPrimary else if (isSystem) TextSecondary else TextPrimary,
-                fontSize = 12.sp,
-            )
+        Text(
+            label + timeLabel,
+            color = if (isUser) TextSecondary else TextMuted,
+            fontSize = 9.sp,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+        )
+        if (message.text.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 204.dp)
+                    .clip(RoundedCornerShape(if (isUser) 16.dp else 14.dp))
+                    .background(if (isUser) Color(0xE61B4C66) else Color(0xE612263A))
+                    .border(
+                        1.dp,
+                        if (isUser) Accent.copy(alpha = 0.38f) else WatchColors.SurfaceBorder,
+                        RoundedCornerShape(if (isUser) 16.dp else 14.dp),
+                    )
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    message.text,
+                    color = if (isUser) TextPrimary else TextPrimary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+            }
         }
-        Text(message.time, color = TextMuted, fontSize = 9.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+        if (!isUser && hasMeta) {
+            val summary = buildString {
+                if (message.thinking.isNotBlank()) append("💭 思考")
+                if (message.tools.isNotEmpty()) {
+                    if (isNotEmpty()) append(" · ")
+                    append("🔧 ").append(message.tools.joinToString(" / "))
+                }
+                if (expanded) append(" ▴") else append(" ▾")
+            }
+            Text(
+                summary,
+                color = TextSecondary,
+                fontSize = 9.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .padding(start = 4.dp, end = 4.dp, top = 2.dp)
+                    .clickable { expanded = !expanded },
+            )
+            if (expanded) {
+                Column(
+                    modifier = Modifier.widthIn(max = 204.dp)
+                        .padding(top = 2.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0x99102030))
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                ) {
+                    if (message.thinking.isNotBlank()) {
+                        Text(message.thinking, color = TextSecondary, fontSize = 10.sp, lineHeight = 14.sp)
+                    }
+                    if (message.tools.isNotEmpty()) {
+                        Text(
+                            "工具：" + message.tools.joinToString("、"),
+                            color = Accent, fontSize = 9.sp,
+                            modifier = Modifier.padding(top = if (message.thinking.isNotBlank()) 3.dp else 0.dp),
+                        )
+                    }
+                }
+            }
+        }
+        // A thinking/tool-only assistant message is never rendered as an empty bubble.
+        if (!isUser && message.text.isBlank()) {
+            Box(
+                modifier = Modifier.widthIn(max = 204.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(CardBg)
+                    .border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+            ) {
+                Column {
+                    if (message.thinking.isNotBlank()) {
+                        Text(
+                            message.thinking,
+                            color = TextSecondary, fontSize = 11.sp, lineHeight = 15.sp,
+                            maxLines = if (expanded) Int.MAX_VALUE else 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (message.tools.isNotEmpty()) {
+                        Text(
+                            "工具：" + message.tools.joinToString(" · "),
+                            color = Accent, fontSize = 9.sp,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    if (message.thinking.isBlank() && message.tools.isEmpty()) {
+                        Text("处理中…", color = TextMuted, fontSize = 10.sp)
+                    }
+                }
+            }
+        }
     }
 }
 

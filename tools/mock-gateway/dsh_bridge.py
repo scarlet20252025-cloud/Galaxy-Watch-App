@@ -181,14 +181,60 @@ class DshBridge:
         else:
             role = "system"
         seq = msg.get("seq", fallback_seq)
+        try:
+            seq_num = int(seq)
+        except (TypeError, ValueError):
+            seq_num = 0
+        tools_raw = msg.get("tools") or []
+        tools = []
+        if isinstance(tools_raw, list):
+            for t in tools_raw[:8]:
+                if isinstance(t, str) and t.strip():
+                    tools.append(t.strip()[:40])
         return {
             "id": "dsh-%s-%s" % (sid, seq),
             "session_id": sid,
             "role": role,
             "text": text[:6000],
+            # Only what the watch needs to explain a blank assistant bubble:
+            # a short thinking snippet and the tool names used by the message.
+            "thinking": _collapse(str(msg.get("thinking") or ""), 180),
+            "tools": tools,
             "time": _fmt_time(msg.get("time")),
             "seq": seq,
         }
+
+    @staticmethod
+    def _map_step(st):
+        """Compact tool step for the watch timeline (never send full results)."""
+        kind = str(st.get("kind") or "")
+        seq = st.get("seq") or 0
+        try:
+            seq = int(seq)
+        except (TypeError, ValueError):
+            seq = 0
+        status = str(st.get("status") or "")
+        is_error = bool(st.get("isError"))
+        if not status and is_error:
+            status = "error"
+        label = str(st.get("label") or st.get("name") or "tool")
+        detail = _collapse(str(st.get("detail") or ""), 160)
+        out = {
+            "seq": seq,
+            "kind": kind,
+            "label": label[:60],
+            "detail": detail,
+            "status": status,
+            "is_error": is_error,
+            "time": _fmt_time(st.get("time")),
+        }
+        if kind == "message":
+            out["role"] = str(st.get("role") or "")
+            out["thinking"] = _collapse(str(st.get("thinking") or ""), 140)
+            out["text"] = _collapse(str(st.get("text") or ""), 140)
+            tools = st.get("tools") or []
+            out["tools"] = [str(t)[:40] for t in tools[:6]] if isinstance(tools, list) else []
+        return out
 
     def fetch_history(self, sid, before_seq):
         """Fetch one older page (<=40 messages) through the relay's through= cursor."""
@@ -264,6 +310,53 @@ class DshBridge:
             pending = pending_by_session.get(sid, 0)
             running = bool(s.get("running"))
             state = "waiting_approval" if pending else ("working" if running else "idle")
+
+            # ---- Current-turn activity + compact step records ----
+            # DSH steps carry seq/time/kind/label/detail/status (tool calls) and
+            # message markers; only tool steps belong in the watch timeline.
+            last_user_seq = 0
+            for m in msgs_raw:
+                r = str(m.get("role") or "").lower()
+                if r in ("user", "human"):
+                    try:
+                        seq_v = int(m.get("seq") or 0)
+                    except (TypeError, ValueError):
+                        seq_v = 0
+                    if seq_v > last_user_seq:
+                        last_user_seq = seq_v
+            turn_steps = []
+            running_tools = []
+            for st in (detail.get("steps") or []):
+                if str(st.get("kind") or "") != "tool":
+                    continue
+                try:
+                    st_seq = int(st.get("seq") or 0)
+                except (TypeError, ValueError):
+                    st_seq = 0
+                if st_seq and last_user_seq and st_seq < last_user_seq:
+                    continue
+                mapped_step = self._map_step(st)
+                turn_steps.append(mapped_step)
+                if mapped_step["status"] in ("running", "pending", "in_progress"):
+                    running_tools.append(mapped_step)
+            turn_steps = turn_steps[-8:]
+            last_assistant = None
+            for m in reversed(msgs_raw):
+                if str(m.get("role") or "").lower() in ("assistant", "agent"):
+                    last_assistant = m
+                    break
+            activity = ""
+            if pending:
+                activity = "等待审批"
+            elif running:
+                if running_tools:
+                    activity = "正在执行 " + running_tools[-1]["label"]
+                elif last_assistant and str(last_assistant.get("thinking") or "").strip():
+                    activity = "深度求索中…"
+                elif last_assistant and str(last_assistant.get("text") or "").strip():
+                    activity = "正在回复…"
+                else:
+                    activity = "正在处理…"
             sessions.append({
                 "id": sid,
                 "title": str(s.get("title") or "未命名会话")[:80],
@@ -276,6 +369,8 @@ class DshBridge:
                 "has_more": bool(detail.get("hasMore")),
                 "before_seq": int(detail.get("beforeSeq") or 0),
                 "model": str(s.get("model") or detail.get("model") or ""),
+                "activity": activity,
+                "steps": turn_steps,
             })
 
         new_key = json.dumps([sessions, approvals, messages], ensure_ascii=False, sort_keys=True)

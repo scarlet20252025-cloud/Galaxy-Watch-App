@@ -8,6 +8,21 @@ enum class RunState(val label: String) {
     OFFLINE("离线"),
 }
 
+/** One compact step of the current turn (tool call / thinking / reply marker). */
+data class AgentStep(
+    val seq: Long = 0L,
+    val kind: String = "",
+    val label: String = "",
+    val detail: String = "",
+    val status: String = "",
+    val isError: Boolean = false,
+    val time: String = "",
+    val role: String = "",
+    val thinking: String = "",
+    val text: String = "",
+    val tools: List<String> = emptyList(),
+)
+
 data class AgentSession(
     val id: String,
     val title: String,
@@ -19,6 +34,10 @@ data class AgentSession(
     val hasMore: Boolean = false,
     val beforeSeq: Long = 0L,
     val model: String = "",
+    /** Server-computed live activity label, e.g. 深度求索中 / 正在执行 ops_bash / 等待审批. */
+    val activity: String = "",
+    /** Compact steps of the current turn (only while running, trimmed server-side). */
+    val steps: List<AgentStep> = emptyList(),
 )
 
 /** Server-declared capabilities (AAP-style negotiation handshake). */
@@ -39,6 +58,9 @@ data class ChatMessage(
     val text: String,
     val time: String,
     val sessionId: String = "",
+    val seq: Long = 0L,
+    val thinking: String = "",
+    val tools: List<String> = emptyList(),
 )
 
 data class ApprovalRequest(
