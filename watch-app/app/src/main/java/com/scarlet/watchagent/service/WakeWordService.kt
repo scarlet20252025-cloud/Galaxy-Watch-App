@@ -143,8 +143,12 @@ class WakeWordService : Service() {
                             sumSq += v * v
                         }
                         val rms = kotlin.math.sqrt(sumSq / n)
-                        val gate = maxOf(280.0, noiseFloor * 1.8)
-                        val keepGate = maxOf(140.0, gate * 0.5)
+                        // Host tests: wake-test-prompt.wav peaks at RMS ~5000 and
+                        // still detects with gate 1000; ambient room noise here is
+                        // ~150-500 RMS. Gate 700 avoids most ambient wake-up CPU
+                        // while wrist-distance speech/self-TTS (~1700+) still opens.
+                        val gate = maxOf(700.0, noiseFloor * 2.5)
+                        val keepGate = maxOf(250.0, gate * 0.45)
                         val now = android.os.SystemClock.elapsedRealtime()
                         if (rms < gate) {
                             // Adapt to room level so ambient noise does not keep
