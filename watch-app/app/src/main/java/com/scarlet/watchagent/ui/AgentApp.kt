@@ -236,6 +236,7 @@ fun AgentApp() {
             ?.let { lastWorkspace = it }
     }
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+    var searchQuery by remember { mutableStateOf("") }
     BackHandler(enabled = screen != Screen.Home) {
         screen = when (val cur = screen) {
             is Screen.SessionSettings -> Screen.SessionDetail(cur.id)
@@ -518,6 +519,11 @@ fun AgentApp() {
                         }
                     }
                 }
+                "session_search" -> {
+                    searchQuery = a.optString("target").trim()
+                    currentSessionId = ""
+                    screen = Screen.Home
+                }
                 "voice_close" -> VoiceRuntime.cancel()
             }
         }
@@ -569,6 +575,8 @@ fun AgentApp() {
                 connection = store.connection,
                 statusLine = store.statusLine,
                 capabilities = store.capabilities,
+                searchQuery = searchQuery,
+                onClearSearch = { searchQuery = "" },
                 onCreateSession = { createSessionHere("") },
                 onCreateSessionInWorkspace = { ws -> createSessionHere(ws) },
                 onOpenSession = { id ->
@@ -777,6 +785,8 @@ private fun HomeScreen(
     connection: ConnectionState,
     statusLine: String,
     capabilities: AgentCapabilities,
+    searchQuery: String,
+    onClearSearch: () -> Unit,
     onCreateSession: () -> Unit,
     onCreateSessionInWorkspace: (String) -> Unit,
     onOpenSession: (String) -> Unit,
@@ -827,6 +837,25 @@ private fun HomeScreen(
                         Text(
                             "${connection.label} · $statusLine", color = TextSecondary,
                             fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            if (searchQuery.isNotBlank()) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Accent.copy(alpha = 0.14f))
+                            .border(1.dp, Accent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            .clickable(onClick = onClearSearch)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "搜索：$searchQuery  ×",
+                            color = Accent, fontSize = 10.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -901,9 +930,15 @@ private fun HomeScreen(
                     }
                 }
             }
-            val pinnedSessions = sessions.filter { it.pinned && !it.archived }
-            val restSessions = sessions.filter { !it.archived && !it.pinned }
-            val archivedSessions = sessions.filter { it.archived }
+            val q = searchQuery.trim()
+            val visibleSessions = if (q.isBlank()) sessions else sessions.filter { s ->
+                s.title.contains(q, ignoreCase = true) ||
+                    s.workspace.contains(q, ignoreCase = true) ||
+                    s.preview.contains(q, ignoreCase = true)
+            }
+            val pinnedSessions = visibleSessions.filter { it.pinned && !it.archived }
+            val restSessions = visibleSessions.filter { !it.archived && !it.pinned }
+            val archivedSessions = visibleSessions.filter { it.archived }
             val workspaceGroups = restSessions.groupBy { it.workspace.trim().ifBlank { "未分组" } }.toList()
             if (pinnedSessions.isNotEmpty()) {
                 val key = "__pinned__"
@@ -954,10 +989,12 @@ private fun HomeScreen(
                     }
                 }
             }
-            if (sessions.isEmpty()) {
+            if (visibleSessions.isEmpty()) {
                 item {
                     Text(
-                        "暂无会话，点上方「新建」开始。", color = TextMuted, fontSize = 12.sp,
+                        if (q.isNotBlank()) "没有匹配「$q」的会话，点上方搜索标签清除。"
+                        else "暂无会话，点上方「新建」开始。",
+                        color = TextMuted, fontSize = 12.sp,
                         textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                     )
                 }

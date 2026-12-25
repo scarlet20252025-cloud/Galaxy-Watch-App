@@ -128,3 +128,4 @@
 | [docs/64-voice-volume-stream-fix.md](docs/64-voice-volume-stream-fix.md) | 语音音量指令修复：从 STREAM_MUSIC 改为隐藏 STREAM_ASSISTANT(11)，避免助手语音音量无响应 |
 | [docs/65-message-copy-and-approval-safety.md](docs/65-message-copy-and-approval-safety.md) | 消息长按复制到剪贴板；语音审批动作离线不误判、无待审批时明确提示 |
 | [docs/66-dsh-detail-cache.md](docs/66-dsh-detail-cache.md) | DSH 会话详情缓存：仅拉取 seq/updatedAt 变化的会话，8 次重复请求降为 0（1.83s→0.03s） |
+| [docs/67-voice-session-search.md](docs/67-voice-session-search.md) | 语音筛选会话 session_search：服务端快速指令/LLM 动作 + 手表首页搜索标签与过滤 |

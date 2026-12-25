@@ -134,6 +134,21 @@ class VoiceActionsTests(unittest.TestCase):
         self.assertIsNone(act)
         self.assertIn("模型列表", reply)
 
+    def test_session_search(self):
+        self.assertEqual(
+            action("搜索会话 天气"),
+            {"action": "session_search", "target": "天气"},
+        )
+        self.assertEqual(
+            action("找一下关于手表的会话"),
+            {"action": "session_search", "target": "手表"},
+        )
+        self.assertEqual(
+            action("清除搜索"),
+            {"action": "session_search", "target": ""},
+        )
+        self.assertIsNone(action("搜索设置"))
+
     def test_wakeword(self):
         self.assertEqual(action("开启语音唤醒"), {"action": "wakeword_on"})
         self.assertEqual(action("关闭语音唤醒"), {"action": "wakeword_off"})

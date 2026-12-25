@@ -14,7 +14,7 @@ ALLOWED_ACTIONS = {
     "session_settings", "approval_allow", "approval_deny", "wakeword_on", "wakeword_off",
     "volume_up", "volume_down", "volume_set", "prompt_current", "voice_close",
     "session_rename", "session_pin", "session_unpin", "session_archive", "session_unarchive",
-    "session_effort", "session_model",
+    "session_effort", "session_model", "session_search",
 }
 
 
@@ -240,6 +240,15 @@ def parse_fast_command(text: str, context: dict | None = None):
             if not current_id:
                 return "现在不在会话里，请先打开一个会话。", None
             return "好的，发给当前会话。", {"action": "prompt_current", "text": text_out}
+
+    # ---- filter the session list by a keyword (DSH Watch-style history search)
+    if re.fullmatch(r"(?:清除|取消|清空)(?:会话)?(?:搜索|筛选)(?:结果|条件)?(?:吧|啊)?", t) or t in ("清除筛选", "取消筛选"):
+        return "好的，清除会话筛选。", {"action": "session_search", "target": ""}
+    m = re.match(r"(?:搜索|查找|筛选|找一下|找找)(?:会话)?(.+?)(?:的会话)?$", t)
+    if m:
+        q = re.sub(r"^(?:关于|有关)", "", m.group(1).strip("：: "))
+        if q and q not in ("设置", "审批", "待审批", "首页"):
+            return "好的，筛选包含「%s」的会话。" % q, {"action": "session_search", "target": q}
 
     # ---- open a session by title/query (must come after the specific commands above)
     m = re.match(r"(?:打开|切换到|切到|进入)(?:会话)?(.+?)(?:会话)?(?:吧|啊)?$", t)
