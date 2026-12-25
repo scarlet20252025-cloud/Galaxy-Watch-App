@@ -409,14 +409,11 @@ class DshBridge:
 
     def refresh_once(self, broadcast=True):
         state = self._poll_once()
-        self.gateway.sessions = state["sessions"]
-        self.gateway.approvals = state["approvals"]
-        self.gateway.messages = state["messages"]
         if state["changed"]:
             self.log("DSH sync [%s]: sessions=%d approvals=%d messages=%d" % (
                 time.strftime("%H:%M:%S"), len(state["sessions"]), len(state["approvals"]),
                 len(state["messages"])))
-        return state["changed"]
+        return state
 
     def request_refresh(self):
         """Called from the event loop to wake the poller early."""
@@ -470,8 +467,10 @@ class DshBridge:
             self.log("DSH bridge polling every %.1fs (limit=%d sessions)" % (self.poll_seconds, self.session_limit))
         while True:
             try:
-                changed = await asyncio.to_thread(self.refresh_once)
-                if changed:
+                state = await asyncio.to_thread(self.refresh_once)
+                if hasattr(self.gateway, "apply_dsh_state"):
+                    await self.gateway.apply_dsh_state(state)
+                elif state.get("changed"):
                     self.gateway.seq += 1
                     await self.gateway.broadcast(self.gateway.snapshot())
             except Exception as e:
@@ -483,11 +482,13 @@ class DshBridge:
             self._wake.clear()
 
     async def async_refresh(self):
-        changed = await asyncio.to_thread(self.refresh_once)
-        if changed:
+        state = await asyncio.to_thread(self.refresh_once)
+        if hasattr(self.gateway, "apply_dsh_state"):
+            await self.gateway.apply_dsh_state(state)
+        elif state.get("changed"):
             self.gateway.seq += 1
             await self.gateway.broadcast(self.gateway.snapshot())
-        return changed
+        return state.get("changed", False)
 
     def send_prompt(self, sid, text, mode="queue"):
         self.client.send_prompt(sid, text, mode=mode)

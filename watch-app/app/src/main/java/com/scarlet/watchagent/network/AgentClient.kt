@@ -27,6 +27,7 @@ class AgentClient(
         .build()
 
     private var socket: WebSocket? = null
+    @Volatile private var watchedSession: String = ""
     private var manuallyClosed = false
     private var attempt = 0
     private var reconnect: Runnable? = null
@@ -78,6 +79,9 @@ class AgentClient(
                 store.setConnected()
                 store.noteConnected()
                 webSocket.send(AgentProtocol.hello(store.lastSeq))
+                if (watchedSession.isNotBlank()) {
+                    webSocket.send(AgentProtocol.watchSession(watchedSession))
+                }
                 startPing()
                 onEvent?.invoke("connected")
             }
@@ -235,6 +239,14 @@ class AgentClient(
             onEvent?.invoke("session.prompt sent: $sessionId mode=$mode")
         }
         return clientMsgId
+    }
+
+    fun watchSession(sessionId: String) {
+        watchedSession = sessionId
+        val ws = socket ?: return
+        main.post {
+            try { ws.send(AgentProtocol.watchSession(sessionId)) } catch (_: Exception) {}
+        }
     }
 
     fun requestModels() {

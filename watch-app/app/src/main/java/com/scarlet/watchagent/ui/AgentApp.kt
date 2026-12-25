@@ -201,6 +201,14 @@ fun AgentApp() {
         }
     }
 
+    LaunchedEffect(screen) {
+        when (val cur = screen) {
+            is Screen.SessionDetail -> client.watchSession(cur.id)
+            is Screen.SessionSettings -> client.watchSession(cur.id)
+            else -> client.watchSession("")
+        }
+    }
+
     MaterialTheme {
         Box(Modifier.fillMaxSize()) {
         DeepSeaBackground(Modifier.matchParentSize())
@@ -788,11 +796,11 @@ private fun SessionDetailScreen(
         // Soft vignette so messages fade under the floating controls instead of
         // colliding with text; no hard bar and no large opaque slab.
         Box(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(m.headerTop + m.headerButton + 16.dp)
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(m.headerTop + m.headerButton + 10.dp)
                 .background(
                     Brush.verticalGradient(
-                        0f to WatchColors.Background.copy(alpha = 0.94f),
-                        0.70f to WatchColors.Background.copy(alpha = 0.94f),
+                        0f to WatchColors.Background.copy(alpha = 0.60f),
+                        0.55f to WatchColors.Background.copy(alpha = 0.34f),
                         1f to Color.Transparent,
                     ),
                 ),
@@ -828,13 +836,13 @@ private fun SessionDetailScreen(
             }
         }
         Box(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(m.composerHeight + 6.dp)
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(m.composerHeight + 2.dp)
                 .background(
                     Brush.verticalGradient(
                         0f to Color.Transparent,
-                        0.34f to WatchColors.Background.copy(alpha = 0.86f),
-                        0.56f to WatchColors.Background.copy(alpha = 0.94f),
-                        1f to WatchColors.Background.copy(alpha = 0.94f),
+                        0.45f to WatchColors.Background.copy(alpha = 0.28f),
+                        0.75f to WatchColors.Background.copy(alpha = 0.50f),
+                        1f to WatchColors.Background.copy(alpha = 0.60f),
                     ),
                 ),
         )

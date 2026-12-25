@@ -214,6 +214,10 @@ object AgentProtocol {
         )
     }
 
+    fun watchSession(sessionId: String): String =
+        JSONObject().put("v", 1).put("type", "watch.session")
+            .put("payload", JSONObject().put("session_id", sessionId)).toString()
+
     fun historyRequest(sessionId: String, beforeSeq: Long): String =
         JSONObject()
             .put("v", 1)

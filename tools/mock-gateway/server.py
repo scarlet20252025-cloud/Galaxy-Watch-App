@@ -117,6 +117,8 @@ class Gateway:
         self.messages = [] if dsh_relay else make_messages()
         self.seq = 1
         self.clients = set()
+        self.watch_targets = {}
+        self._dsh_prev = None
         self.sim_started = False
         self.voice_mode = voice_mode
         self.vosk_model = vosk_model
@@ -174,6 +176,91 @@ class Gateway:
         client.write(encode_frame(0x1, text.encode("utf-8")))
         await client.drain()
 
+
+    @staticmethod
+    def _state_maps(sessions, approvals, messages):
+        return {
+            "sessions": {str(x.get("id")): x for x in (sessions or []) if x.get("id")},
+            "approvals": {str(x.get("id")): x for x in (approvals or []) if x.get("id")},
+            "messages": {str(x.get("id")): x for x in (messages or []) if x.get("id")},
+        }
+
+    async def apply_dsh_state(self, state):
+        """AAP-style incremental projection: full snapshot only on structural change,
+        session.delta for changed sessions, message.upsert only for the watched session,
+        approval.requested/resolved for approval diffs."""
+        sessions = state.get("sessions") or []
+        approvals = state.get("approvals") or []
+        messages = state.get("messages") or []
+        self.sessions = sessions
+        self.approvals = approvals
+        self.messages = messages
+        new = self._state_maps(sessions, approvals, messages)
+        if self._dsh_prev is None:
+            self._dsh_prev = new
+            self.seq += 1
+            await self.broadcast(self.snapshot())
+            return
+        if not state.get("changed", False):
+            self._dsh_prev = new
+            return
+        prev = self._dsh_prev
+        old_sids = set(prev["sessions"])
+        new_sids = set(new["sessions"])
+        removed_messages = set(prev["messages"]) - set(new["messages"])
+        if old_sids != new_sids or removed_messages:
+            self._dsh_prev = new
+            self.seq += 1
+            await self.broadcast(self.snapshot())
+            return
+        # sessions changed
+        delta_count = 0
+        msg_count = 0
+        approval_count = 0
+        for sid, item in new["sessions"].items():
+            if prev["sessions"].get(sid) != item:
+                self.seq += 1
+                delta_count += 1
+                await self.broadcast({"v": 1, "type": "session.delta", "seq": self.seq, "payload": {"session": item}})
+        # approvals diff
+        for aid, item in new["approvals"].items():
+            if aid not in prev["approvals"]:
+                self.seq += 1
+                approval_count += 1
+                await self.broadcast({"v": 1, "type": "approval.requested", "seq": self.seq, "payload": {"approval": item}})
+        for aid in prev["approvals"]:
+            if aid not in new["approvals"]:
+                self.seq += 1
+                approval_count += 1
+                await self.broadcast({"v": 1, "type": "approval.resolved", "seq": self.seq,
+                                      "payload": {"request_id": aid, "decision": "resolved"}})
+        # message.upsert only for the watched session (per-client subscription)
+        if self.clients and any(self.watch_targets.values()):
+            for mid, msg in new["messages"].items():
+                if prev["messages"].get(mid) == msg:
+                    continue
+                target = str(msg.get("session_id") or "")
+                if not target:
+                    continue
+                data = None
+                for c in list(self.clients):
+                    if self.watch_targets.get(c) != target:
+                        continue
+                    if data is None:
+                        data = encode_frame(0x1, json.dumps(
+                            {"v": 1, "type": "message.upsert", "seq": self.seq,
+                             "payload": {"message": msg}}, ensure_ascii=False).encode("utf-8"))
+                    try:
+                        c.write(data)
+                        await c.drain()
+                        msg_count += 1
+                    except Exception:
+                        self.clients.discard(c)
+                        self.watch_targets.pop(c, None)
+        if delta_count or msg_count or approval_count:
+            log("DSH incremental: session_delta=%d message_upsert=%d approvals=%d" % (delta_count, msg_count, approval_count))
+        self._dsh_prev = new
+
     async def handle_text(self, client, text):
         try:
             obj = json.loads(text)
@@ -184,6 +271,7 @@ class Gateway:
         log("recv:", typ, obj.get("client_msg_id", ""))
         if typ == "hello":
             log("hello from", obj.get("client"), "last_seq", obj.get("last_seq"))
+            self.watch_targets.setdefault(client, "")
             await self.send(client, self.snapshot())
             if not self.sim_started and self.dsh is None:
                 self.sim_started = True
@@ -218,6 +306,14 @@ class Gateway:
                 await self.broadcast({"v": 1, "type": "session.delta", "seq": self.seq,
                                       "payload": {"session": s}})
             log("resolved", rid, decision, "seq", self.seq)
+        elif typ == "watch.session":
+            payload = obj.get("payload") or {}
+            sid = str(payload.get("session_id") or "")
+            self.watch_targets[client] = sid
+            log("watch.session ->", sid or "(none)")
+            # Entering a session: deliver one full snapshot so its messages are
+            # guaranteed present; subsequent changes are incremental upserts.
+            await self.send(client, self.snapshot())
         elif typ == "ping":
             await self.send(client, {
                 "v": 1, "type": "pong", "ts": obj.get("ts", 0),
@@ -734,6 +830,7 @@ def make_handler(gateway):
             log("client error:", e)
         finally:
             gateway.clients.discard(writer)
+            gateway.watch_targets.pop(writer, None)
             writer.close()
             log("client disconnected", peer, "clients:", len(gateway.clients))
     return handle
@@ -808,9 +905,10 @@ async def main():
     )
     if gateway.dsh is not None:
         try:
-            changed = await asyncio.to_thread(gateway.dsh.refresh_once, False)
-            log("DSH initial state: sessions=%d approvals=%d messages=%d changed=%s" % (
-                len(gateway.sessions), len(gateway.approvals), len(gateway.messages), changed))
+            state = await asyncio.to_thread(gateway.dsh.refresh_once, False)
+            await gateway.apply_dsh_state(state)
+            log("DSH initial state: sessions=%d approvals=%d messages=%d" % (
+                len(gateway.sessions), len(gateway.approvals), len(gateway.messages)))
         except Exception as e:
             log("DSH initial refresh failed:", e)
     if gateway.tts_backend == "sherpa" and gateway.sherpa_tts_model:
