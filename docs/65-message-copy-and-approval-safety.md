@@ -32,3 +32,11 @@
 - 修改：`AgentApp.kt`（MessageBubble 长按复制、approval 动作离线保护）。
 - 构建：`:app:assembleDebug` BUILD SUCCESSFUL in 52s（JDK 17 / Gradle 8.8）。
 - 待补：长按复制的 adb 实操验证（logcat `message copied:` + Toast）。
+
+## 4. 审批失败反馈与悬浮球错误文案（04:25 补充）
+
+- 语音审批失败（无待审批 / 离线）不再用 `VoiceRuntime.setUiState(ERROR)` 覆盖悬浮球的播放/聆听状态，
+  改为 `Toast` 提示「当前没有待审批项」/「未连接网关，无法审批」，避免播放中途闪错误态。
+- `VoiceOrbView.labelFor(ERROR)` 改为优先显示 `VoiceUiState.label`（截断 18 字），只有 label 为空才回退
+  「出错了 · 双击退出」；这样语音错误原因能真正显示在悬浮球上，而不是一律显示通用文案。
+- 构建：`:app:assembleDebug` BUILD SUCCESSFUL in 48s；已安装并重启。

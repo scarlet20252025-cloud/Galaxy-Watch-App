@@ -244,7 +244,9 @@ class VoiceOrbView @JvmOverloads constructor(
         VoicePhase.RECORDING -> if (raw.contains("继续")) "请继续说…" else "请说指令…"
         VoicePhase.WAITING -> "思考中…"
         VoicePhase.PLAYING -> "正在回答…"
-        VoicePhase.ERROR -> "出错了 · 双击退出"
+        VoicePhase.ERROR -> raw.trim().ifBlank { "出错了 · 双击退出" }.let {
+            if (it.length > 18) it.take(18) + "…" else it
+        }
         VoicePhase.IDLE -> ""
     }
 

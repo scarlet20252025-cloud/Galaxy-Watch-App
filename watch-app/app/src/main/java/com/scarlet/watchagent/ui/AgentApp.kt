@@ -387,11 +387,12 @@ fun AgentApp() {
                 "approval_allow", "approval_deny" -> {
                     val appr = approvals.firstOrNull { it.sessionId == currentSessionId } ?: approvals.firstOrNull()
                     if (appr == null) {
-                        VoiceRuntime.setUiState(VoiceUiState(phase = VoicePhase.ERROR, label = "当前没有待审批项"))
+                        Toast.makeText(context, "当前没有待审批项", Toast.LENGTH_SHORT).show()
                     } else if (store.connection != ConnectionState.CONNECTED) {
                         // Never optimistically resolve an approval while offline:
-                        // the server would still hold the tool waiting.
-                        VoiceRuntime.setUiState(VoiceUiState(phase = VoicePhase.ERROR, label = "未连接网关，无法审批"))
+                        // the server would still hold the tool waiting. Use a toast
+                        // instead of overwriting the orb's playing state.
+                        Toast.makeText(context, "未连接网关，无法审批", Toast.LENGTH_SHORT).show()
                     } else {
                         val decision = if (act == "approval_allow") "allow_once" else "deny"
                         client.sendApproval(appr.id, decision)
