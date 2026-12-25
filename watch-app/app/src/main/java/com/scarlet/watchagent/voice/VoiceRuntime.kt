@@ -3,9 +3,13 @@ package com.scarlet.watchagent.voice
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
 
 /**
  * Process-wide voice state/controller so wake-word turns no longer depend on
@@ -18,6 +22,16 @@ object VoiceRuntime {
     private var appContext: Context? = null
     private val _state = MutableStateFlow(VoiceUiState())
     val state: StateFlow<VoiceUiState> = _state.asStateFlow()
+    /** Final texts from the in-conversation voice input module (never from the assistant). */
+    private val _conversationDraft = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val conversationDraft: SharedFlow<String> = _conversationDraft.asSharedFlow()
+    /** Structured watch-control actions returned by the assistant (voice.reply.action). */
+    private val _actions = MutableSharedFlow<JSONObject>(extraBufferCapacity = 8)
+    val actions: SharedFlow<JSONObject> = _actions.asSharedFlow()
+    /** Latest watch UI/DSH context attached to assistant voice.start requests. */
+    @Volatile var watchContext: JSONObject? = null
+    /** True while the mic belongs to the conversation voice-input module, not the assistant orb. */
+    @Volatile private var conversationMode = false
     /** Live normalized microphone level (0..1), updated from the audio capture thread. */
     @Volatile var audioLevel: Float = 0f
 
@@ -27,16 +41,32 @@ object VoiceRuntime {
         appContext = app
         VoiceOverlayController.ensure(app)
         if (controller == null) {
-            controller = VoiceController(app) { state ->
-                _state.value = state
-                // VoiceController now owns the microphone during TTS playback too
-                // (early listening/barge-in with echo gate), so pause KWS for every
-                // active phase including PLAYING to avoid two AudioRecords fighting.
-                WakeWordBus.voiceActive = state.phase != VoicePhase.IDLE &&
-                    state.phase != VoicePhase.ERROR
-                if (state.phase != VoicePhase.RECORDING) audioLevel = 0f
-                VoiceOverlayController.onVoiceState(state)
-            }
+            controller = VoiceController(
+                app,
+                onState = { state ->
+                    // Tag states from the conversation-input module so the assistant
+                    // orb never appears for them (clean separation of the two modules).
+                    val wasConversation = conversationMode
+                    val tagged = if (wasConversation) state.copy(conversation = true) else state
+                    _state.value = tagged
+                    // VoiceController now owns the microphone during TTS playback too
+                    // (early listening/barge-in with echo gate), so pause KWS for every
+                    // active phase including PLAYING to avoid two AudioRecords fighting.
+                    WakeWordBus.voiceActive = tagged.phase != VoicePhase.IDLE &&
+                        tagged.phase != VoicePhase.ERROR
+                    if (tagged.phase != VoicePhase.RECORDING) audioLevel = 0f
+                    VoiceOverlayController.onVoiceState(tagged)
+                    // Clear the conversation flag once the turn ends (or errors) so it
+                    // can never leave the composer's text field locked in "listening".
+                    if (wasConversation && (state.phase == VoicePhase.IDLE || state.phase == VoicePhase.ERROR)) {
+                        conversationMode = false
+                    }
+                },
+                onFinalTranscript = { text ->
+                    if (text.isNotBlank()) _conversationDraft.tryEmit(text)
+                },
+                onVoiceAction = { action -> _actions.tryEmit(action) },
+            )
         }
     }
 
@@ -48,6 +78,7 @@ object VoiceRuntime {
             return
         }
         ensureStarted(app)
+        conversationMode = false
         val c = controller ?: return
         val phase = _state.value.phase
         if (phase == VoicePhase.PLAYING) {
@@ -79,6 +110,7 @@ object VoiceRuntime {
             return
         }
         ensureStarted(app)
+        conversationMode = false
         val c = controller ?: return
         val phase = _state.value.phase
         if (phase == VoicePhase.PLAYING) {
@@ -93,7 +125,40 @@ object VoiceRuntime {
         c.startQuickCommand()
     }
 
+    /**
+     * In-conversation voice input (separate module from the assistant):
+     * tap the composer mic -> record -> live partial transcript appears in the
+     * composer field -> final text becomes an editable draft, not a VoiceAgent chat.
+     */
+    fun startConversationInput(context: Context, sessionId: String) {
+        val app = context.applicationContext
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Handler(Looper.getMainLooper()).post { startConversationInput(app, sessionId) }
+            return
+        }
+        ensureStarted(app)
+        val c = controller ?: return
+        val phase = _state.value.phase
+        if (conversationMode && (phase == VoicePhase.CONNECTING || phase == VoicePhase.RECORDING || phase == VoicePhase.WAITING)) {
+            // Tapping the mic again while listening ends the utterance early.
+            c.stop()
+            return
+        }
+        if (phase == VoicePhase.PLAYING) {
+            c.cancelForInterrupt()
+        } else if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) {
+            return
+        }
+        conversationMode = true
+        WakeWordBus.voiceActive = true
+        val state = VoiceUiState(phase = VoicePhase.CONNECTING, label = "语音输入：连接…", conversation = true)
+        _state.value = state
+        VoiceOverlayController.onVoiceState(state)
+        c.startConversationInput(sessionId)
+    }
+
     fun startPushToTalk(sessionId: String) {
+        conversationMode = false
         controller?.start(sessionId)
     }
 
@@ -108,6 +173,7 @@ object VoiceRuntime {
             return
         }
         controller?.cancelForInterrupt()
+        conversationMode = false
         val idle = VoiceUiState()
         audioLevel = 0f
         _state.value = idle

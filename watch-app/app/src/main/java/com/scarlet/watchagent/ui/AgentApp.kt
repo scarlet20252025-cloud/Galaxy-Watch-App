@@ -2,11 +2,19 @@ package com.scarlet.watchagent.ui
 
 import android.Manifest
 import android.content.ClipData
+import android.media.AudioManager
+import android.os.BatteryManager
+import org.json.JSONArray
+import org.json.JSONObject
 import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -142,9 +150,14 @@ fun AgentApp() {
         )
     }
     var pendingQuickVoice by remember { mutableStateOf(false) }
+    var pendingConversationSession by remember { mutableStateOf<String?>(null) }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
-            if (pendingQuickVoice) {
+            val convSession = pendingConversationSession
+            if (convSession != null) {
+                pendingConversationSession = null
+                VoiceRuntime.startConversationInput(context, convSession)
+            } else if (pendingQuickVoice) {
                 pendingQuickVoice = false
                 VoiceRuntime.startQuickVoice(context)
             } else {
@@ -152,6 +165,7 @@ fun AgentApp() {
             }
         } else {
             pendingQuickVoice = false
+            pendingConversationSession = null
             VoiceRuntime.setUiState(
                 VoiceUiState(phase = VoicePhase.ERROR, label = "未授予麦克风权限（请再试一次）"),
             )
@@ -162,6 +176,16 @@ fun AgentApp() {
             VoiceRuntime.startQuickVoice(context)
         } else {
             pendingQuickVoice = true
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    // In-conversation voice input: transcribe only, fills the composer draft.
+    // Completely separate from the assistant orb / VoiceAgent.
+    val startConversationVoice: (String) -> Unit = { sessionId ->
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            VoiceRuntime.startConversationInput(context, sessionId)
+        } else {
+            pendingConversationSession = sessionId
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -206,6 +230,146 @@ fun AgentApp() {
             is Screen.SessionDetail -> client.watchSession(cur.id)
             is Screen.SessionSettings -> client.watchSession(cur.id)
             else -> client.watchSession("")
+        }
+    }
+
+    // Voice assistant sees the current watch/DSH state, so it can answer about
+    // approvals/running tasks/battery and act proactively instead of only chatting.
+    LaunchedEffect(screen, sessions, approvals, currentSessionId, wakeWordEnabled) {
+        val screenName = when (screen) {
+            is Screen.SessionDetail -> "conversation"
+            is Screen.SessionSettings -> "session_settings"
+            Screen.Home -> "home"
+            Screen.Settings -> "settings"
+            Screen.Approvals, is Screen.ApprovalDetail -> "approvals"
+        }
+        val listed = JSONArray()
+        sessions.take(10).forEach { s ->
+            listed.put(
+                JSONObject().put("id", s.id).put("title", s.title)
+                    .put("state", s.state.name.lowercase())
+                    .put("working", s.state == RunState.WORKING || s.state == RunState.WAITING_APPROVAL)
+            )
+        }
+        val bm = context.getSystemService(BatteryManager::class.java)
+        val battery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        val curTitle = sessions.firstOrNull { it.id == currentSessionId }?.title ?: ""
+        VoiceRuntime.watchContext = JSONObject()
+            .put("screen", screenName)
+            .put("session_id", currentSessionId)
+            .put("session_title", curTitle)
+            .put("pending_approvals", approvals.size)
+            .put("running_sessions", sessions.count { it.state == RunState.WORKING || it.state == RunState.WAITING_APPROVAL })
+            .put("wakeword_enabled", wakeWordEnabled)
+            .put("battery", battery)
+            .put("sessions", listed)
+    }
+
+    // Navigate to a session created by the assistant once it appears in the snapshot.
+    LaunchedEffect(store.lastCreatedSession, sessions.size) {
+        val id = store.lastCreatedSession ?: return@LaunchedEffect
+        if (sessions.any { it.id == id }) {
+            currentSessionId = id
+            screen = Screen.SessionDetail(id)
+            store.clearCreatedSession()
+        }
+    }
+
+    // Execute real watch/DSH actions returned by the voice assistant.
+    LaunchedEffect(Unit) {
+        VoiceRuntime.actions.collect { a ->
+            val act = a.optString("action")
+            when (act) {
+                "navigate" -> {
+                    screen = when (a.optString("target")) {
+                        "settings" -> Screen.Settings
+                        "approvals" -> Screen.Approvals
+                        "home" -> { currentSessionId = ""; Screen.Home }
+                        else -> Screen.Home
+                    }
+                }
+                "session_open" -> {
+                    val q = a.optString("target").trim()
+                    val hit = sessions.firstOrNull { it.id == q }
+                        ?: sessions.firstOrNull { it.title.contains(q, ignoreCase = true) }
+                        ?: sessions.firstOrNull { q.isNotBlank() && q.contains(it.title, ignoreCase = true) }
+                    if (hit != null) {
+                        currentSessionId = hit.id
+                        screen = Screen.SessionDetail(hit.id)
+                    }
+                }
+                "session_current" -> {
+                    if (currentSessionId.isNotBlank() && sessions.any { it.id == currentSessionId }) {
+                        screen = Screen.SessionDetail(currentSessionId)
+                    }
+                }
+                "session_settings" -> {
+                    if (currentSessionId.isNotBlank() && sessions.any { it.id == currentSessionId }) {
+                        screen = Screen.SessionSettings(currentSessionId)
+                    }
+                }
+                "session_new" -> client.createSession()
+                "session_cancel" -> {
+                    val id = currentSessionId.takeIf { id -> sessions.any { it.id == id } }
+                        ?: sessions.firstOrNull { it.state == RunState.WORKING || it.state == RunState.WAITING_APPROVAL }?.id
+                    if (!id.isNullOrBlank()) client.cancelSession(id)
+                }
+                "approval_allow", "approval_deny" -> {
+                    val appr = approvals.firstOrNull { it.sessionId == currentSessionId } ?: approvals.firstOrNull()
+                    if (appr != null) {
+                        val decision = if (act == "approval_allow") "allow_once" else "deny"
+                        if (store.connection == ConnectionState.CONNECTED) {
+                            client.sendApproval(appr.id, decision)
+                        }
+                        store.resolveApproval(0L, appr.id, decision)
+                    }
+                }
+                "wakeword_on", "wakeword_off" -> {
+                    val on = act == "wakeword_on"
+                    wakeWordEnabled = on
+                    context.getSharedPreferences(WakeWordService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                        .edit().putBoolean(WakeWordService.PREF_WAKE_WORD, on).apply()
+                    if (on) {
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                            runCatching { WakeWordService.start(context) }
+                                .onFailure { VoiceRuntime.setUiState(VoiceUiState(phase = VoicePhase.ERROR, label = "无法开启语音唤醒：${it.message}")) }
+                        } else {
+                            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    } else {
+                        WakeWordService.stop(context)
+                    }
+                }
+                "volume_up", "volume_down", "volume_set" -> {
+                    val am = context.getSystemService(AudioManager::class.java)
+                    if (am != null) {
+                        when (act) {
+                            "volume_up" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
+                            "volume_down" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
+                            else -> {
+                                val pct = a.optString("target").toIntOrNull()?.coerceIn(0, 100) ?: 50
+                                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                am.setStreamVolume(AudioManager.STREAM_MUSIC, (max * pct + 50) / 100, 0)
+                            }
+                        }
+                    }
+                }
+                "prompt_current" -> {
+                    val text = a.optString("text").trim()
+                    if (text.isNotBlank()) {
+                        val id = currentSessionId.ifBlank { sessions.firstOrNull()?.id ?: "" }
+                        if (id.isNotBlank() && store.connection == ConnectionState.CONNECTED) {
+                            val msgId = client.sendPrompt(id, text)
+                            if (msgId.isNotBlank()) {
+                                store.addLocalMessage(msgId, id, text)
+                                currentSessionId = id
+                                screen = Screen.SessionDetail(id)
+                            }
+                        }
+                    }
+                }
+                "voice_close" -> VoiceRuntime.cancel()
+            }
         }
     }
 
@@ -289,8 +453,12 @@ fun AgentApp() {
                         capabilities = store.capabilities,
                         onLoadOlder = { client.requestHistory(current.id, session.beforeSeq) },
                         onStopSession = { client.cancelSession(current.id) },
-                        onQuickVoice = startQuickVoice,
-                        onBack = { screen = Screen.Home },
+                        onVoiceInput = { startConversationVoice(session.id) },
+                        voiceState = voiceState,
+                        onBack = {
+                            if (voiceState.conversation && voiceState.phase != VoicePhase.IDLE) VoiceRuntime.stop()
+                            screen = Screen.Home
+                        },
                         onOpenApprovals = { screen = Screen.Approvals },
                         onOpenSettings = { screen = Screen.SessionSettings(session.id) },
                         onQuickPrompt = { text ->
@@ -361,7 +529,7 @@ fun AgentApp() {
         // (the WindowManager overlay covers all apps when permission exists).
         if (!Settings.canDrawOverlays(context)) {
             AnimatedVisibility(
-                visible = voiceState.phase != VoicePhase.IDLE,
+                visible = voiceState.phase != VoicePhase.IDLE && !voiceState.conversation,
                 enter = fadeIn(tween(220)),
                 exit = fadeOut(tween(280)),
                 modifier = Modifier.fillMaxSize(),
@@ -657,13 +825,34 @@ private fun SessionDetailScreen(
     capabilities: AgentCapabilities,
     onLoadOlder: () -> Unit,
     onStopSession: () -> Unit,
-    onQuickVoice: () -> Unit,
+    onVoiceInput: () -> Unit,
+    voiceState: VoiceUiState,
     onBack: () -> Unit,
     onOpenApprovals: () -> Unit,
     onOpenSettings: () -> Unit,
     onQuickPrompt: (String) -> Unit,
 ) {
     var draft by remember { mutableStateOf("") }
+    val conversationListening = voiceState.conversation && (
+        voiceState.phase == VoicePhase.CONNECTING ||
+            voiceState.phase == VoicePhase.RECORDING ||
+            voiceState.phase == VoicePhase.WAITING
+        )
+    LaunchedEffect(Unit) {
+        VoiceRuntime.conversationDraft.collect { text ->
+            if (text.isNotBlank()) {
+                draft = if (draft.isBlank()) text else draft.trimEnd() + " " + text
+            }
+        }
+    }
+    // The composer grows upward as text wraps (up to 4 lines). Reserve matching
+    // bottom content padding so the last message stays reachable above it.
+    val composerExpanded = draft.length > 14 || draft.contains('\n') || conversationListening
+    val composerExtra by animateDpAsState(
+        targetValue = if (composerExpanded) 56.dp else 0.dp,
+        animationSpec = tween(200, easing = FastOutSlowInEasing),
+        label = "composerExtra",
+    )
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val m = watchMetrics()
@@ -716,7 +905,7 @@ private fun SessionDetailScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(
                 top = m.headerTop + m.headerButton + 10.dp,
-                bottom = m.composerHeight + 10.dp,
+                bottom = m.composerHeight + composerExtra + 10.dp,
             ),
         ) {
             item {
@@ -815,7 +1004,7 @@ private fun SessionDetailScreen(
         )
         if (!follow && !isAtBottom) {
             Row(
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = m.composerHeight + 1.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = m.composerHeight + composerExtra + 1.dp),
                 horizontalArrangement = Arrangement.Center,
             ) {
                 Box(
@@ -836,7 +1025,7 @@ private fun SessionDetailScreen(
             }
         }
         Box(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(m.composerHeight + 2.dp)
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(m.composerHeight + composerExtra + 2.dp)
                 .background(
                     Brush.verticalGradient(
                         0f to Color.Transparent,
@@ -846,56 +1035,93 @@ private fun SessionDetailScreen(
                     ),
                 ),
         )
-        Row(
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = m.composerHeight - m.button)
-                .width(m.composerWidth).height(m.button)
-                .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xFF102535))
-                .border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(22.dp))
-                .padding(start = 12.dp, end = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        val composerBorder by animateColorAsState(
+            if (conversationListening) Accent.copy(alpha = 0.85f) else WatchColors.SurfaceBorder,
+            animationSpec = tween(180), label = "composerBorder",
+        )
+        val micBg by animateColorAsState(
+            if (conversationListening) Accent else Color.Transparent,
+            animationSpec = tween(180), label = "micBg",
+        )
+        Column(
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .padding(bottom = m.composerBottomGap)
+                .width(m.composerWidth)
+                .animateContentSize(animationSpec = tween(200, easing = FastOutSlowInEasing))
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color(0xEE102535))
+                .border(1.dp, composerBorder, RoundedCornerShape(24.dp))
+                .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 7.dp),
         ) {
+            val liveText = if (conversationListening) voiceState.transcript.orEmpty() else draft
             BasicTextField(
-                value = draft,
-                onValueChange = { draft = it },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp),
+                value = liveText,
+                onValueChange = { newText ->
+                    // Never block the native IME: if the user starts typing while
+                    // conversation voice input is listening, end voice input and
+                    // keep the typed text.
+                    if (conversationListening) VoiceRuntime.stop()
+                    draft = newText
+                },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = false,
+                maxLines = 4,
+                textStyle = TextStyle(color = TextPrimary, fontSize = 13.5.sp, lineHeight = 18.sp),
                 cursorBrush = SolidColor(Accent),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = {
-                    val text = draft.trim()
-                    if (text.isNotEmpty() && connected) { onQuickPrompt(text); draft = "" }
-                }),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                 decorationBox = { inner ->
                     Box(contentAlignment = Alignment.CenterStart) {
-                        if (draft.isEmpty()) Text("发消息…", color = TextMuted, fontSize = 12.sp)
+                        if (liveText.isEmpty()) {
+                            Text(if (conversationListening) "语音输入…" else "发消息…", color = TextMuted, fontSize = 12.5.sp)
+                        }
                         inner()
                     }
                 },
             )
-            Box(
-                modifier = Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onQuickVoice),
-                contentAlignment = Alignment.Center,
+            Spacer(Modifier.height(5.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                MicGlyph(Modifier.size(17.dp), Accent)
-            }
-            val sendEnabled = if (working) connected && canStop else connected && draft.isNotBlank()
-            Box(
-                modifier = Modifier.size(32.dp).clip(CircleShape)
-                    .background(if (sendEnabled) Accent else AccentDim.copy(alpha = 0.6f))
-                    .clickable(enabled = sendEnabled) {
-                        if (working) onStopSession() else {
-                            val text = draft.trim()
-                            if (text.isNotEmpty()) { onQuickPrompt(text); draft = "" }
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (working) {
-                    Box(Modifier.size(10.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF061117)))
-                } else {
-                    GlyphIcon("send", Color(0xFF061117), Modifier.size(15.dp), "发送")
+                if (conversationListening) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(Accent))
+                    Spacer(Modifier.width(5.dp))
+                    Text("语音输入中…", color = Accent, fontSize = 10.sp)
+                }
+                Spacer(Modifier.weight(1f))
+                Box(
+                    modifier = Modifier.size(30.dp).clip(CircleShape).background(micBg)
+                        .clickable(onClick = onVoiceInput),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (conversationListening) {
+                        Box(Modifier.size(9.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF061117)))
+                    } else {
+                        MicGlyph(Modifier.size(16.dp), Accent)
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                val sendEnabled = if (working) connected && canStop else connected && draft.isNotBlank()
+                val sendBg by animateColorAsState(
+                    if (sendEnabled) Accent else AccentDim.copy(alpha = 0.6f),
+                    animationSpec = tween(180), label = "sendBg",
+                )
+                Box(
+                    modifier = Modifier.size(30.dp).clip(CircleShape)
+                        .background(sendBg)
+                        .clickable(enabled = sendEnabled) {
+                            if (working) onStopSession() else {
+                                val text = draft.trim()
+                                if (text.isNotEmpty()) { onQuickPrompt(text); draft = "" }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (working) {
+                        Box(Modifier.size(9.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF061117)))
+                    } else {
+                        GlyphIcon("send", Color(0xFF061117), Modifier.size(14.dp), "发送")
+                    }
                 }
             }
         }

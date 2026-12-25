@@ -23,6 +23,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from voice_actions import parse_fast_command, ALLOWED_ACTIONS
 
 DEFAULT_BASE_URL = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
 DEFAULT_MODEL = "deepseek-v4.1-flash-1214"
@@ -41,7 +42,7 @@ _WEATHER_CODES = {
     95: "雷阵雨", 96: "雷阵雨伴冰雹", 99: "强雷阵雨伴冰雹",
 }
 
-_SYSTEM_PROMPT = """你是手表上的语音助手。请用自然、口语化的简体中文回答，尽量简短（通常 1-3 句，不超过 80 字），不要使用 Markdown、列表、标题或表情符号；数字和单位用口语读法。需要实时天气或准确日期/时间时可以调用工具，其余问题直接回答。不要声称自己是 DSH 或某个会话。如果用户的话不完整、信息不足、可能被误识别，或者你想向用户追问/确认，请先调用 request_follow_up 工具，再提出你的问题；这样手表会在你回答完后自动继续聆听用户的输入。不需要追问时不要调用该工具。"""
+_SYSTEM_PROMPT = """你是手表上的语音助手，也是这块手表和 DSH 会话的语音控制器。请用自然、口语化的简体中文回答，尽量简短（通常 1-3 句，不超过 80 字），不要使用 Markdown、列表、标题或表情符号；数字和单位用口语读法。需要实时天气或准确日期/时间时可调用工具。不要声称自己是 DSH。你不仅会聊天，还能通过 watch_action 工具真正操作手表：navigate（target=home/settings/approvals）、session_open（target=会话标题或关键词）、session_current、session_new、session_cancel、session_settings、approval_allow、approval_deny、wakeword_on、wakeword_off、volume_up、volume_down、volume_set（target=0到100）、prompt_current（text=要发到当前会话的内容）、voice_close。用户表达操作意图时要主动直接调用 watch_action，并简短确认；看到状态中有待审批或运行中任务时主动提醒；信息不足可调用 request_follow_up。不要编造未提供的会话、审批或电量信息。"""
 
 
 def load_api_key(credentials_path: str | None = None, key_name: str = DEFAULT_KEY_NAME,
@@ -77,6 +78,8 @@ class VoiceAgent:
         self.max_history = max(0, int(max_history))
         self._log_sink = log
         self.history: list[dict] = []
+        self._pending_action = None
+        self._turn_context = {}
 
     def log(self, *args):
         try:
@@ -120,6 +123,26 @@ class VoiceAgent:
                             "reason": {"type": "string", "description": "为什么需要继续聆听（可选）"},
                         },
                         "required": [],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "watch_action",
+                    "description": "在手表上执行真实操作：导航、打开/新建/停止会话、允许或拒绝审批、开关语音唤醒、调音量、向当前 DSH 会话发送消息等。用户要求操作时调用。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "action": {
+                                "type": "string",
+                                "enum": sorted(ALLOWED_ACTIONS),
+                                "description": "要执行的操作",
+                            },
+                            "target": {"type": "string", "description": "navigate 的目标(home/settings/approvals)、session_open 的标题关键词、volume_set 的百分比等"},
+                            "text": {"type": "string", "description": "prompt_current 要发送的消息内容"},
+                        },
+                        "required": ["action"],
                     },
                 },
             },
@@ -197,6 +220,25 @@ class VoiceAgent:
             return self._get_weather(str(arguments.get("city") or ""))
         if name == "request_follow_up":
             return "已开启语音继续聆听；请在回复中直接向用户提出追问。"
+        if name == "watch_action":
+            action = str(arguments.get("action") or "").strip()
+            if action not in ALLOWED_ACTIONS:
+                return "不支持的操作：%s" % action
+            act = {"action": action}
+            target = str(arguments.get("target") or "").strip()
+            body = str(arguments.get("text") or "").strip()
+            if target:
+                act["target"] = target
+            if body:
+                act["text"] = body
+            if action == "session_open" and not target:
+                return "需要告诉我要打开的会话标题或关键词。"
+            if action == "prompt_current" and not body:
+                return "需要提供要发送给当前会话的内容。"
+            if action in ("approval_allow", "approval_deny") and int(self._turn_context.get("pending_approvals") or 0) <= 0:
+                return "当前没有待审批的事项，不需要调用允许或拒绝。"
+            self._pending_action = act
+            return "已记录手表操作 %s，手表会在本轮回复后执行；请简短向用户确认。" % action
         return "未知工具：%s" % name
 
     @staticmethod
@@ -262,34 +304,57 @@ class VoiceAgent:
         return text
 
     def reply_ex(self, transcript: str, session_id: str = "") -> tuple[str, bool]:
-        """Return (answer, follow_up). follow_up asks the watch to listen again.
+        """Backward-compatible wrapper returning (answer, follow_up)."""
+        answer, follow_up, _action = self.reply_with_action(transcript, session_id)
+        return answer, follow_up
 
-        Explicit model control: the model can call the ``request_follow_up``
-        tool. As a safety net, a final question (?.?. or common follow-up cues)
-        also keeps the microphone open without a new wake word.
+    def reply_with_action(self, transcript: str, session_id: str = "", context: dict | None = None) -> tuple[str, bool, dict | None]:
+        """Return (answer, follow_up, action_or_None).
+
+        Common control commands are parsed locally (fast path, no LLM call).
+        Other requests go to the LLM with a watch_action tool; the watch state
+        context is injected into the system prompt so the assistant can answer
+        about approvals/sessions/battery and act proactively.
         """
         text = (transcript or "").strip()
+        self._pending_action = None
+        self._turn_context = context if isinstance(context, dict) else {}
         if not text:
-            return "我没有听清，请再说一次。", False
+            return "我没有听清，请再说一次。", False, None
         t_start = time.monotonic()
         if any(k in text for k in ("清空对话", "重新开始", "忘掉之前", "新话题", "清空记忆")):
             self.history = []
-            return "好的，我们重新开始。", False
+            return "好的，我们重新开始。", False, None
+        fast = parse_fast_command(text, self._turn_context)
+        if fast is not None:
+            answer, action = fast
+            self.log("VoiceAgent fast-command: %r -> action=%s" % (text, action))
+            self.history.append({"role": "user", "content": text})
+            self.history.append({"role": "assistant", "content": answer})
+            self._trim_history()
+            return answer, False, action
         if not self.api_key:
-            return "语音助手还没有配置模型密钥，请检查 VOICE_AGENT_API_KEY。", False
+            return "语音助手还没有配置模型密钥，请检查 VOICE_AGENT_API_KEY。", False, None
         tools = self._tool_schemas()
+        context_text = ""
+        if self._turn_context:
+            try:
+                context_text = json.dumps(self._turn_context, ensure_ascii=False)
+            except Exception:
+                context_text = str(self._turn_context)
+        system = _SYSTEM_PROMPT + " 当前本地时间：" + self._current_time_text() + "。"
+        if context_text:
+            system += " 当前手表状态（JSON）：" + context_text + "。请结合状态回答；如有待审批或运行中任务，可在回答里主动提醒用户。"
         messages: list[dict] = [
-            {"role": "system", "content": _SYSTEM_PROMPT + " 当前本地时间：" + self._current_time_text() + "。"},
+            {"role": "system", "content": system},
         ] + list(self.history) + [{"role": "user", "content": text}]
         llm_calls = 0
         tool_time = 0.0
         follow_up = False
         try:
-            for _ in range(3):
-                t_llm = time.monotonic()
+            for _ in range(4):
                 msg = self._call_llm(messages, tools)
                 llm_calls += 1
-                _t_llm_elapsed = time.monotonic() - t_llm
                 tool_calls = msg.get("tool_calls") or []
                 if tool_calls:
                     messages.append({
@@ -310,7 +375,7 @@ class VoiceAgent:
                         tool_time += time.monotonic() - t_tool
                         if name == "request_follow_up":
                             follow_up = True
-                        self.log("VoiceAgent tool: %s(%.60s) -> %.100s [%.2fs]" % (
+                        self.log("VoiceAgent tool: %s(%.70s) -> %.100s [%.2fs]" % (
                             name, json.dumps(args, ensure_ascii=False), result, time.monotonic() - t_tool))
                         messages.append({
                             "role": "tool",
@@ -325,15 +390,16 @@ class VoiceAgent:
                 self.history.append({"role": "user", "content": text})
                 self.history.append({"role": "assistant", "content": answer})
                 self._trim_history()
-                self.log("VoiceAgent timing: total=%.2fs llm_calls=%d tool_time=%.2fs reply_len=%d follow_up=%s" % (
-                    time.monotonic() - t_start, llm_calls, tool_time, len(answer), follow_up))
-                return answer, follow_up
+                action = self._pending_action
+                self._pending_action = None
+                self.log("VoiceAgent timing: total=%.2fs llm_calls=%d tool_time=%.2fs reply_len=%d follow_up=%s action=%s" % (
+                    time.monotonic() - t_start, llm_calls, tool_time, len(answer), follow_up, action))
+                return answer, follow_up, action
             self.log("VoiceAgent: tool loop exceeded; returning fallback")
-            return "这个问题我想得有点久，请换个说法再试一次。", False
+            return "这个问题我想得有点久，请换个说法再试一次。", False, None
         except Exception as e:
             self.log("VoiceAgent error: %s: %s" % (type(e).__name__, str(e)[:200]))
-            return "语音助手暂时出错了，请稍后再试。", False
-
+            return "语音助手暂时出错了，请稍后再试。", False, None
 
 def main():
     import argparse

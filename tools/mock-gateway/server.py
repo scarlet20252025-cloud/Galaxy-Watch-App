@@ -537,6 +537,8 @@ class Gateway:
         voice_buffer = bytearray()
         turn_id = None
         voice_session_id = ""
+        voice_turn_mode = "assistant"
+        voice_context = {}
         partial_task = None
         partial_stop = None
         while True:
@@ -560,6 +562,8 @@ class Gateway:
                     voice_buffer.clear()
                     turn_id = obj.get("turn_id")
                     voice_session_id = obj.get("session_id") or ""
+                    voice_turn_mode = str(obj.get("mode") or "assistant")
+                    voice_context = obj.get("context") if isinstance(obj.get("context"), dict) else {}
                     await self.send(writer, {"v": 1, "type": "voice.ready", "turn_id": turn_id})
                     if self.voice_mode == "tts" and self.sensevoice is not None:
                         partial_stop = asyncio.Event()
@@ -585,6 +589,14 @@ class Gateway:
                         else:
                             transcript, engine = transcribe(bytes(voice_buffer), self.vosk_model)
                         t_asr = time.monotonic()
+                        if voice_turn_mode == "transcribe":
+                            usable = is_usable_transcript(transcript, engine)
+                            final_text = transcript.strip() if usable else ""
+                            log("voice transcribe-only mode asr=%s transcript=%r usable=%s asr_s=%.2fs" % (
+                                engine, transcript, usable, t_asr - t_voice))
+                            await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t, "text": final_text})
+                            await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t, "mode": "transcribe"})
+                            continue
                         if self.voice_agent is not None:
                             # Standalone direct-LLM voice agent: independent of DSH
                             # sessions/relay; own memory and tools. Never writes to DSH.
@@ -595,19 +607,27 @@ class Gateway:
                                     log("voice wake prefix stripped: %r -> %r" % (transcript, stripped))
                                 transcript = stripped
                                 t_agent0 = time.monotonic()
-                                reply_text, follow_up = await asyncio.to_thread(
-                                    self.voice_agent.reply_ex, transcript, voice_session_id)
+                                voice_action = None
+                                if hasattr(self.voice_agent, "reply_with_action"):
+                                    reply_text, follow_up, voice_action = await asyncio.to_thread(
+                                        self.voice_agent.reply_with_action, transcript, voice_session_id, voice_context)
+                                else:
+                                    reply_text, follow_up = await asyncio.to_thread(
+                                        self.voice_agent.reply_ex, transcript, voice_session_id)
                                 t_agent1 = time.monotonic()
-                                log("voice pipeline standalone transcript=%r reply=%r follow_up=%s" % (
-                                    transcript, reply_text, follow_up))
+                                log("voice pipeline standalone transcript=%r reply=%r follow_up=%s action=%s" % (
+                                    transcript, reply_text, follow_up, voice_action))
                                 log("voice timing standalone wall=%s asr=%.2fs agent=%.2fs end_to_reply=%.2fs" % (
                                     time.strftime("%H:%M:%S"), t_asr - t_voice,
                                     t_agent1 - t_agent0, t_agent1 - t_voice))
                                 await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t, "text": transcript})
-                                await self.send(writer, {
+                                reply_payload = {
                                     "v": 1, "type": "voice.reply", "turn_id": t,
                                     "text": reply_text, "follow_up": bool(follow_up),
-                                })
+                                }
+                                if voice_action:
+                                    reply_payload["action"] = voice_action
+                                await self.send(writer, reply_payload)
                                 pcm = b""
                                 t_tts0 = time.monotonic()
                                 if self.tts_backend != "none":

@@ -39,8 +39,15 @@ object VoiceOverlayController {
     }
 
     private fun handle(state: VoiceUiState) {
-        currentPhase = state.phase
         val ctx = appContext ?: return
+        if (state.conversation) {
+            // Conversation voice input is an inline composer module; it must never
+            // show the assistant orb. Hide any leftover assistant overlay.
+            currentPhase = VoicePhase.IDLE
+            if (orbView != null) hideAnimated()
+            return
+        }
+        currentPhase = state.phase
         if (!Settings.canDrawOverlays(ctx)) {
             // In-app Compose orb fallback will handle it while app is visible.
             return

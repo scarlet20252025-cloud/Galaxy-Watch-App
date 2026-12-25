@@ -28,6 +28,7 @@ data class WatchMetrics(
     val composerWidth: Dp,
     val modelWidth: Dp,
     val composerHeight: Dp,
+    val composerBottomGap: Dp,
     val pageSide: Dp,
     val pageTop: Dp,
     val pageBottom: Dp,
@@ -42,11 +43,12 @@ fun watchMetrics(): WatchMetrics {
     val scale = (w / 240f).coerceIn(0.8f, 1.3f)
     fun sz(dp: Float): Float = dp * scale
     val button = max(sz(36f), 36f)
-    val headerButton = max(sz(32f), 32f)
+    // Larger, well-inset top buttons: easier to tap and not squeezed against the bezel.
+    val headerButton = max(sz(40f), 40f)
     val radius = min(w, h) / 2f - 4f
-    val headerHalf = headerButton + sz(48f) / 2f
+    val headerHalf = headerButton + sz(52f) / 2f
     val headerTop = if (round) {
-        max(sz(22f), (h / 2f - sqrt((radius * radius - headerHalf * headerHalf).coerceAtLeast(0f))).roundToInt().toFloat())
+        max(sz(24f), (h / 2f - sqrt((radius * radius - headerHalf * headerHalf).coerceAtLeast(0f))).roundToInt().toFloat())
     } else {
         sz(18f)
     }
@@ -64,14 +66,18 @@ fun watchMetrics(): WatchMetrics {
         sz(24f)
     }
     val headerInset = max(circleInset, insetForBand(headerTop, headerTop + headerButton) - sz(10f))
-    val gap = sz(1f)
-    val inputHeight = button
-    // The input row itself must sit above the curved bottom bezel. Even without
-    // a model footer, leaving ~40dp below the row is what keeps the composer
-    // wide enough (circle chord) and stops the mic/send buttons being clipped.
-    val bottomGap = sz(36f)
+    // Dynamic multi-line composer: collapsed height is the minimum (one line of
+    // text + a compact button row); it stretches upward as text wraps to 4 lines.
+    val composerPad = sz(8f)
+    val composerFieldMin = sz(22f)
+    val composerBarH = sz(32f)
+    val composerInternalGap = sz(6f)
+    val composerCollapsedH = composerPad * 2f + composerFieldMin + composerInternalGap + composerBarH
+    // The composer must sit above the curved bottom bezel; keep enough bottom
+    // room for the chord width to stay comfortable and for the bezel not to clip.
+    val bottomGap = sz(38f)
     val inputBottom = h - bottomGap
-    val composerWidth = min(sz(176f), w - 2f * insetForBand(inputBottom - inputHeight, inputBottom))
+    val composerWidth = min(sz(180f), w - 2f * insetForBand(inputBottom - composerCollapsedH, inputBottom))
     val modelWidth = sz(80f)
     return WatchMetrics(
         isRound = round,
@@ -81,7 +87,8 @@ fun watchMetrics(): WatchMetrics {
         headerTop = headerTop.dp,
         composerWidth = composerWidth.dp,
         modelWidth = modelWidth.dp,
-        composerHeight = (gap + inputHeight + bottomGap).dp,
+        composerHeight = (composerCollapsedH + bottomGap).dp,
+        composerBottomGap = bottomGap.dp,
         pageSide = sz(24f).dp,
         pageTop = headerTop.dp,
         pageBottom = sz(24f).dp,

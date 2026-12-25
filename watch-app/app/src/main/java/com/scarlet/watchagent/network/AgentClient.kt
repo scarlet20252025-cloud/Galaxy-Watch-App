@@ -144,6 +144,9 @@ class AgentClient(
                 if (ok) {
                     val sid = envelope.payload.optString("session_id", "")
                     store.logDiagnostic("$action ok${if (sid.isNotBlank()) " sid=$sid" else ""}")
+                    if (action == "session.create" && sid.isNotBlank()) {
+                        store.noteCreatedSession(sid)
+                    }
                 } else {
                     val err = envelope.payload.optString("error", "unknown")
                     store.setError("$action: $err")

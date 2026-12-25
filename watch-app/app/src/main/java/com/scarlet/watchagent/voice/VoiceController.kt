@@ -30,6 +30,9 @@ data class VoiceUiState(
     val label: String = "按住说话（16k PCM）",
     val transcript: String? = null,
     val reply: String? = null,
+    /** True for the in-conversation "voice input" (transcribe-only) module, which
+     * is deliberately separate from the wake-word/quick-voice assistant orb. */
+    val conversation: Boolean = false,
 )
 
 /**
@@ -39,6 +42,8 @@ data class VoiceUiState(
 class VoiceController(
     private val context: Context,
     private val onState: (VoiceUiState) -> Unit,
+    private val onFinalTranscript: ((String) -> Unit)? = null,
+    private val onVoiceAction: ((JSONObject) -> Unit)? = null,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder()
@@ -83,6 +88,7 @@ class VoiceController(
     @Volatile private var followUpMode = false
     @Volatile private var followUpCount = 0
     @Volatile private var turnCancelled = false
+    @Volatile private var transcriptOnly = false
     // Server-side TTS playback + early command listening (echo-filtered).
     private val replyPcm = ByteArrayOutputStream()
     @Volatile private var replyPlaying = false
@@ -142,6 +148,7 @@ class VoiceController(
         followUpMode = false
         followUpCount = 0
         turnCancelled = false
+        transcriptOnly = false
         this.sessionId = sessionId
         turnId = UUID.randomUUID().toString()
         post(VoiceUiState(phase = VoicePhase.CONNECTING, label = "连接语音…", transcript = null, reply = null))
@@ -168,6 +175,7 @@ class VoiceController(
         followUpMode = false
         followUpCount = 0
         turnCancelled = false
+        transcriptOnly = false
         lastTranscript = null
         lastReply = null
         silentAfterPlayback = false
@@ -206,6 +214,7 @@ class VoiceController(
         followUpMode = false
         followUpCount = 0
         turnCancelled = false
+        transcriptOnly = false
         lastTranscript = null
         lastReply = null
         silentAfterPlayback = false
@@ -221,6 +230,40 @@ class VoiceController(
             transcript = null,
             reply = null,
         ))
+        openVoiceSocket()
+    }
+
+    /**
+     * In-conversation voice input (DSH session composer): transcribe only.
+     * Never calls the standalone VoiceAgent, never speaks TTS; the final text is
+     * delivered to the session composer as an editable draft.
+     */
+    fun startConversationInput(sessionId: String) {
+        if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) return
+        stopReplyPlayback()
+        stopRequested = false
+        normalClose = false
+        serverDone = false
+        replyDone = true
+        bytesSent = 0
+        commandMode = true
+        speechDetected = false
+        noSpeech = false
+        followUpRequested = false
+        followUpMode = false
+        followUpCount = 0
+        turnCancelled = false
+        transcriptOnly = true
+        lastTranscript = null
+        lastReply = null
+        silentAfterPlayback = false
+        listenAfterPlayback = false
+        suppressBargeInWhilePlaying = false
+        pendingPlaybackPcm = null
+        pendingPlaybackEnv = null
+        this.sessionId = sessionId
+        turnId = UUID.randomUUID().toString()
+        post(VoiceUiState(phase = VoicePhase.CONNECTING, label = "语音输入：连接…", transcript = null, reply = null))
         openVoiceSocket()
     }
 
@@ -310,11 +353,24 @@ class VoiceController(
                     socket?.close(1000, "cancelled")
                 } catch (_: Exception) {
                 }
-                post(VoiceUiState(phase = VoicePhase.IDLE, label = "按住说话（16k PCM）"))
+                post(VoiceUiState(phase = VoicePhase.IDLE, label = if (transcriptOnly) "语音输入已取消" else "按住说话（16k PCM）"))
             }
             VoicePhase.RECORDING -> {
                 stopRequested = true
-                post(VoiceUiState(phase = VoicePhase.WAITING, label = "等待回复…"))
+                post(VoiceUiState(phase = VoicePhase.WAITING, label = if (transcriptOnly) "语音输入：识别中…" else "等待回复…"))
+                if (transcriptOnly) {
+                    // Safety: never leave the conversation composer locked if the
+                    // transcribe-only server answer is lost on the network.
+                    val tid = turnId
+                    main.postDelayed({
+                        if (transcriptOnly && turnId == tid && phase == VoicePhase.WAITING) {
+                            Log.w(TAG, "transcript-only timeout; releasing conversation input")
+                            normalClose = true
+                            try { socket?.close(1000, "timeout") } catch (_: Exception) {}
+                            post(VoiceUiState(phase = VoicePhase.IDLE, label = "语音输入超时", transcript = lastTranscript, reply = null))
+                        }
+                    }, 8000L)
+                }
             }
             else -> Unit
         }
@@ -327,6 +383,11 @@ class VoiceController(
                 webSocket.close(1000, "cancelled")
                 return
             }
+            val ctx = if (transcriptOnly) JSONObject() else try {
+                JSONObject(VoiceRuntime.watchContext?.toString() ?: "{}")
+            } catch (_: Exception) {
+                JSONObject()
+            }
             val start = JSONObject()
                 .put("v", 1)
                 .put("type", "voice.start")
@@ -335,6 +396,8 @@ class VoiceController(
                 .put("format", "pcm16")
                 .put("sample_rate", SAMPLE_RATE)
                 .put("channels", 1)
+                .put("mode", if (transcriptOnly) "transcribe" else "assistant")
+                .put("context", ctx)
                 .toString()
             webSocket.send(start)
             startRecording(webSocket)
@@ -368,7 +431,7 @@ class VoiceController(
                         post(
                             VoiceUiState(
                                 phase = if (phase == VoicePhase.IDLE) VoicePhase.RECORDING else phase,
-                                label = if (followUpMode) "请继续说…" else "请说指令…",
+                                label = if (transcriptOnly) "语音输入…" else if (followUpMode) "请继续说…" else "请说指令…",
                                 transcript = partial,
                                 reply = null,
                             ),
@@ -381,9 +444,9 @@ class VoiceController(
                         onState(
                             VoiceUiState(
                                 phase = phase,
-                                label = if (phase == VoicePhase.WAITING) "等待回复…" else "收到转写",
+                                label = if (transcriptOnly) "语音输入：识别中…" else if (phase == VoicePhase.WAITING) "等待回复…" else "收到转写",
                                 transcript = lastTranscript,
-                                reply = lastReply,
+                                reply = if (transcriptOnly) null else lastReply,
                             ),
                         )
                     }
@@ -391,6 +454,11 @@ class VoiceController(
                 "voice.reply" -> {
                     lastReply = obj.optString("text")
                     followUpRequested = obj.optBoolean("follow_up", false)
+                    val action = obj.optJSONObject("action")
+                    if (action != null) {
+                        Log.i(TAG, "voice action: ${action.toString().take(160)}")
+                        main.post { onVoiceAction?.invoke(action) }
+                    }
                     Log.i(TAG, "voice.reply received follow_up=$followUpRequested: ${(lastReply ?: "").take(40)}")
                     serverDone = false
                     replyDone = false
@@ -406,6 +474,20 @@ class VoiceController(
                     ))
                 }
                 "voice.done" -> {
+                    if (transcriptOnly) {
+                        serverDone = true
+                        normalClose = true
+                        try {
+                            webSocket.close(1000, "done")
+                        } catch (_: Exception) {
+                        }
+                        val text = lastTranscript.orEmpty().trim()
+                        main.post {
+                            if (text.isNotEmpty()) onFinalTranscript?.invoke(text)
+                            onState(VoiceUiState(phase = VoicePhase.IDLE, label = "语音输入完成", transcript = text, reply = null))
+                        }
+                        return
+                    }
                     serverDone = true
                     val pcmLen = synchronized(replyPcm) { replyPcm.size() }
                     if (pcmLen > 0) {
@@ -669,7 +751,7 @@ class VoiceController(
             }
             Log.i(TAG, "command audio source=$source AEC available=$available enabled=$enabled")
         }
-        post(VoiceUiState(phase = VoicePhase.RECORDING, label = if (commandMode) (if (followUpMode) "请继续说…" else "请说指令…") else "● 录音中 0.0s · 松开停止"))
+        post(VoiceUiState(phase = VoicePhase.RECORDING, label = if (transcriptOnly) "语音输入：请说话…" else if (commandMode) (if (followUpMode) "请继续说…" else "请说指令…") else "● 录音中 0.0s · 松开停止"))
         val sileroVad = if (commandMode) ensureVad() else null
         sileroVad?.reset()
         recordThread = Thread {
@@ -916,7 +998,7 @@ class VoiceController(
                                 ),
                             )
                         } else {
-                            post(VoiceUiState(phase = VoicePhase.WAITING, label = "等待回复…", transcript = lastTranscript, reply = lastReply))
+                            post(VoiceUiState(phase = VoicePhase.WAITING, label = if (transcriptOnly) "语音输入：识别中…" else "等待回复…", transcript = lastTranscript, reply = lastReply))
                             try {
                                 webSocket.send(
                                     JSONObject()

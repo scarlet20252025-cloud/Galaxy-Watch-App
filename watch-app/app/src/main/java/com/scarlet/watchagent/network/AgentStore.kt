@@ -50,6 +50,9 @@ class AgentStore(useMockInitially: Boolean = true) {
         private set
     var models by mutableStateOf<List<ModelGroup>>(emptyList())
         private set
+    /** Set by command.result for a just-created session; UI navigates once present. */
+    var lastCreatedSession by mutableStateOf<String?>(null)
+        private set
 
     /** Bounded diagnostic ring (connection / commands / errors, no chat content). */
     val diagnostics = mutableStateListOf<String>()
@@ -61,6 +64,9 @@ class AgentStore(useMockInitially: Boolean = true) {
     }
 
     fun updateModels(value: List<ModelGroup>) { models = value }
+
+    fun noteCreatedSession(id: String) { lastCreatedSession = id }
+    fun clearCreatedSession() { lastCreatedSession = null }
 
     fun setLatency(value: Long) {
         latencyMs = value
