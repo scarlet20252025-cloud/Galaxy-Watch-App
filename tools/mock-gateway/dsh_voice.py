@@ -45,7 +45,7 @@ def _short_error(exc, limit=120):
 
 
 class DshVoiceLoop:
-    def __init__(self, gateway, client, reply_timeout=60.0, poll_interval=1.0, log=print):
+    def __init__(self, gateway, client, reply_timeout=60.0, poll_interval=0.3, log=print):
         self.gateway = gateway
         self.client = client
         self.reply_timeout = max(0.05, float(reply_timeout))
@@ -226,25 +226,35 @@ class DshVoiceLoop:
 
         try:
             try:
+                t_turn = time.monotonic()
                 baseline = self._baseline(sid)
                 if baseline is None:
                     baseline = self._baseline(sid)
                 if baseline is None:
                     self.log("DSH voice: no baseline for", sid, "- not sending")
                     return "无法读取 DSH 会话状态，语音未发送，请稍后再试。"
+                t_base = time.monotonic()
 
                 try:
                     self.client.send_prompt(sid, text)
                 except Exception as e:
                     self.log("DSH voice: send failed:", e)
                     return "发送到 DSH 会话失败：%s" % _short_error(e)
+                t_send = time.monotonic()
 
                 reply = self._wait_for_reply(sid, baseline)
+                t_wait = time.monotonic()
                 if reply is None:
                     self.log("DSH voice: timeout waiting for reply in", sid,
                              "after %.1fs" % self.reply_timeout)
+                    self.log("DSH voice timing wall=%s baseline=%.2fs send=%.2fs wait=%.2fs total=%.2fs polls_interval=%.2fs" % (
+                        time.strftime("%H:%M:%S"), t_base - t_turn, t_send - t_base,
+                        t_wait - t_send, t_wait - t_turn, self.poll_interval))
                     return "已把语音发给 DSH，但 %.0f 秒内没收到助手回复；请稍后在手表会话里查看。" % (
                         self.reply_timeout)
+                self.log("DSH voice timing wall=%s baseline=%.2fs send=%.2fs wait=%.2fs total=%.2fs reply_len=%d polls_interval=%.2fs" % (
+                    time.strftime("%H:%M:%S"), t_base - t_turn, t_send - t_base,
+                    t_wait - t_send, t_wait - t_turn, len(reply), self.poll_interval))
                 return reply
             except Exception as e:
                 self.log("DSH voice: unexpected error:", e)

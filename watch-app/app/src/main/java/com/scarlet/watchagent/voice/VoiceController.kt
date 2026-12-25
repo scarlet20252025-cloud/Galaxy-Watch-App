@@ -218,12 +218,14 @@ class VoiceController(
                 }
                 "voice.reply" -> {
                     lastReply = obj.optString("text")
+                    Log.i(TAG, "voice.reply received: ${(lastReply ?: "").take(40)}")
                     serverDone = false
                     replyDone = false
                     // Text is synthesized locally on the watch (Sherpa-ONNX TTS engine),
-                    // no PC-side TTS and no server PCM dependency. Keep the turn active
-                    // until the utterance finishes so the KWS mic stays paused.
-                    localTts.speak(lastReply ?: "", onComplete = {
+                    // no PC-side TTS and no server PCM dependency. Strip Markdown so
+                    // "**", backticks and bullets are not read aloud. Keep the turn
+                    // active until the utterance finishes so the KWS mic stays paused.
+                    localTts.speak(toSpeechText(lastReply ?: ""), onComplete = {
                         replyDone = true
                         main.post { finishIfDone() }
                     })
@@ -332,6 +334,7 @@ class VoiceController(
             val captureStart = System.currentTimeMillis()
             var speechStartAt = 0L
             var lastVoiceAt = 0L
+            var vadDebugTick = 0
             try {
                 while (!stopRequested) {
                     val n = recorder.read(buffer, 0, buffer.size)
@@ -340,6 +343,10 @@ class VoiceController(
                     val now = System.currentTimeMillis()
                     if (commandMode) {
                         val rms = rms16(chunk, n)
+                        if (++vadDebugTick >= 10) {
+                            vadDebugTick = 0
+                            Log.d(TAG, "vad rms=%.0f speech=%b".format(rms, speechDetected))
+                        }
                         if (!speechDetected) {
                             preRoll.addLast(chunk)
                             while (preRoll.size > PREROLL_CHUNKS) preRoll.removeFirst()
@@ -365,11 +372,11 @@ class VoiceController(
                             if (rms >= KEEP_RMS) lastVoiceAt = now
                             val silence = now - lastVoiceAt
                             if (silence >= SILENCE_END_MS) {
-                                Log.i(TAG, "command endpoint: silence=%d ms bytes=%d".format(silence, bytesSent))
+                                Log.i(TAG, "command endpoint: silence=%d ms bytes=%d last_rms=%.0f".format(silence, bytesSent, rms))
                                 break
                             }
                             if (now - speechStartAt >= MAX_COMMAND_MS) {
-                                Log.i(TAG, "command endpoint: max duration bytes=%d".format(bytesSent))
+                                Log.i(TAG, "command endpoint: max duration bytes=%d last_rms=%.0f".format(bytesSent, rms))
                                 break
                             }
                             if (now - lastUpdate >= 300) {
@@ -460,6 +467,14 @@ class VoiceController(
                 }
             }
         }.apply { start() }
+    }
+
+    private fun toSpeechText(raw: String): String {
+        var s = raw.replace(Regex("```[\\s\\S]*?```"), " 代码已显示在屏幕上。")
+        s = s.replace(Regex("\\[([^\\]]+)\\]\\([^)]+\\)"), "$1")
+        s = s.replace(Regex("[*`#>_~]"), "")
+        s = s.replace(Regex("(?m)^\\s*[-+]\\s+"), "")
+        return s.replace(Regex("\\s+"), " ").trim()
     }
 
     private fun rms16(data: ByteArray, len: Int): Double {
@@ -570,11 +585,11 @@ class VoiceController(
         private const val CHUNK_BYTES = 3200 // 100 ms of 16 kHz mono PCM16
         private const val MIN_VOICE_BYTES = SAMPLE_RATE * 2 * 3 / 10 // ignore < 0.3 s accidental presses
         private const val WAKE_PROMPT = "我在，请说。"
-        private const val ONSET_RMS = 450.0
-        private const val KEEP_RMS = 220.0
+        private const val ONSET_RMS = 550.0
+        private const val KEEP_RMS = 320.0
         private const val PREROLL_CHUNKS = 3
-        private const val NO_SPEECH_TIMEOUT_MS = 6000L
-        private const val SILENCE_END_MS = 900L
-        private const val MAX_COMMAND_MS = 12000L
+        private const val NO_SPEECH_TIMEOUT_MS = 5000L
+        private const val SILENCE_END_MS = 650L
+        private const val MAX_COMMAND_MS = 8000L
     }
 }

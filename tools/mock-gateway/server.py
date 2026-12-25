@@ -87,7 +87,7 @@ class Gateway:
     def __init__(self, voice_mode="tts", vosk_model="", llm_url="", llm_model="gpt-4o-mini", llm_api_key="",
                  tts_backend="sapi", coopanion_runtime="", dsh_relay="", dsh_token="", dsh_token_file="",
                  dsh_code="", dsh_session_limit=8, dsh_poll_seconds=3.0,
-                 dsh_reply_timeout=60.0, dsh_reply_poll=1.0):
+                 dsh_reply_timeout=60.0, dsh_reply_poll=0.3):
         self.dsh_relay = dsh_relay
         self.dsh = None
         self.dsh_voice = None
@@ -286,9 +286,11 @@ class Gateway:
                     t = obj.get("turn_id") or turn_id
                     n = len(voice_buffer)
                     dur = n / 32000.0
+                    t_voice = time.monotonic()
                     log("voice.end bytes=%d duration=%.2fs" % (n, dur))
                     if self.voice_mode == "tts":
                         transcript, engine = transcribe(bytes(voice_buffer), self.vosk_model)
+                        t_asr = time.monotonic()
                         if self.dsh_voice is not None:
                             # Real DSH mode: send the transcript to the mapped DSH
                             # session, wait for a fresh assistant message, and
@@ -297,20 +299,31 @@ class Gateway:
                             if is_usable_transcript(transcript, engine):
                                 reply_text = await asyncio.to_thread(
                                     self.dsh_voice.turn, voice_session_id, transcript)
+                                t_dsh = time.monotonic()
                                 log("voice pipeline dsh=1 asr=%s transcript=%r reply=%r" % (
                                     engine, transcript, reply_text))
-                                try:
-                                    await self.dsh.async_refresh()
-                                except Exception as e:
-                                    log("DSH refresh after voice failed:", e)
+                                log("voice timing wall=%s asr=%.2fs dsh_wait=%.2fs end_to_reply=%.2fs" % (
+                                    time.strftime("%H:%M:%S"), t_asr - t_voice,
+                                    t_dsh - t_asr, t_dsh - t_voice))
                             else:
                                 reply_text = "没有识别到有效语音，未发送到 DSH。"
+                                t_dsh = time.monotonic()
                                 log("voice pipeline dsh=skip asr=%s transcript=%r" % (
                                     engine, transcript))
                             await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t, "text": transcript})
                             await self.send(writer, {"v": 1, "type": "voice.reply", "turn_id": t, "text": reply_text})
                             await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t})
-                            log("voice dsh reply sent transcript=%r reply=%r" % (transcript, reply_text))
+                            log("voice dsh reply sent wall=%s transcript=%r reply=%r" % (
+                                time.strftime("%H:%M:%S"), transcript, reply_text))
+                            # The reply is already on the wire. Refresh the
+                            # control-plane snapshot only afterwards so the
+                            # multi-session relay fetch never adds voice latency.
+                            if is_usable_transcript(transcript, engine):
+                                try:
+                                    await self.dsh.async_refresh()
+                                    log("voice timing: post-reply refresh=%.2fs" % (time.monotonic() - t_dsh))
+                                except Exception as e:
+                                    log("DSH refresh after voice failed:", e)
                             continue
                         reply_text = make_reply(
                             transcript,
@@ -491,7 +504,7 @@ async def main():
     ap.add_argument("--dsh-poll-seconds", type=float, default=3.0)
     ap.add_argument("--dsh-reply-timeout", type=float, default=60.0,
                     help="seconds to wait for a new DSH assistant reply after a voice prompt")
-    ap.add_argument("--dsh-reply-poll", type=float, default=1.0,
+    ap.add_argument("--dsh-reply-poll", type=float, default=0.3,
                     help="seconds between /api/session polls while waiting for a DSH reply")
     args = ap.parse_args()
     if args.tts_backend == "qwen" and not args.coopanion_runtime:

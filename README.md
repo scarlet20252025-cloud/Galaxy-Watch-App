@@ -80,6 +80,7 @@
 | [docs/28-voice-dsh-loop.md](docs/28-voice-dsh-loop.md) | 语音转写→真实 DSH 会话→真实回复→手表本地 TTS 的服务器闭环与真机验收 |
 | [docs/28-wakeword-kws.md](docs/28-wakeword-kws.md) | 本地 KWS 语音唤醒（sherpa-onnx wenetspeech 3.3M）可行性与集成设计；已集成并真机触发验证 |
 | [docs/29-tts-custom-voice-plan.md](docs/29-tts-custom-voice-plan.md) | 手表本地 TTS 自定义音色（soft-child-design-2）评估：32 位引擎、ZipVoice 零样本、Piper 训练路线与成本 |
+| [docs/30-latency-breakdown.md](docs/30-latency-breakdown.md) | 语音回复耗时拆解：VAD 修复、ASR 1.26s、DSH 工具 16.4s 瓶颈与网关优化 |
 
 ## 开发环境速查（本机）
 

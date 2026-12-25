@@ -41,12 +41,16 @@ class LocalTts(context: Context) {
                     engine.setPitch(1.0f)
                     engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
-                            if (utteranceId != null && utteranceId == currentUtteranceId) speaking = true
+                            if (utteranceId != null && utteranceId == currentUtteranceId) {
+                                speaking = true
+                                Log.i(TAG, "utterance start id=$utteranceId")
+                            }
                         }
 
                         override fun onDone(utteranceId: String?) {
                             if (utteranceId != null && utteranceId == currentUtteranceId) {
                                 speaking = false
+                                Log.i(TAG, "utterance done id=$utteranceId")
                                 val cb = doneCallback
                                 doneCallback = null
                                 main.post { cb?.invoke() }
