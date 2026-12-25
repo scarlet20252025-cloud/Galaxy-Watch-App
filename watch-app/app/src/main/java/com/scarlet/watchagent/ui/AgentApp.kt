@@ -565,6 +565,7 @@ fun AgentApp() {
                         onLoadOlder = { client.requestHistory(current.id, session.beforeSeq) },
                         onStopSession = { client.cancelSession(current.id) },
                         onVoiceInput = { startConversationVoice(session.id) },
+                        onOpenAssistant = startQuickVoice,
                         voiceState = voiceState,
                         onBack = {
                             if (voiceState.conversation && voiceState.phase != VoicePhase.IDLE) VoiceRuntime.stop()
@@ -1050,6 +1051,7 @@ private fun SessionDetailScreen(
     onLoadOlder: () -> Unit,
     onStopSession: () -> Unit,
     onVoiceInput: () -> Unit,
+    onOpenAssistant: () -> Unit,
     voiceState: VoiceUiState,
     onBack: () -> Unit,
     onOpenApprovals: () -> Unit,
@@ -1199,7 +1201,7 @@ private fun SessionDetailScreen(
             if (ordered.isEmpty() && !hasLive) {
                 item {
                     Text(
-                        "暂无消息。在下方输入框发消息，或点麦克风直接说话。",
+                        "暂无消息。在下方打字或点麦克风转文字；点顶部「助手」唤起全局语音助手。",
                         color = TextMuted, fontSize = 12.sp, textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 16.dp),
                     )
@@ -1229,6 +1231,25 @@ private fun SessionDetailScreen(
             "gear", "会话设置", onOpenSettings,
             modifier = Modifier.align(Alignment.TopEnd).padding(end = m.headerInset, top = m.headerTop).size(m.headerButton),
         )
+        // Visible, human-usable assistant entry. Separate from the composer mic:
+        // this opens the global voice assistant (orb), the mic transcribes into DSH.
+        Row(
+            modifier = Modifier.align(Alignment.TopCenter)
+                .padding(top = m.headerTop + 3.dp)
+                .height(28.dp)
+                .widthIn(min = 58.dp, max = 72.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xE612384A))
+                .border(1.dp, Accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                .clickable(onClick = onOpenAssistant)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            GlyphIcon("orb", Accent, Modifier.size(14.dp), "语音助手")
+            Spacer(Modifier.width(4.dp))
+            Text("助手", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        }
         if (!follow && !isAtBottom) {
             Row(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = m.composerHeight + composerExtra + 1.dp),

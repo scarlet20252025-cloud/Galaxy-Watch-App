@@ -186,6 +186,11 @@ fun GlyphIcon(
                     drawPath(path, tint, style = Stroke(width = sw, cap = StrokeCap.Round))
                     line(0.45f, 0.56f, 0.86f, 0.18f)
                 }
+                "orb" -> {
+                    drawCircle(tint, 0.22f * w, Offset(0.5f * w, 0.5f * h), style = stroke)
+                    drawCircle(tint, 0.10f * w, Offset(0.5f * w, 0.5f * h))
+                    drawCircle(tint.copy(alpha = 0.55f), 0.34f * w, Offset(0.5f * w, 0.5f * h), style = Stroke(width = sw * 0.55f))
+                }
                 "down" -> {
                     line(0.24f, 0.40f, 0.50f, 0.66f)
                     line(0.50f, 0.66f, 0.76f, 0.40f)

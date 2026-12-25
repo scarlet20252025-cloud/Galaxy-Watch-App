@@ -130,10 +130,14 @@ object VoiceRuntime {
             return
         }
         ensureStarted(app)
-        conversationMode = false
         val c = controller ?: return
+        val wasConversation = conversationMode
+        conversationMode = false
         val phase = _state.value.phase
-        if (phase == VoicePhase.PLAYING) {
+        if (phase == VoicePhase.PLAYING ||
+            (wasConversation && phase != VoicePhase.IDLE && phase != VoicePhase.ERROR)) {
+            // Switching from the in-conversation voice input to the assistant:
+            // stop recording/transcription, then open the assistant orb.
             c.cancelForInterrupt()
         } else if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) {
             return
