@@ -27,6 +27,8 @@ class WatchAgentTtsService : TextToSpeechService() {
     private val synthLock = Any()
     @Volatile private var engine: OfflineTts? = null
     @Volatile private var failed = false
+    @Volatile private var ackCache: FloatArray? = null
+    @Volatile private var ackRate = 22050
 
     override fun onCreate() {
         super.onCreate()
@@ -38,7 +40,15 @@ class WatchAgentTtsService : TextToSpeechService() {
             if (tts != null) {
                 try {
                     tts.generate("你好", 0, 1.0f)
-                    Log.i(TAG, "prewarm + warmup done")
+                    val ack = tts.generate(ACK_TEXT, 0, 1.0f / VOICE_PITCH)
+                    if (ack.samples.isNotEmpty()) {
+                        val samples = pitchUp(ack.samples, VOICE_PITCH)
+                        ackRate = if (ack.sampleRate > 0) ack.sampleRate else tts.sampleRate()
+                        ackCache = samples
+                        Log.i(TAG, "prewarm + warmup done; ack cached samples=${samples.size} sr=$ackRate")
+                    } else {
+                        Log.i(TAG, "prewarm + warmup done (ack cache empty)")
+                    }
                 } catch (t: Throwable) {
                     Log.w(TAG, "warmup failed: ${t.message}")
                 }
@@ -132,6 +142,21 @@ class WatchAgentTtsService : TextToSpeechService() {
             return
         }
         val speed = (request.speechRate / 100.0f).coerceIn(0.5f, 2.0f)
+        // Wake acknowledgement: serve a pre-synthesized "我在" PCM buffer so the
+        // user starts speaking immediately instead of waiting ~1.7s for TTS.
+        val cached = ackCache
+        if (cached != null && text == ACK_TEXT && kotlin.math.abs(speed - 1.0f) < 0.01f) {
+            try {
+                synchronized(synthLock) {
+                    if (streamCached(callback, cached, ackRate)) {
+                        Log.i(TAG, "ack cache hit samples=${cached.size} sr=$ackRate")
+                        return
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "ack cache play failed: ${t.message}")
+            }
+        }
         try {
             synchronized(synthLock) {
                 // Sentence-clause streaming: synthesize the first clause and start
@@ -196,6 +221,26 @@ class WatchAgentTtsService : TextToSpeechService() {
         }
     }
 
+    /** Stream a pre-computed float buffer as 16-bit mono PCM. */
+    private fun streamCached(callback: SynthesisCallback, samples: FloatArray, sr: Int): Boolean {
+        if (callback.start(sr, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) return false
+        val pcm = ByteArray(samples.size * 2)
+        for (i in samples.indices) {
+            val v = (samples[i].coerceIn(-1f, 1f) * 32767f).toInt()
+            pcm[i * 2] = (v and 0xff).toByte()
+            pcm[i * 2 + 1] = ((v shr 8) and 0xff).toByte()
+        }
+        val maxBuf = callback.maxBufferSize.coerceAtLeast(1024)
+        var off = 0
+        while (off < pcm.size) {
+            val n = minOf(maxBuf, pcm.size - off)
+            if (callback.audioAvailable(pcm, off, n) != TextToSpeech.SUCCESS) return false
+            off += n
+        }
+        callback.done()
+        return true
+    }
+
     /** Split at clause punctuation so the first synthesized clause can play early. */
     private fun splitSegments(text: String): List<String> {
         val out = ArrayList<String>()
@@ -248,6 +293,7 @@ class WatchAgentTtsService : TextToSpeechService() {
 
     companion object {
         private const val TAG = "WatchAgentTts"
+        private const val ACK_TEXT = "我在"
         private const val VOICE_PITCH = 1.10f
         const val VOICE_NAME = "zh-CN-xiaoya"
     }

@@ -84,6 +84,23 @@ LocalTts: utterance done
 - 结论：**int8 在 PC 上反而加载更慢、合成慢约 9 倍**，只省体积；不替换手表上的 fp32 模型。来源可复现：
   临时 `E:/tts-engine/`（未入仓库）+ 本机 venv `onnxruntime 1.32.0`。下次不要再重试同款量化。
 
+### 3.3 唤醒应答“我在”预合成缓存（2026-12-25 20:41 真机验证）
+
+- 问题：唤醒后固定应答“我在”每次都要等 TTS 合成，之前从 `wake word` 到 `utterance done` 约 **1.71s**。
+- 实现：`WatchAgentTtsService` 在预热线程里额外合成一次 `ACK_TEXT = "我在"`（采样率 22050Hz，经 1.10 变调后缓存 13,440 个 float 样本，约 0.61s 音频）；`onSynthesizeText` 收到精确文本 `我在` 且 speed≈1.0 时直接 `streamCached` 输出 PCM，不经过 VITS 推理。
+- 真机日志（20:41:29）：
+
+```
+wake word: 你好小智                 20:41:29.002
+LocalTts: speak result=0 text=我在  20:41:29.042
+LocalTts: utterance start           20:41:29.077
+WatchAgentTts: ack cache hit samples=13440 sr=22050  20:41:29.270
+LocalTts: utterance done            20:41:29.935
+```
+
+- 结果：唤醒到应答播完约 **0.93s**（此前 1.71s，节省约 0.8s）；其中 PCM 本身 0.61s，剩余为系统 TTS 播放调度开销。预热日志 `prewarm + warmup done; ack cached samples=13440 sr=22050`。
+- 注意：仅对 Android TTS 请求的精确文本 `我在` 且 speechRate=1.0 生效；其它文本走原有分句流式合成。
+
 ## 4. 当前语音链路
 
 - PC 不做 TTS（网关 `--tts-backend none`）；手表 `LocalTts.kt` 调系统 `TextToSpeech`，默认引擎已切**自建 `com.scarlet.watchagent.ttsengine`**（xiao_ya 模型 + 1.10 变调近似 soft-child；预热 + 启动绑定 + 分句流式）；实测 `LocalTts: TTS ready: engine=com.scarlet.watchagent.ttsengine lang=0 voices=1`、`WatchAgentTts: synth done ... first_ms=...`。外部 sherpa TTS 引擎 APK 仍保留作回退。
