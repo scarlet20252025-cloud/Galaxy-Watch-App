@@ -108,3 +108,4 @@
 - git 操作用 `-c http.version=HTTP/1.1`（本机 HTTP/2 会卡）
 | [docs/45-dsh-watch-design-study.md](docs/45-dsh-watch-design-study.md) | DSH Watch 深度研读（单状态机、圆屏自绘、安全配对/证书 pinning、向导）与本次深海主题三页落地 |
 | [docs/46-conversation-order-and-live-steps.md](docs/46-conversation-order-and-live-steps.md) | 会话时间线/角色标签、正在处理与深度求索状态、工具步骤卡、遮挡与自动滚动修复、性能取舍 |
+| [docs/47-round-safe-and-compact.md](docs/47-round-safe-and-compact.md) | 按 DSH Watch WatchLayout 移植圆屏安全区（按钮/输入框在圆内）、压缩固定控件释放 58% 消息区、步骤卡默认折叠 |

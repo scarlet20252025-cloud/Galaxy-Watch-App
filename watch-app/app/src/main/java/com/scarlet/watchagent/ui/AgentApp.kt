@@ -352,12 +352,12 @@ private fun HomeScreen(
     onQuickVoice: () -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
+    val m = watchMetrics()
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            // Fixed top bar: never scrolls under the clock/bezel, so the title and
-            // the two round buttons stay reachable and readable.
+            // Fixed top bar inside the circular safe area (DSH Watch WatchLayout).
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 28.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = m.headerInset, end = m.headerInset, top = m.headerTop),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -366,6 +366,7 @@ private fun HomeScreen(
                     glyph = if (canCreate) "add" else "refresh",
                     contentDescription = if (canCreate) "新建会话" else "刷新连接",
                     onClick = if (canCreate) onCreateSession else onOpenSettings,
+                    modifier = Modifier.size(m.button),
                 )
                 Column(
                     modifier = Modifier.weight(1f),
@@ -373,9 +374,11 @@ private fun HomeScreen(
                 ) {
                     Text("会话", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "${sessions.size} 会话 · ${approvals.size} 待审批",
+                        if (approvals.isNotEmpty()) "${sessions.size} 会话 · ${approvals.size} 待批" else "${sessions.size} 会话",
                         color = TextSecondary,
-                        fontSize = 10.sp,
+                        fontSize = 9.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 RoundIconButton("gear", "控制台", onOpenSettings)
@@ -384,7 +387,7 @@ private fun HomeScreen(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 30.dp, start = 10.dp, end = 10.dp),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 30.dp, start = 20.dp, end = 20.dp),
             ) {
                 item {
                     Row(
@@ -557,6 +560,7 @@ private fun SessionDetailScreen(
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val m = watchMetrics()
     val ordered = remember(messages) { messages.sortedBy { it.seq } }
     val working = session.state == RunState.WORKING || session.state == RunState.WAITING_APPROVAL
     val canStop = capabilities.supports("session.cancel")
@@ -594,22 +598,23 @@ private fun SessionDetailScreen(
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
-        // Fixed top bar (never scrolls, never hidden behind the bezel).
+        // Fixed top bar inside the circular safe area.
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 20.dp, bottom = 2.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = m.headerInset, end = m.headerInset, top = m.headerTop, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             RoundIconButton(
                 "back", "返回会话列表", onBack,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(m.button),
             )
             Column(
                 modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    session.title, color = TextPrimary, fontSize = 12.sp,
+                    session.title, color = TextPrimary, fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -620,6 +625,10 @@ private fun SessionDetailScreen(
                     Spacer(Modifier.width(4.dp))
                     val status = when {
                         !connected -> "未连接"
+                        session.activity.startsWith("正在执行") -> "执行中"
+                        session.activity.startsWith("深度求索") -> "思考中"
+                        session.activity.startsWith("正在回复") -> "回复中"
+                        session.activity.startsWith("正在处理") -> "处理中"
                         session.activity.isNotBlank() -> session.activity
                         else -> session.state.label
                     }
@@ -634,7 +643,7 @@ private fun SessionDetailScreen(
             }
             RoundIconButton(
                 "gear", "连接与设置", onOpenSettings,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(m.button),
             )
         }
         if (pendingApprovals > 0) {
@@ -654,9 +663,9 @@ private fun SessionDetailScreen(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 10.dp),
+                modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 6.dp),
             ) {
                 if (hasOlder) {
                     item {
@@ -714,14 +723,16 @@ private fun SessionDetailScreen(
             }
         }
         Column(
-            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 14.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = m.composerHeight - m.button + 1.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            Spacer(Modifier.height(1.dp))
             Row(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                modifier = Modifier.width(m.composerWidth).height(m.button)
+                    .clip(RoundedCornerShape(24.dp))
                     .background(Color(0xE612263A))
                     .border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(24.dp))
-                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    .padding(start = 10.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BasicTextField(
@@ -747,7 +758,7 @@ private fun SessionDetailScreen(
                     },
                 )
                 Box(
-                    modifier = Modifier.size(32.dp).clip(CircleShape)
+                    modifier = Modifier.size(28.dp).clip(CircleShape)
                         .clickable(onClick = onQuickVoice),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -755,7 +766,7 @@ private fun SessionDetailScreen(
                 }
                 val sendEnabled = if (working) connected && canStop else connected && draft.isNotBlank()
                 Box(
-                    modifier = Modifier.size(32.dp).clip(CircleShape)
+                    modifier = Modifier.size(28.dp).clip(CircleShape)
                         .background(if (sendEnabled) Accent else AccentDim.copy(alpha = 0.5f))
                         .clickable(enabled = sendEnabled) {
                             if (working) {
@@ -777,12 +788,9 @@ private fun SessionDetailScreen(
                     }
                 }
             }
-            Text(
-                "${if (session.model.isBlank()) "默认模型" else session.model} · ${if (connected) "在线" else "离线"}",
-                color = TextMuted, fontSize = 9.sp,
-                modifier = Modifier.padding(top = 1.dp).clickable(enabled = connected, onClick = onOpenSettings),
-            )
         }
+    }
+    TimeText(Modifier.align(Alignment.TopCenter))
     }
 }
 
@@ -793,14 +801,19 @@ private fun LiveActivityCard(session: AgentSession) {
         if (session.state == RunState.WORKING) "正在处理…" else "步骤记录"
     }
     var expandedStep by remember(session.id) { mutableStateOf(-1) }
+    var stepsExpanded by remember(session.id) { mutableStateOf(false) }
     val steps = session.steps
     Column(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
             .background(Color(0xCC0E2234))
             .border(1.dp, Accent.copy(alpha = if (session.state == RunState.WORKING) 0.42f else 0.20f), RoundedCornerShape(16.dp))
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 5.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .clickable(enabled = steps.isNotEmpty()) { stepsExpanded = !stepsExpanded },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Box(
                 Modifier.size(7.dp).clip(CircleShape)
                     .background(if (session.state == RunState.WORKING) Accent else TextMuted),
@@ -811,11 +824,12 @@ private fun LiveActivityCard(session: AgentSession) {
                 fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (steps.isNotEmpty()) Text("${steps.size} 步", color = TextMuted, fontSize = 9.sp)
+            if (steps.isNotEmpty()) Text("${steps.size} 步 ${if (stepsExpanded) "▴" else "▾"}", color = TextMuted, fontSize = 9.sp)
         }
         if (steps.isNotEmpty()) {
-            Spacer(Modifier.height(3.dp))
-            val shown = steps.takeLast(3)
+            Spacer(Modifier.height(2.dp))
+            // Collapsed by default: latest tool step only; tap header for more.
+            val shown = if (stepsExpanded) steps.takeLast(4) else steps.takeLast(1)
             shown.forEachIndexed { idx, st ->
                 val running = st.status == "running" || st.status == "pending" || st.status == "in_progress"
                 val failed = st.isError || st.status == "error"
@@ -823,7 +837,7 @@ private fun LiveActivityCard(session: AgentSession) {
                 Column(
                     modifier = Modifier.fillMaxWidth()
                         .clickable { expandedStep = if (expanded) -1 else idx }
-                        .padding(vertical = 2.dp),
+                        .padding(vertical = 1.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -914,7 +928,7 @@ private fun MessageBubble(message: ChatMessage) {
         if (message.text.isNotBlank()) {
             Box(
                 modifier = Modifier
-                    .widthIn(max = 204.dp)
+                    .widthIn(max = 190.dp)
                     .clip(RoundedCornerShape(if (isUser) 16.dp else 14.dp))
                     .background(if (isUser) Color(0xE61B4C66) else Color(0xE612263A))
                     .border(
@@ -953,7 +967,7 @@ private fun MessageBubble(message: ChatMessage) {
             )
             if (expanded) {
                 Column(
-                    modifier = Modifier.widthIn(max = 204.dp)
+                    modifier = Modifier.widthIn(max = 190.dp)
                         .padding(top = 2.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color(0x99102030))
@@ -975,7 +989,7 @@ private fun MessageBubble(message: ChatMessage) {
         // A thinking/tool-only assistant message is never rendered as an empty bubble.
         if (!isUser && message.text.isBlank()) {
             Box(
-                modifier = Modifier.widthIn(max = 204.dp)
+                modifier = Modifier.widthIn(max = 190.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(CardBg)
                     .border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(14.dp))
