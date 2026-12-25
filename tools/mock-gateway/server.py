@@ -87,7 +87,7 @@ def make_messages():
 
 class Gateway:
     def __init__(self, voice_mode="tts", vosk_model="", llm_url="", llm_model="gpt-4o-mini", llm_api_key="",
-                 tts_backend="sapi", coopanion_runtime="", dsh_relay="", dsh_token="", dsh_token_file="",
+                 tts_backend="sapi", coopanion_runtime="", sherpa_tts_model="", dsh_relay="", dsh_token="", dsh_token_file="",
                  dsh_code="", dsh_session_limit=8, dsh_poll_seconds=3.0,
                  dsh_reply_timeout=60.0, dsh_reply_poll=0.3,
                  voice_agent_enabled=False, voice_agent_base_url="",
@@ -125,6 +125,7 @@ class Gateway:
         self.llm_api_key = llm_api_key
         self.tts_backend = tts_backend
         self.coopanion_runtime = coopanion_runtime
+        self.sherpa_tts_model = sherpa_tts_model
         if dsh_relay:
             self.dsh = DshBridge(
                 self, dsh_relay, token=dsh_token, token_file=dsh_token_file, code=dsh_code,
@@ -417,9 +418,25 @@ class Gateway:
                                     "v": 1, "type": "voice.reply", "turn_id": t,
                                     "text": reply_text, "follow_up": bool(follow_up),
                                 })
+                                pcm = b""
+                                t_tts0 = time.monotonic()
+                                if self.tts_backend != "none":
+                                    try:
+                                        pcm = await asyncio.to_thread(
+                                            synth_tts_pcm, reply_text, backend=self.tts_backend,
+                                            coopanion_runtime=self.coopanion_runtime,
+                                            sherpa_tts_model=self.sherpa_tts_model)
+                                    except Exception as e:
+                                        log("voice standalone tts failed:", e)
+                                        pcm = b""
+                                t_tts1 = time.monotonic()
+                                for i in range(0, len(pcm), 3200):
+                                    writer.write(encode_frame(0x2, pcm[i:i + 3200]))
+                                    await writer.drain()
                                 await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t})
-                                log("voice standalone reply sent wall=%s transcript=%r follow_up=%s" % (
-                                    time.strftime("%H:%M:%S"), transcript, follow_up))
+                                log("voice standalone reply sent wall=%s transcript=%r follow_up=%s tts=%s pcm_bytes=%d tts_s=%.2f" % (
+                                    time.strftime("%H:%M:%S"), transcript, follow_up,
+                                    self.tts_backend, len(pcm), t_tts1 - t_tts0))
                             else:
                                 # Noise / silence / placeholder: silently end the turn.
                                 # No LLM call and no TTS "didn't catch that" prompt.
@@ -469,8 +486,10 @@ class Gateway:
                             llm_model=self.llm_model,
                         )
                         try:
-                            pcm = synth_tts_pcm(reply_text, backend=self.tts_backend,
-                                                coopanion_runtime=self.coopanion_runtime)
+                            pcm = await asyncio.to_thread(
+                                synth_tts_pcm, reply_text, backend=self.tts_backend,
+                                coopanion_runtime=self.coopanion_runtime,
+                                sherpa_tts_model=self.sherpa_tts_model)
                         except Exception as e:
                             log("tts failed, fallback to echo:", e)
                             pcm = bytes(voice_buffer)
@@ -628,6 +647,8 @@ def make_handler(gateway):
 
 async def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default=os.environ.get("WATCH_GATEWAY_HOST", "127.0.0.1"),
+                    help="listen address; use 0.0.0.0 when watch connects over LAN directly")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--voice-mode", choices=["tts", "echo"], default="tts")
     ap.add_argument("--vosk-model", default="")
@@ -636,10 +657,12 @@ async def main():
     ap.add_argument("--llm-url", default=os.environ.get("WATCH_LLM_URL", ""), help="OpenAI-compatible base URL or full /chat/completions URL")
     ap.add_argument("--llm-model", default=os.environ.get("WATCH_LLM_MODEL", "gpt-4o-mini"))
     ap.add_argument("--llm-api-key", default=os.environ.get("WATCH_LLM_API_KEY", ""))
-    ap.add_argument("--tts-backend", choices=["sapi", "qwen", "none"], default="sapi",
-                    help="sapi=Windows Huihui; qwen=local coopanion-soft-voice Qwen3-TTS; none=text only (watch-side TTS)")
+    ap.add_argument("--tts-backend", choices=["sapi", "qwen", "sherpa", "none"], default="sapi",
+                    help="sapi=Windows Huihui; qwen=coopanion Qwen3-TTS; sherpa=server sherpa-onnx xiao_ya; none=text only")
     ap.add_argument("--coopanion-runtime", default=os.environ.get("COOPANION_TTS_RUNTIME", ""),
                     help="portable coopanion-soft-voice runtime directory (required for qwen backend)")
+    ap.add_argument("--sherpa-tts-model", default=os.environ.get("VOICE_SHERPA_TTS_MODEL", ""),
+                    help="directory with zh_CN-xiao_ya-medium.onnx/lexicon.txt/tokens.txt (for --tts-backend sherpa)")
     ap.add_argument("--dsh-relay", default=os.environ.get("WATCH_DSH_RELAY", ""),
                     help="DSH watch relay base URL, e.g. http://127.0.0.1:19390; enables real DSH mode")
     ap.add_argument("--dsh-token", default=os.environ.get("WATCH_DSH_TOKEN", ""))
@@ -670,6 +693,7 @@ async def main():
         llm_api_key=args.llm_api_key,
         tts_backend=args.tts_backend,
         coopanion_runtime=args.coopanion_runtime,
+        sherpa_tts_model=args.sherpa_tts_model,
         dsh_relay=args.dsh_relay,
         dsh_token=args.dsh_token,
         dsh_token_file=args.dsh_token_file,
@@ -692,8 +716,18 @@ async def main():
                 len(gateway.sessions), len(gateway.approvals), len(gateway.messages), changed))
         except Exception as e:
             log("DSH initial refresh failed:", e)
-    server = await asyncio.start_server(make_handler(gateway), "127.0.0.1", args.port)
-    log("mock gateway listening ws://127.0.0.1:%d/ws/agent (voice-mode=%s%s%s)" % (
+    if gateway.tts_backend == "sherpa" and gateway.sherpa_tts_model:
+        try:
+            t_warm = time.monotonic()
+            await asyncio.to_thread(
+                synth_tts_pcm, "你好", backend="sherpa",
+                sherpa_tts_model=gateway.sherpa_tts_model)
+            log("sherpa TTS prewarmed in %.2fs" % (time.monotonic() - t_warm))
+        except Exception as e:
+            log("sherpa TTS prewarm failed:", e)
+    server = await asyncio.start_server(make_handler(gateway), args.host, args.port)
+    log("mock gateway listening ws://%s:%d/ws/agent (voice-mode=%s%s%s)" % (
+        args.host,
         args.port, args.voice_mode,
         ", voice-agent=standalone" if gateway.voice_agent is not None else "",
         (", dsh=" + args.dsh_relay + ", reply-timeout=%.1fs" % args.dsh_reply_timeout)

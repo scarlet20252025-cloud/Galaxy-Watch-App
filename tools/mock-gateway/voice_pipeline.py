@@ -9,6 +9,7 @@ Vosk is optional.
 import array
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -234,14 +235,92 @@ def synth_coopanion_pcm(text, runtime):
         raise RuntimeError("coopanion TTS failed: %s" % last_err)
 
 
-def synth_tts_pcm(text, voice="Microsoft Huihui Desktop", backend="sapi", coopanion_runtime=""):
+_sherpa_tts = None
+_sherpa_tts_dir = ""
+_sherpa_tts_lock = threading.Lock()
+
+
+def clean_for_tts(text):
+    """Strip Markdown/code formatting that should not be read aloud."""
+    s = re.sub(r"```[\s\S]*?```", " 代码已显示在屏幕上。", text or "")
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    s = re.sub(r"[*`#>_~]", "", s)
+    s = re.sub(r"(?m)^\s*[-+]\s+", "", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+WAKE_PREFIXES = ("你好小智", "小智小智", "你好肥鱼")
+
+
+def strip_wake_prefix(text):
+    """Drop a leading wake word if barge-in captured it as part of a command."""
+    s = (text or "").strip()
+    for w in WAKE_PREFIXES:
+        if s.startswith(w):
+            s = s[len(w):].lstrip("，、。,.!！?？ ")
+            break
+    return s.strip()
+
+
+def synth_sherpa_pcm(text, model_dir):
+    """Fast server-side TTS via sherpa-onnx VITS (xiao_ya), resampled to 16 kHz.
+
+    Runs on the voice host CPU (Xeon E-2244G on PCSERVER); no watch synthesis.
+    The model directory must contain zh_CN-xiao_ya-medium.onnx / lexicon.txt / tokens.txt.
+    """
+    global _sherpa_tts, _sherpa_tts_dir
+    text = clean_for_tts(text)
+    import numpy as np
+    import sherpa_onnx
+
+    if not model_dir or not os.path.isdir(model_dir):
+        raise RuntimeError("sherpa TTS model dir not found: %r" % (model_dir,))
+    with _sherpa_tts_lock:
+        if _sherpa_tts is None or _sherpa_tts_dir != model_dir:
+            model = os.path.join(model_dir, "zh_CN-xiao_ya-medium.onnx")
+            lexicon = os.path.join(model_dir, "lexicon.txt")
+            tokens = os.path.join(model_dir, "tokens.txt")
+            if not os.path.isfile(model):
+                # allow a flat model filename fallback for renamed deployments
+                cands = [f for f in os.listdir(model_dir) if f.endswith(".onnx")]
+                if not cands:
+                    raise RuntimeError("no onnx in sherpa TTS model dir")
+                model = os.path.join(model_dir, cands[0])
+            cfg = sherpa_onnx.OfflineTtsConfig(
+                model=sherpa_onnx.OfflineTtsModelConfig(
+                    vits=sherpa_onnx.OfflineTtsVitsModelConfig(
+                        model=model, lexicon=lexicon, tokens=tokens,
+                    ),
+                    num_threads=4,
+                    provider="cpu",
+                ),
+                max_num_sentences=1,
+            )
+            _sherpa_tts = sherpa_onnx.OfflineTts(cfg)
+            _sherpa_tts_dir = model_dir
+        audio = _sherpa_tts.generate(text, 0, 1.0)
+        sr = int(audio.sample_rate) or int(_sherpa_tts.sampleRate())
+        x = np.asarray(audio.samples, dtype=np.float32)
+        if x.size == 0:
+            return b""
+        if sr != 16000:
+            n = max(1, int(round(x.size * 16000.0 / sr)))
+            x = np.interp(np.linspace(0, x.size - 1, n), np.arange(x.size), x).astype(np.float32)
+        x = np.clip(x, -1.0, 1.0)
+        return (x * 32767.0).astype("<i2").tobytes()
+
+
+def synth_tts_pcm(text, voice="Microsoft Huihui Desktop", backend="sapi", coopanion_runtime="", sherpa_tts_model=""):
     """Synthesize speech and return PCM16 16k mono bytes.
 
     backend="sapi" uses Windows SAPI; backend="qwen" uses the local
-    coopanion-soft-voice runtime (fixed soft-child-design-2 voice in 0.5.10).
+    coopanion-soft-voice runtime (fixed soft-child-design-2 voice in 0.5.10);
+    backend="sherpa" uses sherpa-onnx VITS xiao_ya (fast, on voice host).
     """
     if backend == "qwen":
         return synth_coopanion_pcm(text, coopanion_runtime)
+    if backend == "sherpa":
+        return synth_sherpa_pcm(text, sherpa_tts_model)
     if backend == "none":
         # Text-only reply: the watch will synthesize speech locally.
         return b""

@@ -61,17 +61,28 @@ class VoiceOrbView @JvmOverloads constructor(
         cancelListener = listener
     }
 
-    private fun cancelCx(): Float = width * 0.745f
-    private fun cancelCy(): Float = height * 0.19f
-    private fun cancelR(): Float = 17f * density
+    // Double-tap anywhere on the overlay to force-exit (no on-screen X button).
+    private var lastTapUpAt: Long = 0L
+    private var lastTapX: Float = 0f
+    private var lastTapY: Float = 0f
+    private val doubleTapSlop: Float get() = 60f * density
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.action == MotionEvent.ACTION_DOWN) {
-            val dx = event.x - cancelCx()
-            val dy = event.y - cancelCy()
-            val hit = 30f * density
-            if (dx * dx + dy * dy <= hit * hit || phase == VoicePhase.ERROR) {
-                cancelListener?.invoke()
+        when (event.actionMasked) {
+            MotionEvent.ACTION_UP -> {
+                val now = android.os.SystemClock.uptimeMillis()
+                val dx = event.x - lastTapX
+                val dy = event.y - lastTapY
+                if (lastTapUpAt > 0L && now - lastTapUpAt <= 380L &&
+                    dx * dx + dy * dy <= doubleTapSlop * doubleTapSlop
+                ) {
+                    lastTapUpAt = 0L
+                    cancelListener?.invoke()
+                } else {
+                    lastTapUpAt = now
+                    lastTapX = event.x
+                    lastTapY = event.y
+                }
             }
         }
         // Modal while visible: consume taps so they never leak to the app underneath.
@@ -233,7 +244,7 @@ class VoiceOrbView @JvmOverloads constructor(
         VoicePhase.RECORDING -> if (raw.contains("继续")) "请继续说…" else "请说指令…"
         VoicePhase.WAITING -> "思考中…"
         VoicePhase.PLAYING -> "正在回答…"
-        VoicePhase.ERROR -> "出错了 · 点此退出"
+        VoicePhase.ERROR -> "出错了 · 双击退出"
         VoicePhase.IDLE -> ""
     }
 
@@ -384,33 +395,9 @@ class VoiceOrbView @JvmOverloads constructor(
             )
         }
 
-        if (phase != VoicePhase.IDLE || dismissing) {
-            drawCancelButton(canvas)
-        }
         if (isAttachedToWindow && (phase != VoicePhase.IDLE || dismissing)) {
             postInvalidateOnAnimation()
         }
-    }
-
-    private fun drawCancelButton(canvas: Canvas) {
-        val ccx = cancelCx()
-        val ccy = cancelCy()
-        val cr = cancelR()
-        uiPaint.shader = null
-        uiPaint.style = Paint.Style.FILL
-        uiPaint.color = Color.parseColor("#CC122131")
-        canvas.drawCircle(ccx, ccy, cr, uiPaint)
-        strokePaint.shader = null
-        strokePaint.color = Color.parseColor("#5BC8F5")
-        strokePaint.strokeWidth = density * 1.4f
-        canvas.drawCircle(ccx, ccy, cr, strokePaint)
-        strokePaint.color = Color.WHITE
-        strokePaint.strokeWidth = density * 2.2f
-        strokePaint.strokeCap = Paint.Cap.ROUND
-        val arm = cr * 0.36f
-        canvas.drawLine(ccx - arm, ccy - arm, ccx + arm, ccy + arm, strokePaint)
-        canvas.drawLine(ccx + arm, ccy - arm, ccx - arm, ccy + arm, strokePaint)
-        strokePaint.strokeCap = Paint.Cap.BUTT
     }
 
     private fun stepPhysics(dt: Float, hasSubtitle: Boolean, target: Palette) {

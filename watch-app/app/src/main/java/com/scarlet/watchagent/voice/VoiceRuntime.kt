@@ -29,11 +29,10 @@ object VoiceRuntime {
         if (controller == null) {
             controller = VoiceController(app) { state ->
                 _state.value = state
-                // Keep the same KWS engine listening during TTS playback so the wake
-                // word can interrupt the reply; it is paused while the voice turn
-                // owns the microphone (listening / connecting / thinking / error).
+                // VoiceController now owns the microphone during TTS playback too
+                // (early listening/barge-in with echo gate), so pause KWS for every
+                // active phase including PLAYING to avoid two AudioRecords fighting.
                 WakeWordBus.voiceActive = state.phase != VoicePhase.IDLE &&
-                    state.phase != VoicePhase.PLAYING &&
                     state.phase != VoicePhase.ERROR
                 if (state.phase != VoicePhase.RECORDING) audioLevel = 0f
                 VoiceOverlayController.onVoiceState(state)

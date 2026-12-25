@@ -1,6 +1,7 @@
 package com.scarlet.watchagent
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -17,11 +18,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        intent?.getStringExtra("debug_tts")?.takeIf { it.isNotBlank() }?.let { text ->
-            val t = LocalTts(applicationContext)
-            debugTts = t
-            t.speak(text)
-        }
+        handleDebugTts(intent)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -39,6 +36,19 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) {
         }
         setContent { AgentApp() }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDebugTts(intent)
+    }
+
+    /** `am start ... --es debug_tts "文本"` works both cold and while already running. */
+    private fun handleDebugTts(intent: Intent?) {
+        val text = intent?.getStringExtra("debug_tts")?.takeIf { it.isNotBlank() } ?: return
+        val t = debugTts ?: LocalTts(applicationContext).also { debugTts = it }
+        t.speak(text)
     }
 
     override fun onDestroy() {

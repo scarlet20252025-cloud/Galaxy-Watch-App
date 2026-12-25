@@ -39,7 +39,7 @@ class WakeWordService : Service() {
         super.onCreate()
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "语音唤醒", NotificationManager.IMPORTANCE_LOW).apply {
+            NotificationChannel(CHANNEL_ID, "语音唤醒（静默）", NotificationManager.IMPORTANCE_MIN).apply {
                 description = "本地唤醒词监听（麦克风常驻）"
                 setShowBadge(false)
                 enableVibration(false)
@@ -291,7 +291,7 @@ class WakeWordService : Service() {
 
     companion object {
         private const val TAG = "WakeWordService"
-        private const val CHANNEL_ID = "wake_word"
+        private const val CHANNEL_ID = "wake_word_silent_v2"
         private const val NOTIFICATION_ID = 1002
         private const val LOW_BATTERY_PERCENT = 10
         private const val COOLDOWN_MS = 3000L
