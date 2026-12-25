@@ -105,3 +105,20 @@
   - 未配置模型时 ASR 回退文本。
   - 运行结果：`Ran 5 tests in 2.6s — OK`。
 - 15:03 再次检查手表 ADB：`adb connect 192.168.137.184:44357` 仍 Connection refused，`adb devices` 为空；手表仍 ping 通。真机复测继续阻塞，等待重新打开无线调试。
+
+## 8. 第 8 轮：Vosk + OpenAI 兼容 LLM + SAPI TTS 完整链路联调（2026-12-25 15:05）
+
+- 启动本地 Mock LLM HTTP 服务（`127.0.0.1:18080/v1/chat/completions`），网关以以下参数启动：
+  ```bash
+  python tools/mock-gateway/server.py --port 8765 --voice-mode tts \
+    --vosk-model "C:/Users/63526/voice-models/vosk-model-small-cn-0.22" \
+    --llm-url "http://127.0.0.1:18080/v1" --llm-model mock-llm --llm-api-key test
+  ```
+- 用 SAPI 生成 2.94 秒中文语音「帮我看看现在几点了。」作为 `/ws/voice` 输入：
+  - Vosk 识别：`帮 我 看看 现在 几点 了`（正确）；
+  - LLM（Mock HTTP 服务）回复：`好的，收到：帮 我 看看 现在 几点 了。这是 Mock LLM 的回复。`；
+  - 管线总延迟（`voice.end` → `voice.transcript/reply/done`，含首次加载 Vosk 模型与 SAPI 合成）：**4.49 秒**；
+  - 回复 TTS 音频 **244,062 字节（≈7.63 秒）**；
+  - 控制面收到 `message.upsert`（s2 user `🎤 帮 我 看看 现在 几点 了`、s2 agent 上述回复）。
+- 第二次请求（1 秒静音 PCM，Vosk/模型已缓存）：`voice.end` → 回复完成 **3.29 秒**（识别结果为空，回退为占位文本；Mock LLM 仍生成回复，TTS 回传 312,360 字节 ≈9.76 秒）。
+- 说明：以上是服务器侧完整链路，**真实 LLM 仍为 Mock HTTP 服务**；换成真实 OpenAI 兼容服务只需改 `--llm-url/--llm-model/--llm-api-key`。手表端真机复测仍因无线调试关闭未完成（15:04 端口仍不可达）。
