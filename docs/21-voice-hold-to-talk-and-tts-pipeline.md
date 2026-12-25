@@ -89,3 +89,19 @@
   - 手表 App 下次运行时会在会话详情中看到语音交换（当前已构建；待设备恢复后真机验证）。
 - **仍未解决**：手表无线调试端口 44357 仍拒绝连接（扫描 30000–49999 无开放端口，ping 正常）；因此第 5、6 轮的客户端改动尚未安装到手表上做真机复测。Vosk 模型与 TTS 均只在电脑服务器侧验证。
 - **已知限制**：LLM 仍是占位回复；Vosk 小模型有错字、没有 partial 结果；语音消息目前由 Mock 网关写入，真实网关需在 ASR/LLM 完成后做同样广播。
+
+## 7. 第 7 轮补充：可插拔 LLM 接口与单元测试（2026-12-25 15:03）
+
+- `voice_pipeline.make_reply(transcript, llm_url="", llm_api_key="", llm_model="gpt-4o-mini")` 支持 **OpenAI 兼容** `/chat/completions`（传 base URL 或完整 URL 均可）：
+  - 有 `llm_url` 时用 `urllib` POST（system 提示「你是一个手表语音助手，请用简短中文回复。」），读取 `choices[0].message.content`；
+  - 请求失败/无 `llm_url` 时回退到本地占位回复；
+  - `server.py` 新增 `--llm-url`、`--llm-model`、`--llm-api-key` 参数，管线日志标记 `llm=<model>` 或 `llm=placeholder`。
+  - 目前只用本地 Mock HTTP 服务验证过接口格式，未对真实 LLM 服务联调（用户自建 LLM 接入时配好 URL/key 即可）。
+- 新增 `tools/mock-gateway/test_voice_pipeline.py`（标准库 unittest）：
+  - WAV→PCM16 16k 降采样；
+  - 占位回复；
+  - OpenAI 兼容接口在本地 Mock HTTP 服务下的请求/解析；
+  - LLM 失败回退；
+  - 未配置模型时 ASR 回退文本。
+  - 运行结果：`Ran 5 tests in 2.6s — OK`。
+- 15:03 再次检查手表 ADB：`adb connect 192.168.137.184:44357` 仍 Connection refused，`adb devices` 为空；手表仍 ping 通。真机复测继续阻塞，等待重新打开无线调试。

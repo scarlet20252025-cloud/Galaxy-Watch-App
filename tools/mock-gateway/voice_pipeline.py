@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 import wave
 
 _vosk_model = None
@@ -114,9 +116,36 @@ def transcribe(pcm16k, vosk_model_dir):
     return ("（未配置 ASR，收到 %.1f 秒音频）" % (len(pcm16k) / 32000.0), "fallback")
 
 
-def make_reply(transcript):
-    """Placeholder for the LLM step: generate a short server-side reply from the transcript."""
+def make_reply(transcript, llm_url="", llm_api_key="", llm_model="gpt-4o-mini"):
+    """Generate a reply text.
+
+    If llm_url is configured (OpenAI-compatible base URL or full /chat/completions URL),
+    call it with urllib; otherwise (or on failure) return a short local placeholder reply.
+    """
     t = (transcript or "").strip()
+    if llm_url:
+        try:
+            base = llm_url.rstrip("/")
+            url = base if base.endswith("/chat/completions") else base + "/chat/completions"
+            payload = {
+                "model": llm_model or "gpt-4o-mini",
+                "messages": [
+                    {"role": "system", "content": "你是一个手表语音助手，请用简短中文回复。"},
+                    {"role": "user", "content": t},
+                ],
+                "temperature": 0.5,
+            }
+            headers = {"Content-Type": "application/json"}
+            if llm_api_key:
+                headers["Authorization"] = "Bearer " + llm_api_key
+            req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            content = data["choices"][0]["message"]["content"].strip()
+            if content:
+                return content
+        except Exception as e:
+            print("LLM call failed, using placeholder:", e, file=sys.stderr)
     if t and not t.startswith("（"):
         return "我听到你说：" + t[:60] + "。这是本地服务器生成的回复。"
     return "我已收到你的语音。这是本地服务器合成的语音回复。"

@@ -81,7 +81,7 @@ def make_messages():
 
 
 class Gateway:
-    def __init__(self, voice_mode="tts", vosk_model=""):
+    def __init__(self, voice_mode="tts", vosk_model="", llm_url="", llm_model="gpt-4o-mini", llm_api_key=""):
         self.sessions = make_sessions()
         self.approvals = make_approvals()
         self.messages = make_messages()
@@ -90,6 +90,9 @@ class Gateway:
         self.sim_started = False
         self.voice_mode = voice_mode
         self.vosk_model = vosk_model
+        self.llm_url = llm_url
+        self.llm_model = llm_model
+        self.llm_api_key = llm_api_key
 
     def session(self, sid):
         for s in self.sessions:
@@ -250,14 +253,21 @@ class Gateway:
                     log("voice.end bytes=%d duration=%.2fs" % (n, dur))
                     if self.voice_mode == "tts":
                         transcript, engine = transcribe(bytes(voice_buffer), self.vosk_model)
-                        reply_text = make_reply(transcript)
+                        reply_text = make_reply(
+                            transcript,
+                            llm_url=self.llm_url,
+                            llm_api_key=self.llm_api_key,
+                            llm_model=self.llm_model,
+                        )
                         try:
                             pcm = synth_tts_pcm(reply_text)
                         except Exception as e:
                             log("tts failed, fallback to echo:", e)
                             pcm = bytes(voice_buffer)
                             reply_text = reply_text + "（TTS 失败，回退为回显音频）"
-                        log("voice pipeline asr=%s transcript=%r reply=%r pcm_bytes=%d" % (engine, transcript, reply_text, len(pcm)))
+                        log("voice pipeline asr=%s llm=%s transcript=%r reply=%r pcm_bytes=%d" % (
+                            engine, self.llm_model if self.llm_url else "placeholder",
+                            transcript, reply_text, len(pcm)))
                     else:
                         transcript = "(Mock) 收到 %.1f 秒音频" % dur
                         reply_text = "(Mock TTS) 回传 %d 字节 PCM16" % n
@@ -404,8 +414,17 @@ async def main():
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--voice-mode", choices=["tts", "echo"], default="tts")
     ap.add_argument("--vosk-model", default="")
+    ap.add_argument("--llm-url", default="", help="OpenAI-compatible base URL or full /chat/completions URL")
+    ap.add_argument("--llm-model", default="gpt-4o-mini")
+    ap.add_argument("--llm-api-key", default="")
     args = ap.parse_args()
-    gateway = Gateway(args.voice_mode, args.vosk_model)
+    gateway = Gateway(
+        args.voice_mode,
+        args.vosk_model,
+        llm_url=args.llm_url,
+        llm_model=args.llm_model,
+        llm_api_key=args.llm_api_key,
+    )
     server = await asyncio.start_server(make_handler(gateway), "127.0.0.1", args.port)
     log("mock gateway listening ws://127.0.0.1:%d/ws/agent (voice-mode=%s)" % (args.port, args.voice_mode))
     async with server:
