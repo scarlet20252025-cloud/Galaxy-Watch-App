@@ -333,9 +333,76 @@ $py = "E:\肥鱼不乐园\tts-train\venv-piper\Scripts\python.exe"
 - 本地背景：`docs/22-qwen3-tts-backend.md`、`docs/27-dsh-integration-and-local-tts.md`、`tools/mock-gateway/coopanion_tts.py`
 - coopanion 音色包格式：`E:\MC\gpt\coopanion-soft-voice\docs\VOICE_PACKS.md`、`docs\SPEECH_ONLY.md`、`src\coopanion_soft_voice\config.py`
 
+## 7. 第 2 步实测结果（2026-12-25，PC ZipVoice 零样本试听）
+
+**TL;DR：跑通。** sherpa-onnx 2.0.4（Python 3.12.10，CPU，不占 GPU）用 `soft-child-design-2.wav` 参考音频 + 对应参考文本合成 2 句均成功；PC 上 num_threads=2 的 RTF **1.34–1.60**，num_threads=4 的 RTF **1.21–1.35**，模型加载 3.15 s。输出是正常非静音的 24 kHz PCM16（RMS 0.094–0.105，峰值 0.56–0.68；参考 0.080/0.486）；中位基频 338–348 Hz（2 线程）/ 290–324 Hz（4 线程），参考 328.8 Hz。**音色/自然度需人耳判断**（A/B 页见下）。
+
+### 7.1 环境、网络与下载
+
+- 环境：`E:\肥鱼不乐园\tts-train\venv-sherpa`（`E:\Python312\python.exe`，Python 3.12.10）；`sherpa-onnx==2.0.4` + `sherpa-onnx-core==2.0.4`；补装 `soundfile 0.14.0`（官方示例需要）与 `vosk 0.3.45`（仅 ASR 抽检）。pip cache/TMP 均指向 E 盘（C 盘仅剩 3.2 GB）。
+- 网络：本机直连 `github.com` / GitHub Release 很不稳定（0–0.07 MB/s，反复 `Connection reset` / 端口超时），`raw.githubusercontent.com` 与 GitHub API 也偶发 reset。**最终用 `gh-proxy.com` 前缀 + 8 并发 2 MiB Range 分片脚本**（`tts-train\downloads\download_chunked.py`，分片落盘可续传）完成下载，总共约 39 分钟（含重试）。huggingface.co 直连超时；hf-mirror 可用但没有该发布包镜像；ModelScope 也无此模型。
+- 示例脚本：`python-api-examples/offline-tts.py`（master，13,850 B，sha256 `8cfe7dae…68bc`）**不含 ZipVoice 参数**（`--help` 只有 vits/matcha/kokoro/kitten），不能用作第 4.2 节原命令；改用 `python-api-examples/zipvoice-tts.py`（3,723 B，sha256 `3b1b7255…2946f`，GitHub API contents 获取）并按同结构写了 `tts-train\run_zipvoice_test.py`。
+- 模型文件与校验（与 GitHub API 返回的官方 asset `digest` 一致）：
+
+| 文件 | 字节 | sha256 |
+|---|---:|---|
+| `downloads\zipvoice.tar.bz2` | 109,162,785 | `77219c8b40f4ee8d73a7f902305ff6c1128ef9b54461c41b4ca6ed890b6c2803` |
+| `downloads\vocos_24khz.onnx` | 54,157,409 | `bcb3b970e384161c4d634f0bb9e999ff1c471b34c9bc0b1049a5014065ed3cc0` |
+| `downloads\lexicon-en-us.txt` | 6,305,773 | `8b67ae549a465eee78f92ecb74644ad90c3c58ce65f19c68baf85878a10ef73a` |
+| 解压后 `encoder.int8.onnx` | 5,570,211 | `f2de9a761a85e5ddd125dee6e05bad1c7ee92c11b83b4d775dab216a6aa41379` |
+| 解压后 `decoder.int8.onnx` | 124,657,100 | `3cc2e08a96610d7ea1b227398e97cdbbe0414499741d3aec0b8113db2a2ab251` |
+| 解压后 `tokens.txt` | 2,570 | `ce98c1afc5f7a20c2484dffdd68a1fff0a4a2cc707328833750c4476c37cdbda` |
+| 解压后 `lexicon.txt` | 1,727,147 | `c94b049d970e971acdc2a7e5e7b23ca594222a9d640e417c711f2ad1e7bb7d46` |
+
+- 中文路径坑：为绕开 C++/libsndfile 的 ANSI 路径风险，创建了 ASCII junction `E:\tts-train-link` → `E:\肥鱼不乐园\tts-train`，runner 通过 junction 访问模型并写 WAV；物理文件仍在 `E:\肥鱼不乐园\tts-train`。该 junction 需保留（或以后把模型移到纯 ASCII 路径）。
+
+### 7.2 实际命令
+
+```powershell
+# venv + 依赖
+E:\Python312\python.exe -m venv E:\肥鱼不乐园\tts-train\venv-sherpa
+E:\肥鱼不乐园\tts-train\venv-sherpa\Scripts\python.exe -m pip install --cache-dir E:\肥鱼不乐园\tts-train\pip-cache sherpa-onnx==2.0.4 soundfile vosk
+
+# 主测试（2 线程、两句；同一进程内再加一次 warm repeat）
+cd E:\tts-train-link
+E:\tts-train-link\venv-sherpa\Scripts\python.exe run_zipvoice_test.py
+
+# 4 线程速度对照
+E:\tts-train-link\venv-sherpa\Scripts\python.exe bench_zipvoice_4threads.py
+
+# F0 / Vosk ASR 抽检
+E:\tts-train-link\venv-sherpa\Scripts\python.exe analyze_outputs.py
+```
+
+runner 核心配置（与官方 `zipvoice-tts.py` 一致）：`OfflineTtsZipvoiceModelConfig(tokens=…/tokens.txt, encoder=…/encoder.int8.onnx, decoder=…/decoder.int8.onnx, lexicon="…/lexicon.txt,…/lexicon-en-us.txt", vocoder=…/vocos_24khz.onnx)`；`OfflineTtsModelConfig(num_threads=2, provider="cpu")`；`GenerationConfig(num_steps=4, reference_audio=<soft-child wav>, reference_sample_rate=24000, reference_text="今天也辛苦啦，先休息一小会儿，我会乖乖等你。", extra["min_char_in_sentence"]="30")`。
+
+### 7.3 结果
+
+| 输出文件（`E:\肥鱼不乐园\tts-train\`） | 文本 | 音频 s | 生成 s | RTF | 字节 | 说明 |
+|---|---|---:|---:|---:|---:|---|
+| `zipvoice-softchild-test.wav` | 今天也辛苦啦，先休息一小会儿，我会乖乖等你。 | 3.595 | 5.756 | 1.601 | 172,610 | 2 线程，首句 |
+| `zipvoice-softchild-test-2.wav` | 我在呢，你想聊什么都可以，我们慢慢来。 | 3.021 | 4.061 | 1.344 | 145,030 | 2 线程，新句 |
+| （warm repeat，未另存） | 同上 | 2.738 | 3.959 | 1.446 | — | 2 线程，同进程重复 |
+| `zipvoice-softchild-test-4t-1.wav` | 参考句 | 3.461 | 4.671 | 1.350 | 166,154 | 4 线程 |
+| `zipvoice-softchild-test-4t-2.wav` | 新句 | 2.779 | 3.353 | 1.207 | 133,440 | 4 线程 |
+
+- 模型加载：3.152 s（2 线程）/ 3.149 s（4 线程），仅计 `OfflineTts()` 构造时间（不含 Python 启动）。
+- 音频属性：24 kHz / 单声道 / PCM16；RMS 0.094–0.105、峰值 0.56–0.68（非静音、无削波）；中位基频 338–348 Hz（2 线程）/ 290–324 Hz（4 线程），参考 328.8 Hz。**这些只说明生成了正常语速的女声，不代表音色/自然度达标。**
+- Vosk 小模型 ASR（仅抽检）：参考句输出被识别为「今天 也 辛苦 啦 行星 心想 话 我 会 乖乖 等」；新句为「我 在 吗 你 想 聊 什么 都 可以 我们 妈妈 来」；原参考音频本身也被识别为「今天 辛苦 啦 先 休息 一 想 话 我 会 乖乖 等 呢」。小模型对参考亦有错字，**ASR 结果不能直接当 TTS 质量结论**。
+- 完整日志：`logs\zipvoice-test.log`、`logs\zipvoice-test-results.json`、`logs\zipvoice-test-4threads.log`、`logs\zipvoice-analysis.log`；测试脚本：`run_zipvoice_test.py`、`bench_zipvoice_4threads.py`、`analyze_outputs.py`、`downloads\download_chunked.py`。
+- 试听页：`E:\肥鱼不乐园\tts-train\zipvoice-listening.html`（参考音频 + 4 个输出，浏览器打开即可 A/B）。原始参考也复制为同目录 `reference-soft-child-design-2.wav`（sha 不变，仅方便同页播放）。
+
+### 7.4 是否值得做手表 ZipVoice TTS service？
+
+- 16 逻辑核 AMD 台式 CPU、仅 2–4 线程，ZipVoice int8 + 4 步的 RTF 已是 1.21–1.60；官方社区在 Pixel 10 Pro（arm64，CPU-only）报 RTF≈1.0（issue #3439）。手表是 **armeabi-v7a 32 位、5×Cortex-A78 ~1.6 GHz、2GB RAM**，且只能用 32 位 ONNX Runtime；据此**预计 RTF 3–8+**（粗略估算，非实测），即 3 秒回复要合成 10–25 秒，**大概率达不到对话级体验**。另有常驻内存压力：模型解压约 190MB（decoder 124.7MB + vocab 54.2MB + encoder 5.6MB + 词典），外加参考音频编码。
+- **建议**：
+  1. **先人工试听** `zipvoice-listening.html`（1 分钟）。只有 ZipVoice 克隆的听感明显优于现有 xiao_ya 时，才值得往下做；若一般，直接走 4.1 的预编译 APK 换音色。
+  2. 若听感好：**先做最小手表可行性验证，不要先花 1–2 人日做完整 TTS service**。需要 Android SDK（装 E 盘）、sherpa-onnx 2.0.4 的 32 位 AAR 与 ZipVoice 模型；记录冷加载、2–4 线程 RTF、RSS、连续多句稳定性。建议阈值：RTF ≤ 2 且内存增量 ≤ 200MB；不达标就放弃。
+  3. 官方 TTS Engine 2.0.4 仍不支持 ZipVoice（issue #3439 未合并）；上表必须自建 TextToSpeechService 或改 watch-app（后者需 lead 另行决定）。
+
 ## 附：本轮没有做、留给 lead 的验证项
 
 1. 真机记录当前 xiao_ya 的基线（首响、RTF、RSS）；下载并试听 theresa 等 APK（4.1）。
-2. PC 跑通 ZipVoice 试听（4.2），判断音色是否值得走 B3。
+2. ~~PC 跑通 ZipVoice 试听（4.2），判断音色是否值得走 B3。~~ **2026-12-25 已完成，见第 7 节**；下一步只剩人工听感判断 + 手表最小性能验证。
 3. 如果考虑训练：确认 `piper-tts[train,zh]==1.9.2` 在 E 盘 venv 的安装、CUDA 可用性、以及 eSpeak/pinyin 前端与 sherpa-onnx 2.0.4 的一致性；先 0.9h 数据小步试。
 4. 确认 Android SDK/NDK 是否安装到 E 盘（若走 B3），以及 32 位 ZipVoice 的实测 RTF/RSS。

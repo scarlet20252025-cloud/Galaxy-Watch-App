@@ -35,6 +35,7 @@ import time
 from voice_pipeline import is_usable_transcript, make_reply, synth_tts_pcm, transcribe
 from dsh_bridge import DshBridge
 from dsh_voice import DshVoiceLoop
+from voice_agent import VoiceAgent
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -87,10 +88,21 @@ class Gateway:
     def __init__(self, voice_mode="tts", vosk_model="", llm_url="", llm_model="gpt-4o-mini", llm_api_key="",
                  tts_backend="sapi", coopanion_runtime="", dsh_relay="", dsh_token="", dsh_token_file="",
                  dsh_code="", dsh_session_limit=8, dsh_poll_seconds=3.0,
-                 dsh_reply_timeout=60.0, dsh_reply_poll=0.3):
+                 dsh_reply_timeout=60.0, dsh_reply_poll=0.3,
+                 voice_agent_enabled=False, voice_agent_base_url="",
+                 voice_agent_model="", voice_agent_api_key="",
+                 voice_agent_credentials=""):
         self.dsh_relay = dsh_relay
         self.dsh = None
         self.dsh_voice = None
+        self.voice_agent = None
+        if voice_agent_enabled:
+            self.voice_agent = VoiceAgent(
+                base_url=voice_agent_base_url, model=voice_agent_model,
+                api_key=voice_agent_api_key, credentials_path=voice_agent_credentials,
+                log=log,
+            )
+            log("voice agent: standalone direct-LLM module enabled (model=%s)" % self.voice_agent.model)
         self.sessions = [] if dsh_relay else make_sessions()
         self.approvals = [] if dsh_relay else make_approvals()
         self.messages = [] if dsh_relay else make_messages()
@@ -291,6 +303,29 @@ class Gateway:
                     if self.voice_mode == "tts":
                         transcript, engine = transcribe(bytes(voice_buffer), self.vosk_model)
                         t_asr = time.monotonic()
+                        if self.voice_agent is not None:
+                            # Standalone direct-LLM voice agent: independent of DSH
+                            # sessions/relay; own memory and tools. Never writes to DSH.
+                            if is_usable_transcript(transcript, engine):
+                                t_agent0 = time.monotonic()
+                                reply_text = await asyncio.to_thread(
+                                    self.voice_agent.reply, transcript, voice_session_id)
+                                t_agent1 = time.monotonic()
+                                log("voice pipeline standalone transcript=%r reply=%r" % (
+                                    transcript, reply_text))
+                                log("voice timing standalone wall=%s asr=%.2fs agent=%.2fs end_to_reply=%.2fs" % (
+                                    time.strftime("%H:%M:%S"), t_asr - t_voice,
+                                    t_agent1 - t_agent0, t_agent1 - t_voice))
+                            else:
+                                reply_text = "没有识别到有效语音，语音助手未处理。"
+                                log("voice pipeline standalone skip asr=%s transcript=%r" % (
+                                    engine, transcript))
+                            await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t, "text": transcript})
+                            await self.send(writer, {"v": 1, "type": "voice.reply", "turn_id": t, "text": reply_text})
+                            await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t})
+                            log("voice standalone reply sent wall=%s transcript=%r" % (
+                                time.strftime("%H:%M:%S"), transcript))
+                            continue
                         if self.dsh_voice is not None:
                             # Real DSH mode: send the transcript to the mapped DSH
                             # session, wait for a fresh assistant message, and
@@ -506,6 +541,13 @@ async def main():
                     help="seconds to wait for a new DSH assistant reply after a voice prompt")
     ap.add_argument("--dsh-reply-poll", type=float, default=0.3,
                     help="seconds between /api/session polls while waiting for a DSH reply")
+    ap.add_argument("--voice-agent", action="store_true",
+                    help="use standalone direct-LLM voice agent (independent of DSH; own memory/tools)")
+    ap.add_argument("--voice-agent-base-url", default=os.environ.get("VOICE_AGENT_BASE_URL", ""))
+    ap.add_argument("--voice-agent-model", default=os.environ.get("VOICE_AGENT_MODEL", ""))
+    ap.add_argument("--voice-agent-api-key", default=os.environ.get("VOICE_AGENT_API_KEY", ""))
+    ap.add_argument("--voice-agent-credentials", default="",
+                    help="credentials file used to read ALIYUN_DFY_API_KEY when no env/API key is given")
     args = ap.parse_args()
     if args.tts_backend == "qwen" and not args.coopanion_runtime:
         ap.error("--tts-backend qwen requires --coopanion-runtime or COOPANION_TTS_RUNTIME")
@@ -525,6 +567,11 @@ async def main():
         dsh_poll_seconds=args.dsh_poll_seconds,
         dsh_reply_timeout=args.dsh_reply_timeout,
         dsh_reply_poll=args.dsh_reply_poll,
+        voice_agent_enabled=args.voice_agent,
+        voice_agent_base_url=args.voice_agent_base_url,
+        voice_agent_model=args.voice_agent_model,
+        voice_agent_api_key=args.voice_agent_api_key,
+        voice_agent_credentials=args.voice_agent_credentials,
     )
     if gateway.dsh is not None:
         try:
@@ -534,8 +581,9 @@ async def main():
         except Exception as e:
             log("DSH initial refresh failed:", e)
     server = await asyncio.start_server(make_handler(gateway), "127.0.0.1", args.port)
-    log("mock gateway listening ws://127.0.0.1:%d/ws/agent (voice-mode=%s%s)" % (
+    log("mock gateway listening ws://127.0.0.1:%d/ws/agent (voice-mode=%s%s%s)" % (
         args.port, args.voice_mode,
+        ", voice-agent=standalone" if gateway.voice_agent is not None else "",
         (", dsh=" + args.dsh_relay + ", reply-timeout=%.1fs" % args.dsh_reply_timeout)
         if gateway.dsh is not None else ""))
     dsh_task = asyncio.create_task(gateway.dsh.run()) if gateway.dsh is not None else None

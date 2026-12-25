@@ -161,6 +161,7 @@ fun AgentApp() {
     }
 
     MaterialTheme {
+        Box(Modifier.fillMaxSize()) {
         when (val current = screen) {
             Screen.Home -> HomeScreen(
                 sessions = sessions,
@@ -265,6 +266,31 @@ fun AgentApp() {
                     )
                 }
             }
+        }
+        if (screen !is Screen.SessionDetail && voiceState.phase != VoicePhase.IDLE) {
+            VoiceOverlay(voiceState, Modifier.align(Alignment.BottomCenter))
+        }
+        }
+    }
+}
+
+@Composable
+private fun VoiceOverlay(state: VoiceUiState, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(8.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(CardBgAlt)
+            .border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Text(state.label, color = Accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
+        state.transcript?.let {
+            Text("你：$it", color = TextSecondary, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        state.reply?.let {
+            Text("助手：$it", color = TextPrimary, fontSize = 10.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
     }
 }

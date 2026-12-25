@@ -24,6 +24,7 @@
 - **语音→真实 DSH 闭环真机跑通**（2026-12-25 17:20）：在隔离测试会话 `session-ff11e8d4-...` 中，手表按住说话→Vosk 转写（测试音频被识别为“放心吧”）→网关 `/api/send` 发给真实 DSH 会话→取回真实助手回复“好的，有需要随时说。”→`voice.reply`→手表本地 sherpa TTS 朗读；测试会话已记录往返消息。详见 docs/28。
 - **TTS 自定义音色评估**：`docs/29` 建议先试 32 位预编译中文 TTS Engine（theresa/keqing 等），同时在本机用 sherpa-onnx ZipVoice 零样本克隆 `soft-child-design-2.wav`（不训练、不占 GPU）；手表端 ZipVoice 需另建 TTS service 并验证 armv7 RTF；不建议直接 Piper 微调（4050 6GB 可能 1.5–3 天且音色未必达标）或魔改 Samsung TTS。
 - **本地语音唤醒已集成并真机跑通**（2026-12-25 17:35，17:50 按用户纠正升级）：sherpa-onnx KWS wenetspeech 3.3M int8 模型进 APK assets（仅 armeabi-v7a），`WakeWordService` microphone FGS 常驻，设置页可开关（默认关闭，持久化）。**新流程**：唤醒词只负责唤醒 → 手表本地 TTS 固定应答“我在，请说。” → 进入指令聆听状态（能量 VAD：300ms 预录/静音 900ms 结束/6s 无语音放弃/最长 12s）→ 只把命令音频送 Vosk→DSH→本地 TTS；唤醒词与提示语不进命令。真机验证：唤醒后命令转写为“今天 天气 怎么样”（不再含唤醒词），DSH 回复“可以查，但我不知道你在哪个城市。告诉我城市名，我马上报今天天气。”，手表本地 TTS 朗读。APK 55MB。详见 docs/28-wakeword-kws.md 第 11、12 节。
+- **独立语音模块 VoiceAgent**（2026-12-25 18:10）：按用户要求语音唤醒/语音对话不再走 DSH。新增 `tools/mock-gateway/voice_agent.py`（无 DSH import），直连 OpenAI 兼容 `deepseek-v4.1-flash-1214`，自有 12 条短期记忆 + `get_current_time`/`get_weather`(Open-Meteo) 工具；网关 `--voice-agent` 启用。真机测试：唤醒→固定应答→VAD 命令采集→VoiceAgent 回复 1.33s（ASR 2.68s，总 end_to_reply 4.01s），手表本地 TTS 朗读；DSH 测试会话消息数语音前后均为 18（未写入 DSH）。首页新增语音回合底部浮层（`VoiceOverlay`）。详见 docs/31。
 - 已确认的关键事实：
   - 蓝牙版**有 Wi-Fi（2.4/5GHz）**、蓝牙 5.3，**没有 eSIM**；LTE 版才支持 eSIM，但外版 LTE 在国内开不了运营商 eSIM。
   - ADB 走 **无线调试**（`adb pair` / `adb connect`），没有 USB 口。
@@ -81,6 +82,7 @@
 | [docs/28-wakeword-kws.md](docs/28-wakeword-kws.md) | 本地 KWS 语音唤醒（sherpa-onnx wenetspeech 3.3M）可行性与集成设计；已集成并真机触发验证 |
 | [docs/29-tts-custom-voice-plan.md](docs/29-tts-custom-voice-plan.md) | 手表本地 TTS 自定义音色（soft-child-design-2）评估：32 位引擎、ZipVoice 零样本、Piper 训练路线与成本 |
 | [docs/30-latency-breakdown.md](docs/30-latency-breakdown.md) | 语音回复耗时拆解：VAD 修复、ASR 1.26s、DSH 工具 16.4s 瓶颈与网关优化 |
+| [docs/31-standalone-voice-agent.md](docs/31-standalone-voice-agent.md) | 独立语音模块 VoiceAgent（无 DSH 依赖）：直连 aliyun-dfy LLM、自有记忆/工具、真机计时与 DSH 隔离验证 |
 
 ## 开发环境速查（本机）
 
