@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -61,17 +62,17 @@ import com.scarlet.watchagent.voice.VoiceController
 import com.scarlet.watchagent.voice.VoicePhase
 import com.scarlet.watchagent.voice.VoiceUiState
 
-private val Bg = Color(0xFF0B0F14)
-private val CardBg = Color(0xFF151C25)
-private val CardBgAlt = Color(0xFF1B2531)
-private val Accent = Color(0xFF4CC2FF)
-private val AccentDim = Color(0xFF14384A)
-private val Green = Color(0xFF2DD4BF)
-private val Amber = Color(0xFFF5B041)
-private val Danger = Color(0xFFEF5350)
-private val TextPrimary = Color(0xFFE6EDF3)
-private val TextSecondary = Color(0xFF9FB0C0)
-private val TextMuted = Color(0xFF6B7A89)
+private val Bg = WatchColors.Background
+private val CardBg = WatchColors.Surface
+private val CardBgAlt = WatchColors.SurfaceRaised
+private val Accent = WatchColors.Accent
+private val AccentDim = WatchColors.AccentDim
+private val Green = WatchColors.Green
+private val Amber = WatchColors.Amber
+private val Danger = WatchColors.Danger
+private val TextPrimary = WatchColors.TextPrimary
+private val TextSecondary = WatchColors.TextSecondary
+private val TextMuted = WatchColors.TextMuted
 
 private sealed interface Screen {
     data object Home : Screen
@@ -219,7 +220,7 @@ private fun HomeScreen(
     onOpenSettings: () -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
-    Box(Modifier.fillMaxSize().background(Bg)) {
+    Box(Modifier.fillMaxSize().background(WatchColors.backgroundBrush())) {
         ScalingLazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -239,10 +240,12 @@ private fun HomeScreen(
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(4.dp))
+                    val connColor = connectionColor(connection)
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
-                            .background(CardBgAlt)
+                            .background(connColor.copy(alpha = 0.13f))
+                            .border(1.dp, connColor.copy(alpha = 0.38f), RoundedCornerShape(12.dp))
                             .clickable(onClick = onOpenSettings)
                             .padding(horizontal = 10.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -251,7 +254,7 @@ private fun HomeScreen(
                             Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(connectionColor(connection)),
+                                .background(connColor),
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
@@ -268,7 +271,8 @@ private fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFF3A2A10))
+                            .background(WatchColors.AmberContainer)
+                            .border(1.dp, WatchColors.AmberBorder, RoundedCornerShape(16.dp))
                             .clickable(onClick = onOpenApprovals)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     ) {
@@ -277,12 +281,16 @@ private fun HomeScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                "${approvals.size} 项审批等你决定",
-                                color = Amber,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(Amber))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "${approvals.size} 项审批等你决定",
+                                    color = Amber,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
                             Text("查看 ›", color = Amber, fontSize = 11.sp)
                         }
                     }
@@ -294,7 +302,7 @@ private fun HomeScreen(
             }
             item {
                 Text(
-                    "手表端只读概览 · 审批在手表内完成",
+                    "表盘只读概览 · 审批在手表内完成",
                     color = TextMuted,
                     fontSize = 10.sp,
                     textAlign = TextAlign.Center,
@@ -313,6 +321,7 @@ private fun SessionRow(session: AgentSession, onClick: () -> Unit) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(CardBg)
+            .border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
     ) {
@@ -321,15 +330,24 @@ private fun SessionRow(session: AgentSession, onClick: () -> Unit) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                session.title,
-                color = TextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(stateColor(session.state)),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    session.title,
+                    color = TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             Spacer(Modifier.width(6.dp))
             Text(session.state.label, color = stateColor(session.state), fontSize = 11.sp)
         }
@@ -366,7 +384,7 @@ private fun SessionDetailScreen(
     onQuickPrompt: (String) -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
-    Box(Modifier.fillMaxSize().background(Bg)) {
+    Box(Modifier.fillMaxSize().background(WatchColors.backgroundBrush())) {
         ScalingLazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -384,7 +402,11 @@ private fun SessionDetailScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("← 返回", color = Accent, fontSize = 12.sp)
-                    Text(session.state.label, color = stateColor(session.state), fontSize = 11.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(stateColor(session.state)))
+                        Spacer(Modifier.width(5.dp))
+                        Text(session.state.label, color = stateColor(session.state), fontSize = 11.sp)
+                    }
                 }
             }
             item {
@@ -406,15 +428,21 @@ private fun SessionDetailScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFF3A2A10))
+                            .background(WatchColors.AmberContainer)
+                            .border(1.dp, WatchColors.AmberBorder, RoundedCornerShape(16.dp))
                             .clickable(onClick = onOpenApprovals)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("$pendingApprovals 项审批待处理", color = Amber, fontSize = 12.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(Amber))
+                                Spacer(Modifier.width(6.dp))
+                                Text("$pendingApprovals 项审批待处理", color = Amber, fontSize = 12.sp)
+                            }
                             Text("去审批 ›", color = Amber, fontSize = 11.sp)
                         }
                     }
@@ -513,6 +541,7 @@ private fun QuickActionChip(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .background(if (enabled) CardBg else CardBgAlt)
+            .border(1.dp, if (enabled) Accent.copy(alpha = 0.24f) else WatchColors.SurfaceBorder, RoundedCornerShape(14.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
@@ -527,7 +556,7 @@ private fun MessageBubble(message: ChatMessage) {
     val isSystem = message.role == MessageRole.SYSTEM
     val bubbleColor = when {
         isUser -> AccentDim
-        isSystem -> Color(0xFF232B36)
+        isSystem -> WatchColors.SystemBubble
         else -> CardBg
     }
     Column(
@@ -558,7 +587,7 @@ private fun ApprovalsScreen(
     onOpen: (String) -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
-    Box(Modifier.fillMaxSize().background(Bg)) {
+    Box(Modifier.fillMaxSize().background(WatchColors.backgroundBrush())) {
         ScalingLazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -596,6 +625,7 @@ private fun ApprovalsScreen(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .background(CardBg)
+                        .border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(18.dp))
                         .clickable { onOpen(approval.id) }
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                 ) {
@@ -630,7 +660,7 @@ private fun ApprovalDetailScreen(
     onDecision: (Boolean) -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
-    Box(Modifier.fillMaxSize().background(Bg)) {
+    Box(Modifier.fillMaxSize().background(WatchColors.backgroundBrush())) {
         ScalingLazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -665,6 +695,7 @@ private fun ApprovalDetailScreen(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(CardBg)
+                        .border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(16.dp))
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                 ) {
                     Text(approval.detail, color = TextSecondary, fontSize = 12.sp)
@@ -704,7 +735,7 @@ private fun SettingsScreen(
     onUseEndpoint: (String) -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
-    Box(Modifier.fillMaxSize().background(Bg)) {
+    Box(Modifier.fillMaxSize().background(WatchColors.backgroundBrush())) {
         ScalingLazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),

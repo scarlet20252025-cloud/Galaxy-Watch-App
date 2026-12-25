@@ -17,6 +17,7 @@
 - **语音交互升级为按住说话 + 服务器 SAPI TTS**（2026-12-25 第 5 轮）：`VoiceController` 支持按下开始/松开停止（含 CONNECTING 取消）；网关默认 `--voice-mode tts`，新增 `voice_pipeline.py`（Vosk 可选/未配置则 fallback ASR → 生成回复文本 → Windows SAPI 中文语音合成 → PCM16 回传）。Python 客户端自测 1 秒 PCM 输入得到占位 ASR/TTS 文本与 200552 字节（≈6.27s）合成语音。第 6 轮补上了 **真实 Vosk 中文 ASR**（模型需放 ASCII 路径 `C:/Users/63526/voice-models/vosk-model-small-cn-0.22`，启动加 `--vosk-model`）：用 SAPI 生成 4.9s 中文语音自测，识别为「帮 我 打开 手表 的 设计 看看 还有 多少 天 电量」（有少量错字），回复占位文本，TTS 回传 317146 字节（≈9.91s）；同时控制面收到 2 条 `message.upsert`（用户语音转写 + 助手回复）与 `session.delta`，语音消息已接入会话流。**手表真机复测未做**——手表无线调试端口 44357 仍拒绝连接且 30000–49999 无开放端口（ping 正常），待重新打开无线调试后安装最新 APK 验证。详见 [docs/21](docs/21-voice-hold-to-talk-and-tts-pipeline.md) 第 6 节。第 7 轮补充：`voice_pipeline.make_reply` 增加 OpenAI 兼容 LLM 接口（`--llm-url` / `--llm-model` / `--llm-api-key`，失败回退占位回复），新增 `test_voice_pipeline.py` 5 项单元测试全部通过（本地 Mock LLM HTTP 服务验证）。第 8 轮补充：用本地 Mock LLM HTTP 服务联调 Vosk + LLM + SAPI TTS 全链路成功——2.94 秒输入「帮我看看现在几点了」识别正确，4.49 秒返回回复文本与 7.63 秒 TTS 音频；语音交换通过 `message.upsert` 进入 s2 会话。真机仍等无线调试恢复。
 - **Qwen3-TTS 服务器音色已接入并真机跑通**（2026-12-25 第 10 轮）：网关新增 `--tts-backend qwen --coopanion-runtime <便携包路径>`，通过 `coopanion_tts.py` 调用本机 `coopanion-soft-voice` 的 Qwen3-TTS 0.6B 引擎（默认 `soft-child-design-2` 音色），24 kHz WAV 重采样为 16 kHz PCM16 回传；真机按住说话 3.90s → 回复 → `tts=qwen`、`pcm_bytes=138240`（4.32s），UI 显示转写与回复并回到待机。同时修复了滚动导致录音卡住的手势取消问题（`awaitRelease()` 用 `try/finally` 收尾）。详见 [docs/22](docs/22-qwen3-tts-backend.md)。参考 DSHgo 的框架/视觉设计笔记见 [docs/23](docs/23-dshgo-design-study.md)。
 - **表盘刷新与语音手势复测完成**（2026-12-25 第 12 轮）：审批后表盘约 17 秒由「3 项待批」刷新为「2 项待批」（系统 `ComplicationDataRateLimitedEvaluator` 调度，非数据源 bug，见 [docs/19](docs/19-agent-pulse-watchface-and-complications.md) 第 6 节）；`VoiceController` 新增 <0.3 秒超短录音丢弃，快速点按/滚动不再产生「Vosk 未识别」垃圾消息，2.5 秒正常按住说话仍可完成 Qwen3-TTS 回复（见 [docs/22](docs/22-qwen3-tts-backend.md) 第 8 节）。
+- **海盐蓝 UI 主题落地**（2026-12-25 第 13 轮）：新增 `ui/WatchTheme.kt` 颜色 token；首页/会话/审批/设置统一近黑→深蓝渐变背景、卡片细描边、状态前导圆点、按连接状态着色的连接徽章与琥珀描边待审批横幅；真机首页截图 `docs/data/screenshot-home-seasalt-20261225.png`，说明见 [docs/24](docs/24-ui-seasalt-theme.md)。
 - 已确认的关键事实：
   - 蓝牙版**有 Wi-Fi（2.4/5GHz）**、蓝牙 5.3，**没有 eSIM**；LTE 版才支持 eSIM，但外版 LTE 在国内开不了运营商 eSIM。
   - ADB 走 **无线调试**（`adb pair` / `adb connect`），没有 USB 口。
@@ -66,6 +67,7 @@
 | [docs/21-voice-hold-to-talk-and-tts-pipeline.md](docs/21-voice-hold-to-talk-and-tts-pipeline.md) | 按住说话 + 服务器 SAPI 中文 TTS 管线；服务器自测通过，真机复测因无线调试端口关闭待续 |
 | [docs/22-qwen3-tts-backend.md](docs/22-qwen3-tts-backend.md) | Qwen3-TTS 服务器后端（coopanion-soft-voice）接入、实测延迟、真机验证与手势修复 |
 | [docs/23-dshgo-design-study.md](docs/23-dshgo-design-study.md) | DSHgo 参考研究：PC 插件/桥接自愈/诊断日志等框架思路与海盐蓝美术风格借鉴 |
+| [docs/24-ui-seasalt-theme.md](docs/24-ui-seasalt-theme.md) | 海盐蓝 UI 主题 token、首页/卡片/徽章视觉整理与真机截图验证 |
 
 ## 开发环境速查（本机）
 
