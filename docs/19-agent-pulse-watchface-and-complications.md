@@ -1,7 +1,7 @@
 # Agent Pulse WFF 表盘与复杂功能数据源（2026-12-25）
 
 > 目标：实现 [docs/14](14-watchface-resources-and-design.md) 中推荐的 **方案 A「Agent Pulse」**——普通 Wear OS 表盘（Watch Face Format，XML，无代码）＋手表 App 里的两个复杂功能数据源，让表盘只读显示「Agent 状态」与「待审批数量」，点击打开 WatchAgent。
-> 结果：**已构建、已安装、已设为当前表盘并绑定两个 Agent 复杂功能，真机显示 `待审批` + `3 项待批`**。已知问题：审批后表盘上的待批数没有立即从 3 变成 2（应用内已变 2），系统日志显示 provider 的更新请求已收到但被 `ComplicationDataRateLimitedEvaluator` 延后。
+> 结果：**已构建、已安装、已设为当前表盘并绑定两个 Agent 复杂功能，真机显示 `待审批` + `3 项待批`**。已知问题已于 2026-12-25 第 12 轮复测确认：审批后表盘并非不刷新，而是由 `ComplicationDataRateLimitedEvaluator` 调度，约 **17 秒**后完成 `3 项待批 → 2 项待批` 刷新（见第 6 节）。
 
 ## 1. 新增文件
 
@@ -123,3 +123,31 @@ S="192.168.137.184:44357"
 - 表盘视觉迭代：可加状态图标（`MONOCHROMATIC_IMAGE`）/进度环、AOD 状态点；用 WFF validator 校验。
 - 处理进程死亡/启动：表盘首帧可能显示 `—`，runtime 重连并收到快照后会刷新。
 - 对接真实 Agent 网关（DSH relay/AAP），替换 Mock 数据；语音 MVP。
+
+## 6. 第 12 轮复测：表盘刷新延迟约 17 秒（已解决疑问）
+
+2026-12-25 16:00 真机复测（App 已连接，current watch face = Agent Pulse，待审批 3 项）：
+
+1. 打开 App → 审批中心 → `shell / 运行 adb connect 192.168.137.184:44357` → 点「允许一次」。
+2. 网关日志：`resolved a1 allow_once seq 11`；App 内回到会话显示「运行中」。
+3. 按 HOME 回到表盘，立即截图（16:00:05）仍为 `待审批 / 3 项待批`；
+4. 等待后系统日志出现（16:00:08.928）：
+
+```
+ComplicationDataRateLimitedEvaluator: New evaluation for watchFaceSlotId=11 ...
+ComplicationDataRateLimitedEvaluator: First evaluation or previous evaluation was NO_DATA ... sending data immediately
+DWF:WearComplicationProvider: [11:TEXT] "待审批"
+DWF:WearComplicationProvider: [12:TEXT] "2 项待批"
+```
+
+5. `15:59:51` App 侧的 `requestUpdates` 确实发出；系统在 `15:59:57` 记录
+   `Schedule triggered by watch face turning visible.`，随后约 17 秒完成新数据评估与显示；
+6. 16:00:53 再次截图，表盘显示 `待审批 / 2 项待批`（`docs/data/screenshot-agent-pulse-2pending-20261225.png`）：
+
+结论：provider → 系统调度 → WFF 槽位链路正常；延迟来自 Wear OS 的复杂功能限流（保护电量），
+不是数据源逻辑错误，也不是复杂功能绑定失效。若后续希望更快，可评估把
+`UPDATE_PERIOD_SECONDS` 从 300 调为 0（只由 provider requestUpdate 驱动）并实测系统实际最短刷新间隔；
+本轮不贸然改，以免增加耗电与系统调度不确定性。
+
+另：测量期间系统弹出了三星健康隐私提示和「健身器材未连接」toast，会临时覆盖槽位区域；
+关闭提示后表盘显示恢复正常。测试时需先把这类系统弹层清掉。

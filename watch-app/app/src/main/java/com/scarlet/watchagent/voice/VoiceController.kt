@@ -288,15 +288,25 @@ class VoiceController(
                 }
                 recorder.release()
                 if (!released && phase != VoicePhase.ERROR) {
-                    try {
-                        webSocket.send(
-                            JSONObject()
-                                .put("v", 1)
-                                .put("type", "voice.end")
-                                .put("turn_id", turnId)
-                                .toString(),
-                        )
-                    } catch (_: Exception) {
+                    if (bytesSent < MIN_VOICE_BYTES) {
+                        // A scroll gesture starting on the voice button cancels the press
+                        // quickly. Drop sub-0.3s recordings instead of creating chat noise.
+                        try {
+                            webSocket.close(1000, "too-short")
+                        } catch (_: Exception) {
+                        }
+                        post(VoiceUiState(phase = VoicePhase.IDLE, label = "按住说话（16k PCM）", transcript = lastTranscript, reply = lastReply))
+                    } else {
+                        try {
+                            webSocket.send(
+                                JSONObject()
+                                    .put("v", 1)
+                                    .put("type", "voice.end")
+                                    .put("turn_id", turnId)
+                                    .toString(),
+                            )
+                        } catch (_: Exception) {
+                        }
                     }
                 }
             }
@@ -382,5 +392,6 @@ class VoiceController(
         private const val TAG = "VoiceController"
         private const val SAMPLE_RATE = 16000
         private const val CHUNK_BYTES = 3200 // 100 ms of 16 kHz mono PCM16
+        private const val MIN_VOICE_BYTES = SAMPLE_RATE * 2 * 3 / 10 // ignore < 0.3 s accidental presses
     }
 }

@@ -113,3 +113,22 @@ AudioAttributes.Builder()
 - 系统音频策略存在 `STREAM_ASSISTANT` / `VOLUME GROUP AUDIO_STREAM_ASSISTANT`，与设置中的「语音助手」音量对应。
 
 （当前 `AudioTrack` 额外打印了上面的属性日志，便于后续回归确认；正式发布可降级为 debug 日志。）
+
+## 8. 语音手势噪声抑制（2026-12-25 第 12 轮）
+
+滚动会话时如果手指从「按住说话」按钮起手，`detectTapGestures` 仍会先触发 onPress，随后因
+滚动被取消，`try/finally` 会调用 onVoiceHoldEnd；之前这会产生 0.1 秒级录音并让服务器新增一条
+「（Vosk 未识别到有效语音）」消息。`VoiceController` 现在加了最小时长门槛：
+
+```kotlin
+private const val MIN_VOICE_BYTES = SAMPLE_RATE * 2 * 3 / 10 // 0.3 秒
+// finally 中：bytesSent < MIN_VOICE_BYTES 时不发 voice.end，直接 close("too-short") 并回 IDLE
+```
+
+真机验证（16:03–16:04）：
+
+- 快速点按语音按钮：网关只收到 `voice.start` 后客户端关闭（无 `voice.end`），App 回到
+  `按住说话（16k PCM）`，会话没有新增消息；
+- 按住 2.5 秒：网关收到正常 `voice.end`，Vosk 识别「楼主 说」，Qwen3-TTS 返回回复，
+  App 显示 `🎤 楼主 说` 与回复并回到待机，链路不受影响。
+
