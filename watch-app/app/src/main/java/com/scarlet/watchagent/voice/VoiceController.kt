@@ -175,18 +175,19 @@ class VoiceController(
                     }
                 }
                 "voice.done" -> {
-                    main.post {
-                        post(
-                            VoiceUiState(
-                                phase = VoicePhase.IDLE,
-                                label = "按住说话（16k PCM）",
-                                transcript = lastTranscript,
-                                reply = lastReply,
-                            ),
-                        )
-                        closeTrackAfterDrain()
-                        webSocket.close(1000, "done")
-                    }
+                    // Update phase synchronously before closing the socket so the
+                    // normal close callback ("voice ws failure: null") cannot race
+                    // ahead and show a spurious error after a successful reply.
+                    post(
+                        VoiceUiState(
+                            phase = VoicePhase.IDLE,
+                            label = "按住说话（16k PCM）",
+                            transcript = lastTranscript,
+                            reply = lastReply,
+                        ),
+                    )
+                    closeTrackAfterDrain()
+                    webSocket.close(1000, "done")
                 }
                 "voice.error" -> {
                     val msg = obj.optString("message", "语音服务错误")

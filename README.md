@@ -21,6 +21,8 @@
 - **表盘美化完成**（2026-12-25 第 14 轮）：Agent Pulse WFF v2 升级为「海盐蓝潮汐」——深蓝径向渐变、双细环、青蓝/青绿弧线、`AGENT PULSE` 眉题、112sp 时间与两个胶囊状态槽；装饰层在 AOD 全部隐藏（AOD 仅细体时间）。真机截图 `docs/data/screenshot-agent-pulse-tidal-20261225.png`、预览图 `docs/data/watchface-agent-pulse-tidal-preview-20261225.png`，说明见 [docs/25](docs/25-watchface-tidal-design.md)。复杂功能 `UPDATE_PERIOD_SECONDS` 改为 0（仅事件驱动更新）。
 - **前台服务保活已上线**（2026-12-25 第 15 轮）：新增 `AgentConnectionService`（specialUse FGS + 低优先级常驻通知），App 启动时开启；真机确认 `isForeground=true`，按 HOME 后网关连接保持，灭屏 65 秒（Dozing）网关无断开日志。通知权限 `POST_NOTIFICATIONS` 首次启动时请求，FGS 权限已声明，详见 [docs/26](docs/26-foreground-service-keepalive.md)。
 - **DSH 真实会话接入 + 手表本地 TTS**（2026-12-25 第 16 轮）：参照 `DING-HAO-RAN/dsh-watch` 的中继架构，`dsh_bridge.py` 将本机 DSH（57823）真实会话通过中继（19390）映射进 WatchAgent 协议；真机首页显示 `8 会话 · 0 待审批` 和真实会话（当前对话/上下文接管会话等）。PC 端 TTS 已停用（`--tts-backend none`）；手表安装 `sherpa-onnx` 离线 TTS 引擎（xiao_ya 中文音色）并设为默认 TTS，App 用 `LocalTts` 在手表本地朗读回复，真机日志确认 `LocalTts: TTS ready engine=com.k2fsa.sherpa.onnx.tts.engine` 与 `speak result=0`。10 分钟灭屏待机基线：消耗 0.852 mAh（0.852mAh/10m7s，约 5.06 mA，417mAh 电池约 1.2%/h，含前台保活连接）。详见 [docs/27](docs/27-dsh-integration-and-local-tts.md)。注：这里的手表本地音色是小雅，不是 coopanion 的 Qwen 音色（Qwen3-TTS 0.6B 无法在手表运行）。
+- **语音→真实 DSH 闭环真机跑通**（2026-12-25 17:20）：在隔离测试会话 `session-ff11e8d4-...` 中，手表按住说话→Vosk 转写（测试音频被识别为“放心吧”）→网关 `/api/send` 发给真实 DSH 会话→取回真实助手回复“好的，有需要随时说。”→`voice.reply`→手表本地 sherpa TTS 朗读；测试会话已记录往返消息。详见 docs/28。
+- **TTS 自定义音色评估**：`docs/29` 建议先试 32 位预编译中文 TTS Engine（theresa/keqing 等），同时在本机用 sherpa-onnx ZipVoice 零样本克隆 `soft-child-design-2.wav`（不训练、不占 GPU）；手表端 ZipVoice 需另建 TTS service 并验证 armv7 RTF；不建议直接 Piper 微调（4050 6GB 可能 1.5–3 天且音色未必达标）或魔改 Samsung TTS。
 - 已确认的关键事实：
   - 蓝牙版**有 Wi-Fi（2.4/5GHz）**、蓝牙 5.3，**没有 eSIM**；LTE 版才支持 eSIM，但外版 LTE 在国内开不了运营商 eSIM。
   - ADB 走 **无线调试**（`adb pair` / `adb connect`），没有 USB 口。
@@ -74,6 +76,8 @@
 | [docs/25-watchface-tidal-design.md](docs/25-watchface-tidal-design.md) | Agent Pulse 海盐蓝潮汐 WFF 表盘设计、AOD 隐藏策略、预览/真机验证 |
 | [docs/26-foreground-service-keepalive.md](docs/26-foreground-service-keepalive.md) | 前台服务保活：specialUse FGS、常驻通知、灭屏 65s 连接不断验证 |
 | [docs/27-dsh-integration-and-local-tts.md](docs/27-dsh-integration-and-local-tts.md) | DSH 真实会话接入、sherpa-onnx 手表本地 TTS（替代 Samsung TTS）与 10 分钟耗电基线 |
+| [docs/28-voice-dsh-loop.md](docs/28-voice-dsh-loop.md) | 语音转写→真实 DSH 会话→真实回复→手表本地 TTS 的服务器闭环与真机验收 |
+| [docs/29-tts-custom-voice-plan.md](docs/29-tts-custom-voice-plan.md) | 手表本地 TTS 自定义音色（soft-child-design-2）评估：32 位引擎、ZipVoice 零样本、Piper 训练路线与成本 |
 
 ## 开发环境速查（本机）
 

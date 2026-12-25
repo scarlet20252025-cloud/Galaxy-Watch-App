@@ -46,6 +46,12 @@ class DshRelayClient:
                 raw = r.read().decode("utf-8")
                 return json.loads(raw) if raw else {}
         except Exception as e:
+            close = getattr(e, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
             raise DshRelayError("%s %s failed: %s" % (method, path, e))
 
     def get(self, path):

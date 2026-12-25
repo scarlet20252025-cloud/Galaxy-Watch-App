@@ -32,8 +32,9 @@ import struct
 import sys
 import time
 
-from voice_pipeline import make_reply, synth_tts_pcm, transcribe
+from voice_pipeline import is_usable_transcript, make_reply, synth_tts_pcm, transcribe
 from dsh_bridge import DshBridge
+from dsh_voice import DshVoiceLoop
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -85,9 +86,11 @@ def make_messages():
 class Gateway:
     def __init__(self, voice_mode="tts", vosk_model="", llm_url="", llm_model="gpt-4o-mini", llm_api_key="",
                  tts_backend="sapi", coopanion_runtime="", dsh_relay="", dsh_token="", dsh_token_file="",
-                 dsh_code="", dsh_session_limit=8, dsh_poll_seconds=3.0):
+                 dsh_code="", dsh_session_limit=8, dsh_poll_seconds=3.0,
+                 dsh_reply_timeout=60.0, dsh_reply_poll=1.0):
         self.dsh_relay = dsh_relay
         self.dsh = None
+        self.dsh_voice = None
         self.sessions = [] if dsh_relay else make_sessions()
         self.approvals = [] if dsh_relay else make_approvals()
         self.messages = [] if dsh_relay else make_messages()
@@ -105,6 +108,10 @@ class Gateway:
             self.dsh = DshBridge(
                 self, dsh_relay, token=dsh_token, token_file=dsh_token_file, code=dsh_code,
                 session_limit=dsh_session_limit, poll_seconds=dsh_poll_seconds, log=log,
+            )
+            self.dsh_voice = DshVoiceLoop(
+                self, self.dsh.client, reply_timeout=dsh_reply_timeout,
+                poll_interval=dsh_reply_poll, log=log,
             )
 
     def session(self, sid):
@@ -282,6 +289,29 @@ class Gateway:
                     log("voice.end bytes=%d duration=%.2fs" % (n, dur))
                     if self.voice_mode == "tts":
                         transcript, engine = transcribe(bytes(voice_buffer), self.vosk_model)
+                        if self.dsh_voice is not None:
+                            # Real DSH mode: send the transcript to the mapped DSH
+                            # session, wait for a fresh assistant message, and
+                            # return its text.  No PC-side TTS (the watch speaks
+                            # locally); messages are synced via the bridge snapshot.
+                            if is_usable_transcript(transcript, engine):
+                                reply_text = await asyncio.to_thread(
+                                    self.dsh_voice.turn, voice_session_id, transcript)
+                                log("voice pipeline dsh=1 asr=%s transcript=%r reply=%r" % (
+                                    engine, transcript, reply_text))
+                                try:
+                                    await self.dsh.async_refresh()
+                                except Exception as e:
+                                    log("DSH refresh after voice failed:", e)
+                            else:
+                                reply_text = "没有识别到有效语音，未发送到 DSH。"
+                                log("voice pipeline dsh=skip asr=%s transcript=%r" % (
+                                    engine, transcript))
+                            await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t, "text": transcript})
+                            await self.send(writer, {"v": 1, "type": "voice.reply", "turn_id": t, "text": reply_text})
+                            await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t})
+                            log("voice dsh reply sent transcript=%r reply=%r" % (transcript, reply_text))
+                            continue
                         reply_text = make_reply(
                             transcript,
                             llm_url=self.llm_url,
@@ -459,6 +489,10 @@ async def main():
                     help="relay pairing code when no token is available")
     ap.add_argument("--dsh-session-limit", type=int, default=8)
     ap.add_argument("--dsh-poll-seconds", type=float, default=3.0)
+    ap.add_argument("--dsh-reply-timeout", type=float, default=60.0,
+                    help="seconds to wait for a new DSH assistant reply after a voice prompt")
+    ap.add_argument("--dsh-reply-poll", type=float, default=1.0,
+                    help="seconds between /api/session polls while waiting for a DSH reply")
     args = ap.parse_args()
     if args.tts_backend == "qwen" and not args.coopanion_runtime:
         ap.error("--tts-backend qwen requires --coopanion-runtime or COOPANION_TTS_RUNTIME")
@@ -476,6 +510,8 @@ async def main():
         dsh_code=args.dsh_code,
         dsh_session_limit=args.dsh_session_limit,
         dsh_poll_seconds=args.dsh_poll_seconds,
+        dsh_reply_timeout=args.dsh_reply_timeout,
+        dsh_reply_poll=args.dsh_reply_poll,
     )
     if gateway.dsh is not None:
         try:
@@ -486,7 +522,9 @@ async def main():
             log("DSH initial refresh failed:", e)
     server = await asyncio.start_server(make_handler(gateway), "127.0.0.1", args.port)
     log("mock gateway listening ws://127.0.0.1:%d/ws/agent (voice-mode=%s%s)" % (
-        args.port, args.voice_mode, ", dsh=" + args.dsh_relay if gateway.dsh is not None else ""))
+        args.port, args.voice_mode,
+        (", dsh=" + args.dsh_relay + ", reply-timeout=%.1fs" % args.dsh_reply_timeout)
+        if gateway.dsh is not None else ""))
     dsh_task = asyncio.create_task(gateway.dsh.run()) if gateway.dsh is not None else None
     async with server:
         await server.serve_forever()

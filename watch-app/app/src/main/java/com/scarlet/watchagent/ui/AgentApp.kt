@@ -134,7 +134,11 @@ fun AgentApp() {
                 approvals = approvals,
                 connection = store.connection,
                 statusLine = store.statusLine,
-                onOpenSession = { screen = Screen.SessionDetail(it) },
+                onOpenSession = { id ->
+                    voice.stop()
+                    voiceState = VoiceUiState()
+                    screen = Screen.SessionDetail(id)
+                },
                 onOpenApprovals = { screen = Screen.Approvals },
                 onOpenSettings = { screen = Screen.Settings },
             )

@@ -267,6 +267,21 @@ def transcribe(pcm16k, vosk_model_dir):
     return ("（未配置 ASR，收到 %.1f 秒音频）" % (len(pcm16k) / 32000.0), "fallback")
 
 
+def is_usable_transcript(transcript, engine):
+    """True when ASR produced real text rather than a placeholder/failure string.
+
+    ``transcribe`` returns Chinese parenthesised placeholders for a missing
+    model, an ASR failure or silence.  In DSH mode those must never be sent to
+    a real conversation.
+    """
+    text = (transcript or "").strip()
+    if not text:
+        return False
+    if engine in ("fallback", "error"):
+        return False
+    return not text.startswith("（")
+
+
 def make_reply(transcript, llm_url="", llm_api_key="", llm_model="gpt-4o-mini"):
     """Generate a reply text.
 
