@@ -253,11 +253,14 @@ WAKE_PREFIXES = ("你好小智", "小智小智", "你好肥鱼")
 
 
 def strip_wake_prefix(text):
-    """Drop a leading wake word if barge-in captured it as part of a command."""
+    """Drop a leading wake word (ASR may insert commas/spaces between chars)."""
     s = (text or "").strip()
+    seps = r"[\s，、。,.!！?？:：;；~～]*"
     for w in WAKE_PREFIXES:
-        if s.startswith(w):
-            s = s[len(w):].lstrip("，、。,.!！?？ ")
+        pat = r"^\s*" + seps.join(re.escape(ch) for ch in w) + seps
+        new = re.sub(pat, "", s, count=1)
+        if new != s:
+            s = new.strip()
             break
     return s.strip()
 

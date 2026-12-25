@@ -87,6 +87,8 @@ class VoicePipelineTests(unittest.TestCase):
 
     def test_strip_wake_prefix(self):
         self.assertEqual(vp.strip_wake_prefix("你好小智，今天天气怎么样"), "今天天气怎么样")
+        self.assertEqual(vp.strip_wake_prefix("你好，小智，现在几点了？"), "现在几点了？")
+        self.assertEqual(vp.strip_wake_prefix("你好 小智 现在几点"), "现在几点")
         self.assertEqual(vp.strip_wake_prefix("小智小智 现在几点"), "现在几点")
         self.assertEqual(vp.strip_wake_prefix("你好肥鱼"), "")
         self.assertEqual(vp.strip_wake_prefix("今天天气怎么样"), "今天天气怎么样")
