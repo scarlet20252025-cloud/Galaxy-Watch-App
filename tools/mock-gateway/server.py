@@ -88,7 +88,7 @@ def make_messages():
 class Gateway:
     def __init__(self, voice_mode="tts", vosk_model="", llm_url="", llm_model="gpt-4o-mini", llm_api_key="",
                  tts_backend="sapi", coopanion_runtime="", sherpa_tts_model="", dsh_relay="", dsh_token="", dsh_token_file="",
-                 dsh_code="", dsh_session_limit=8, dsh_poll_seconds=3.0,
+                 dsh_code="", dsh_session_limit=8, dsh_poll_seconds=3.0, dsh_events=False,
                  dsh_reply_timeout=60.0, dsh_reply_poll=0.3,
                  voice_agent_enabled=False, voice_agent_base_url="",
                  voice_agent_model="", voice_agent_api_key="",
@@ -130,6 +130,7 @@ class Gateway:
             self.dsh = DshBridge(
                 self, dsh_relay, token=dsh_token, token_file=dsh_token_file, code=dsh_code,
                 session_limit=dsh_session_limit, poll_seconds=dsh_poll_seconds, log=log,
+                use_events=dsh_events,
             )
             self.dsh_voice = DshVoiceLoop(
                 self, self.dsh.client, reply_timeout=dsh_reply_timeout,
@@ -693,6 +694,8 @@ async def main():
                     help="relay pairing code when no token is available")
     ap.add_argument("--dsh-session-limit", type=int, default=8)
     ap.add_argument("--dsh-poll-seconds", type=float, default=3.0)
+    ap.add_argument("--dsh-events", action="store_true",
+                    help="subscribe to relay SSE /api/events for immediate DSH refresh (fallback poll remains)")
     ap.add_argument("--dsh-reply-timeout", type=float, default=60.0,
                     help="seconds to wait for a new DSH assistant reply after a voice prompt")
     ap.add_argument("--dsh-reply-poll", type=float, default=0.3,
@@ -722,6 +725,7 @@ async def main():
         dsh_code=args.dsh_code,
         dsh_session_limit=args.dsh_session_limit,
         dsh_poll_seconds=args.dsh_poll_seconds,
+        dsh_events=args.dsh_events,
         dsh_reply_timeout=args.dsh_reply_timeout,
         dsh_reply_poll=args.dsh_reply_poll,
         voice_agent_enabled=args.voice_agent,

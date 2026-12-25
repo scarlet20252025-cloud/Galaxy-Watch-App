@@ -18,6 +18,7 @@ import asyncio
 import datetime
 import json
 import os
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -128,7 +129,7 @@ def _collapse(text, limit):
 
 class DshBridge:
     def __init__(self, gateway, base_url, token="", token_file="", session_limit=8, poll_seconds=3.0,
-                 code="", log=print):
+                 code="", log=print, use_events=False):
         self.gateway = gateway
         self.log = log
         self.session_limit = max(1, int(session_limit))
@@ -138,6 +139,11 @@ class DshBridge:
         self.last_key = None
         self._polling = False
         self._wake = None
+        self.use_events = bool(use_events)
+        self._loop = None
+        self._events_stop = threading.Event()
+        self._events_connected = False
+        self._events_seen = 0
 
     def _fetch_session(self, sid):
         try:
@@ -265,8 +271,9 @@ class DshBridge:
         self.gateway.approvals = state["approvals"]
         self.gateway.messages = state["messages"]
         if state["changed"]:
-            self.log("DSH sync: sessions=%d approvals=%d messages=%d" % (
-                len(state["sessions"]), len(state["approvals"]), len(state["messages"])))
+            self.log("DSH sync [%s]: sessions=%d approvals=%d messages=%d" % (
+                time.strftime("%H:%M:%S"), len(state["sessions"]), len(state["approvals"]),
+                len(state["messages"])))
         return state["changed"]
 
     def request_refresh(self):
@@ -277,9 +284,48 @@ class DshBridge:
             except Exception:
                 pass
 
+    def _event_stream_loop(self):
+        """Read relay SSE (/api/events) and wake the async poller on DSH frames."""
+        url = self.client.base_url + "/api/events"
+        headers = {"Authorization": "Bearer " + self.client.token, "Accept": "text/event-stream"}
+        while not self._events_stop.is_set():
+            try:
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=300) as resp:
+                    if not self._events_connected:
+                        self._events_connected = True
+                        self.log("DSH events connected:", url)
+                    while not self._events_stop.is_set():
+                        line = resp.readline()
+                        if not line:
+                            break
+                        if line.startswith(b"data:"):
+                            self._events_seen += 1
+                            if self._events_seen <= 3:
+                                self.log("DSH event push #%d at %s -> wake" % (
+                                    self._events_seen, time.strftime("%H:%M:%S")))
+                            loop = self._loop
+                            if loop is not None:
+                                try:
+                                    loop.call_soon_threadsafe(self._wake.set)
+                                except Exception:
+                                    pass
+            except Exception as e:
+                if self._events_connected:
+                    self._events_connected = False
+                    self.log("DSH events stream lost:", e)
+                if not self._events_stop.is_set():
+                    time.sleep(2.0)
+
     async def run(self):
         self._wake = asyncio.Event()
-        self.log("DSH bridge polling every %.1fs (limit=%d sessions)" % (self.poll_seconds, self.session_limit))
+        self._loop = asyncio.get_running_loop()
+        if self.use_events:
+            threading.Thread(target=self._event_stream_loop, daemon=True, name="dsh-events").start()
+            self.log("DSH bridge events + fallback poll every %.1fs (limit=%d sessions)" % (
+                self.poll_seconds, self.session_limit))
+        else:
+            self.log("DSH bridge polling every %.1fs (limit=%d sessions)" % (self.poll_seconds, self.session_limit))
         while True:
             try:
                 changed = await asyncio.to_thread(self.refresh_once)
