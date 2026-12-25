@@ -334,6 +334,7 @@ class VoiceController(
             val captureStart = System.currentTimeMillis()
             var speechStartAt = 0L
             var lastVoiceAt = 0L
+            var onsetStreak = 0
             var vadDebugTick = 0
             try {
                 while (!stopRequested) {
@@ -350,11 +351,14 @@ class VoiceController(
                         if (!speechDetected) {
                             preRoll.addLast(chunk)
                             while (preRoll.size > PREROLL_CHUNKS) preRoll.removeFirst()
-                            if (rms >= ONSET_RMS) {
+                            // Require two consecutive loud frames (200 ms) so a single
+                            // click or speaker transient does not end the listening window.
+                            if (rms >= ONSET_RMS) onsetStreak++ else onsetStreak = 0
+                            if (onsetStreak >= 2) {
                                 speechDetected = true
                                 speechStartAt = now
                                 lastVoiceAt = now
-                                Log.i(TAG, "command onset rms=%.0f preRoll=%d".format(rms, preRoll.size))
+                                Log.i(TAG, "command onset rms=%.0f preRoll=%d streak=%d".format(rms, preRoll.size, onsetStreak))
                                 while (preRoll.isNotEmpty()) {
                                     val c = preRoll.removeFirst()
                                     webSocket.send(c.toByteString())

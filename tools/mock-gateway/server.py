@@ -36,6 +36,7 @@ from voice_pipeline import is_usable_transcript, make_reply, synth_tts_pcm, tran
 from dsh_bridge import DshBridge
 from dsh_voice import DshVoiceLoop
 from voice_agent import VoiceAgent
+from sherpa_asr import SenseVoiceAsr
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -91,11 +92,19 @@ class Gateway:
                  dsh_reply_timeout=60.0, dsh_reply_poll=0.3,
                  voice_agent_enabled=False, voice_agent_base_url="",
                  voice_agent_model="", voice_agent_api_key="",
-                 voice_agent_credentials=""):
+                 voice_agent_credentials="", sherpa_asr_model=""):
         self.dsh_relay = dsh_relay
         self.dsh = None
         self.dsh_voice = None
         self.voice_agent = None
+        self.sensevoice = None
+        if sherpa_asr_model:
+            try:
+                self.sensevoice = SenseVoiceAsr(sherpa_asr_model, num_threads=2)
+                log("ASR: SenseVoice int8 loaded from %s" % sherpa_asr_model)
+            except Exception as e:
+                log("ASR: SenseVoice load failed (%s); falling back to Vosk" % str(e)[:160])
+                self.sensevoice = None
         if voice_agent_enabled:
             self.voice_agent = VoiceAgent(
                 base_url=voice_agent_base_url, model=voice_agent_model,
@@ -301,7 +310,11 @@ class Gateway:
                     t_voice = time.monotonic()
                     log("voice.end bytes=%d duration=%.2fs" % (n, dur))
                     if self.voice_mode == "tts":
-                        transcript, engine = transcribe(bytes(voice_buffer), self.vosk_model)
+                        if self.sensevoice is not None:
+                            transcript, engine = await asyncio.to_thread(
+                                self.sensevoice.transcribe, bytes(voice_buffer))
+                        else:
+                            transcript, engine = transcribe(bytes(voice_buffer), self.vosk_model)
                         t_asr = time.monotonic()
                         if self.voice_agent is not None:
                             # Standalone direct-LLM voice agent: independent of DSH
@@ -522,6 +535,8 @@ async def main():
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--voice-mode", choices=["tts", "echo"], default="tts")
     ap.add_argument("--vosk-model", default="")
+    ap.add_argument("--sherpa-asr-model", default=os.environ.get("VOICE_SHERPA_ASR_MODEL", ""),
+                    help="SenseVoice int8 model dir (model.int8.onnx + tokens.txt); overrides Vosk when set")
     ap.add_argument("--llm-url", default=os.environ.get("WATCH_LLM_URL", ""), help="OpenAI-compatible base URL or full /chat/completions URL")
     ap.add_argument("--llm-model", default=os.environ.get("WATCH_LLM_MODEL", "gpt-4o-mini"))
     ap.add_argument("--llm-api-key", default=os.environ.get("WATCH_LLM_API_KEY", ""))
@@ -572,6 +587,7 @@ async def main():
         voice_agent_model=args.voice_agent_model,
         voice_agent_api_key=args.voice_agent_api_key,
         voice_agent_credentials=args.voice_agent_credentials,
+        sherpa_asr_model=args.sherpa_asr_model,
     )
     if gateway.dsh is not None:
         try:
