@@ -7,7 +7,12 @@ import androidx.compose.runtime.setValue
 import com.scarlet.watchagent.data.MockData
 import com.scarlet.watchagent.model.AgentSession
 import com.scarlet.watchagent.model.ApprovalRequest
+import com.scarlet.watchagent.model.ChatMessage
+import com.scarlet.watchagent.model.MessageRole
 import com.scarlet.watchagent.model.RunState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 enum class ConnectionState(val label: String) {
     DISCONNECTED("未连接"),
@@ -19,6 +24,7 @@ enum class ConnectionState(val label: String) {
 class AgentStore(useMockInitially: Boolean = true) {
     val sessions = mutableStateListOf<AgentSession>()
     val approvals = mutableStateListOf<ApprovalRequest>()
+    val messages = mutableStateListOf<ChatMessage>()
 
     var connection by mutableStateOf(ConnectionState.DISCONNECTED)
         private set
@@ -33,6 +39,9 @@ class AgentStore(useMockInitially: Boolean = true) {
         if (useMockInitially) {
             sessions.addAll(MockData.sessions)
             approvals.addAll(MockData.approvals)
+            MockData.messagesBySession.forEach { (sessionId, list) ->
+                list.forEach { messages.add(it.copy(sessionId = sessionId)) }
+            }
         }
     }
 
@@ -60,14 +69,52 @@ class AgentStore(useMockInitially: Boolean = true) {
         statusLine = "连接断开，自动重连中…"
     }
 
-    fun applySnapshot(seq: Long, newSessions: List<AgentSession>, newApprovals: List<ApprovalRequest>) {
+    fun applySnapshot(
+        seq: Long,
+        newSessions: List<AgentSession>,
+        newApprovals: List<ApprovalRequest>,
+        newMessages: List<ChatMessage> = emptyList(),
+    ) {
         // A snapshot is authoritative: it may come from a restarted server with a reset sequence.
         lastSeq = seq
         sessions.clear()
         sessions.addAll(newSessions)
         approvals.clear()
         approvals.addAll(newApprovals)
+        messages.clear()
+        messages.addAll(newMessages)
     }
+
+    fun upsertMessage(seq: Long, message: ChatMessage) {
+        if (seq > lastSeq) lastSeq = seq
+        if (message.id.isBlank()) return
+        val index = messages.indexOfFirst { it.id == message.id }
+        if (index >= 0) messages[index] = message else messages.add(message)
+        val sessionIndex = sessions.indexOfFirst { it.id == message.sessionId }
+        if (sessionIndex >= 0) {
+            sessions[sessionIndex] = sessions[sessionIndex].copy(
+                preview = message.text.replace('\n', ' ').take(64),
+                updatedAt = message.time.ifBlank { sessions[sessionIndex].updatedAt },
+            )
+        }
+    }
+
+    /** Optimistic local echo; the server echoes the same message id (client_msg_id). */
+    fun addLocalMessage(id: String, sessionId: String, text: String) {
+        val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+        upsertMessage(
+            0L,
+            ChatMessage(
+                id = id,
+                role = MessageRole.USER,
+                text = text,
+                time = time,
+                sessionId = sessionId,
+            ),
+        )
+    }
+
+    fun messagesFor(sessionId: String): List<ChatMessage> = messages.filter { it.sessionId == sessionId }
 
     fun upsertSession(seq: Long, session: AgentSession) {
         if (seq > lastSeq) lastSeq = seq

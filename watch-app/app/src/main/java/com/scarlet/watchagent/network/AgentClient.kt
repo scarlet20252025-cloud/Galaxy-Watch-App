@@ -88,7 +88,16 @@ class AgentClient(
                     envelope.seq,
                     AgentProtocol.parseSessions(envelope.payload),
                     AgentProtocol.parseApprovals(envelope.payload),
+                    AgentProtocol.parseMessages(envelope.payload),
                 )
+            }
+
+            "message.upsert" -> {
+                val obj = envelope.payload.optJSONObject("message") ?: envelope.payload
+                val message = AgentProtocol.messageFromJson(obj)
+                if (message.id.isNotBlank() && message.sessionId.isNotBlank()) {
+                    store.upsertMessage(envelope.seq, message)
+                }
             }
 
             "session.delta" -> {
@@ -133,6 +142,18 @@ class AgentClient(
             reconnect = runnable
             main.postDelayed(runnable, delay)
         }
+    }
+
+    /** Returns the generated client_msg_id, or an empty string if the socket is not connected. */
+    fun sendPrompt(sessionId: String, text: String): String {
+        val ws = socket ?: return ""
+        val clientMsgId = UUID.randomUUID().toString()
+        val message = AgentProtocol.sessionPrompt(clientMsgId, sessionId, text)
+        main.post {
+            ws.send(message)
+            onEvent?.invoke("session.prompt sent: $sessionId")
+        }
+        return clientMsgId
     }
 
     fun sendApproval(approvalId: String, decision: String) {

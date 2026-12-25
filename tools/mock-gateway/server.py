@@ -8,6 +8,9 @@ Protocol v1:
   server -> {"v":1,"type":"approval.requested","seq":N,"payload":{...}}
   server -> {"v":1,"type":"approval.resolved","seq":N,"payload":{"request_id":"...","decision":"allow_once|deny"}}
   client -> {"v":1,"type":"approval.respond","client_msg_id":"...","payload":{"request_id":"...","decision":"..."}}
+  client -> {"v":1,"type":"session.prompt","client_msg_id":"<uuid>","payload":{"session_id":"s1","text":"继续"}}
+  server -> {"v":1,"type":"message.upsert","seq":N,"payload":{"message":{...}}}
+  snapshot payload also includes "messages": [...]
 
 Run: python tools/mock-gateway/server.py [--port 8765]
 """
@@ -18,6 +21,7 @@ import hashlib
 import json
 import struct
 import sys
+import time
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -48,10 +52,29 @@ def make_approvals():
     ]
 
 
+def make_messages():
+    return [
+        {"id": "m0", "session_id": "s1", "role": "system", "text": "网关快照：会话消息已同步（Mock 网关）", "time": "14:10"},
+        {"id": "m1", "session_id": "s1", "role": "user", "text": "帮我把这个端口连上 192.168.137.184:44357", "time": "13:40"},
+        {"id": "m2", "session_id": "s1", "role": "agent", "text": "收到。先确认 adbd 正在监听，再执行 adb connect。需要你点一下批准。", "time": "13:41"},
+        {"id": "m3", "session_id": "s1", "role": "system", "text": "审批请求已发送：shell / adb connect", "time": "13:42"},
+        {"id": "m4", "session_id": "s2", "role": "user", "text": "控制面 WSS 先按快照+增量做，断线要能补齐。", "time": "13:30"},
+        {"id": "m5", "session_id": "s2", "role": "agent", "text": "方案：session.snapshot 带 seq；之后 *.delta 带 seq 递增；重连带 last_seq；客户端消息带 client_msg_id 幂等。", "time": "13:34"},
+        {"id": "m6", "session_id": "s2", "role": "agent", "text": "正在写 Gateway.kt；写文件前会发审批请求。", "time": "13:40"},
+        {"id": "m7", "session_id": "s3", "role": "user", "text": "语音先做按住说话，半双工。", "time": "11:50"},
+        {"id": "m8", "session_id": "s3", "role": "agent", "text": "链路：16k PCM → Opus 24kbps/20ms → WSS /ws/voice → ASR/LLM/TTS → 回播。第一版不做 AEC。", "time": "11:55"},
+        {"id": "m9", "session_id": "s3", "role": "system", "text": "最近一次：3 秒语音往返 1.8s，回放正常。", "time": "12:15"},
+        {"id": "m10", "session_id": "s4", "role": "user", "text": "表盘放状态和待审批数量就行，别在表盘上审批。", "time": "10:50"},
+        {"id": "m11", "session_id": "s4", "role": "agent", "text": "收到，按 Agent Pulse 方案做；正在校验 WFF XML。", "time": "10:58"},
+        {"id": "m12", "session_id": "s4", "role": "system", "text": "错误：watch_face_info.xml 缺少 Preview 资源", "time": "11:02"},
+    ]
+
+
 class Gateway:
     def __init__(self):
         self.sessions = make_sessions()
         self.approvals = make_approvals()
+        self.messages = make_messages()
         self.seq = 1
         self.clients = set()
         self.sim_started = False
@@ -64,7 +87,8 @@ class Gateway:
 
     def snapshot(self):
         return {"v": 1, "type": "snapshot", "seq": self.seq,
-                "payload": {"sessions": self.sessions, "approvals": self.approvals}}
+                "payload": {"sessions": self.sessions, "approvals": self.approvals,
+                            "messages": self.messages}}
 
     async def broadcast(self, obj):
         text = json.dumps(obj, ensure_ascii=False)
@@ -120,6 +144,48 @@ class Gateway:
             log("resolved", rid, decision, "seq", self.seq)
         elif typ == "ping":
             await self.send(client, {"v": 1, "type": "pong"})
+        elif typ == "session.prompt":
+            payload = obj.get("payload") or {}
+            sid = payload.get("session_id")
+            text = payload.get("text", "")
+            cid = obj.get("client_msg_id") or ("u-%d" % self.seq)
+            s = self.session(sid)
+            if s is None:
+                log("prompt for unknown session:", sid)
+                return
+            now = time.strftime("%H:%M")
+            user_msg = {"id": cid, "session_id": sid, "role": "user", "text": text, "time": now}
+            self.messages.append(user_msg)
+            s["preview"] = text[:64]
+            s["updated_at"] = now
+            s["state"] = "working"
+            self.seq += 1
+            await self.broadcast({"v": 1, "type": "message.upsert", "seq": self.seq,
+                                  "payload": {"message": user_msg}})
+            await self.broadcast({"v": 1, "type": "session.delta", "seq": self.seq,
+                                  "payload": {"session": s}})
+            log("prompt from watch:", sid, repr(text), "seq", self.seq)
+            asyncio.create_task(self.reply(sid, text))
+
+    async def reply(self, sid, text):
+        await asyncio.sleep(1.2)
+        s = self.session(sid)
+        if s is None:
+            return
+        now = time.strftime("%H:%M")
+        reply_text = "（Mock 网关）收到「%s」；这是控制面联调的自动回复。" % text
+        msg = {"id": "asst-%d" % int(time.time() * 1000), "session_id": sid, "role": "agent",
+               "text": reply_text, "time": now}
+        self.messages.append(msg)
+        s["preview"] = reply_text[:64]
+        s["updated_at"] = now
+        s["state"] = "idle"
+        self.seq += 1
+        await self.broadcast({"v": 1, "type": "message.upsert", "seq": self.seq,
+                              "payload": {"message": msg}})
+        await self.broadcast({"v": 1, "type": "session.delta", "seq": self.seq,
+                              "payload": {"session": s}})
+        log("auto-reply:", sid, "seq", self.seq)
 
     async def simulate(self):
         await asyncio.sleep(4)

@@ -2,6 +2,8 @@ package com.scarlet.watchagent.network
 
 import com.scarlet.watchagent.model.AgentSession
 import com.scarlet.watchagent.model.ApprovalRequest
+import com.scarlet.watchagent.model.ChatMessage
+import com.scarlet.watchagent.model.MessageRole
 import com.scarlet.watchagent.model.RunState
 import org.json.JSONObject
 
@@ -47,6 +49,43 @@ object AgentProtocol {
             }
         }
     }
+
+    fun parseMessages(payload: JSONObject): List<ChatMessage> {
+        val array = payload.optJSONArray("messages") ?: return emptyList()
+        return buildList {
+            for (i in 0 until array.length()) {
+                array.optJSONObject(i)?.let { add(messageFromJson(it)) }
+            }
+        }
+    }
+
+    fun messageFromJson(obj: JSONObject): ChatMessage = ChatMessage(
+        id = obj.optString("id"),
+        role = roleFromWire(obj.optString("role", "agent")),
+        text = obj.optString("text", ""),
+        time = obj.optString("time", ""),
+        sessionId = obj.optString("session_id", ""),
+    )
+
+    fun roleFromWire(value: String): MessageRole = when (value.lowercase()) {
+        "user" -> MessageRole.USER
+        "system" -> MessageRole.SYSTEM
+        "agent", "assistant" -> MessageRole.AGENT
+        else -> MessageRole.SYSTEM
+    }
+
+    fun sessionPrompt(clientMsgId: String, sessionId: String, text: String): String =
+        JSONObject()
+            .put("v", 1)
+            .put("type", "session.prompt")
+            .put("client_msg_id", clientMsgId)
+            .put(
+                "payload",
+                JSONObject()
+                    .put("session_id", sessionId)
+                    .put("text", text),
+            )
+            .toString()
 
     fun sessionFromJson(obj: JSONObject): AgentSession = AgentSession(
         id = obj.optString("id"),

@@ -128,10 +128,19 @@ fun AgentApp() {
                 } else {
                     SessionDetailScreen(
                         session = session,
-                        messages = MockData.messagesBySession[current.id].orEmpty(),
+                        messages = store.messagesFor(current.id),
                         pendingApprovals = approvals.count { it.sessionId == current.id },
+                        connected = store.connection == ConnectionState.CONNECTED,
                         onBack = { screen = Screen.Home },
                         onOpenApprovals = { screen = Screen.Approvals },
+                        onQuickPrompt = { text ->
+                            if (store.connection == ConnectionState.CONNECTED) {
+                                val msgId = client.sendPrompt(session.id, text)
+                                if (msgId.isNotBlank()) {
+                                    store.addLocalMessage(msgId, session.id, text)
+                                }
+                            }
+                        },
                     )
                 }
             }
@@ -314,8 +323,10 @@ private fun SessionDetailScreen(
     session: AgentSession,
     messages: List<ChatMessage>,
     pendingApprovals: Int,
+    connected: Boolean,
     onBack: () -> Unit,
     onOpenApprovals: () -> Unit,
+    onQuickPrompt: (String) -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
     Box(Modifier.fillMaxSize().background(Bg)) {
@@ -372,8 +383,28 @@ private fun SessionDetailScreen(
                     }
                 }
             }
+            if (messages.isEmpty()) {
+                item {
+                    Text(
+                        "暂无消息；点下方快速指令发送一条测试指令。",
+                        color = TextMuted,
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    )
+                }
+            }
             items(count = messages.size) { index ->
                 MessageBubble(messages[index])
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    QuickActionChip("继续", Modifier.weight(1f), connected) { onQuickPrompt("继续") }
+                    QuickActionChip("总结进展", Modifier.weight(1f), connected) { onQuickPrompt("总结当前进展") }
+                }
             }
             item {
                 Box(
@@ -394,6 +425,25 @@ private fun SessionDetailScreen(
             }
         }
         TimeText(Modifier.align(Alignment.TopCenter))
+    }
+}
+
+@Composable
+private fun QuickActionChip(
+    text: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (enabled) CardBg else CardBgAlt)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = if (enabled) Accent else TextMuted, fontSize = 12.sp)
     }
 }
 

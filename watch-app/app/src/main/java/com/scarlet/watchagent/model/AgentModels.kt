@@ -25,6 +25,7 @@ data class ChatMessage(
     val role: MessageRole,
     val text: String,
     val time: String,
+    val sessionId: String = "",
 )
 
 data class ApprovalRequest(

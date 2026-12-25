@@ -11,7 +11,7 @@
   - 工程暂用本机可用、可快速下载的保守组合：Gradle 8.8 / AGP 8.6.1 / Kotlin 2.0.21 / Wear Compose 1.4.0 / compileSdk 35（中文路径需 `android.overridePathCheck=true`）；后续再迁到 [docs/02](docs/02-wear-os-dev.md) 推荐的 AGP 9.5.3 / Kotlin 2.5.0 / Wear Compose 1.7.2。
 - **第一轮精简已完成**：冻结 37 个包（Play 商店、Google 助手/Bixby 唤醒、Samsung Global Goals、Google 地图、三星账号/云、遥测、测试工具等），保留语音/TTS、媒体、健康、输入法、连接组件与表盘引擎；记录/恢复命令见 [docs/16](docs/16-debloat-log.md)。
 - **UI 壳已上表验证**（2026-12-25）：主页会话列表（4 个 Mock 会话 + 待审批横幅）→ 会话详情（消息流）→ 审批中心 → 审批详情（允许一次 / 拒绝）；实测点击「允许一次」后返回会话页、状态变为「运行中」。截图见 `docs/data/screenshot-home-20261225.png`、`screenshot-approvals-20261225.png`、`screenshot-approval-detail-20261225.png`、`screenshot-session-detail-20261225.png`。
-- **控制面 WebSocket 已接上并真机联调通过**（2026-12-25）：`AgentClient`（OkHttp WebSocket）+ `AgentStore` + 网关连接设置页；用本机 Python Mock 网关经 ADB reverse 实测「连接 → 快照 → delta 推送 → 审批回传 → 杀网关显示重连中 → 自动重连并恢复快照」。协议与验证记录见 [docs/18](docs/18-control-plane-ws-client.md)；会话详情里的消息气泡仍来自本地 `MockData`，下一步把消息同步纳入协议。
+- **控制面 WebSocket 已接上并真机联调通过**（2026-12-25）：`AgentClient`（OkHttp WebSocket）+ `AgentStore` + 网关连接设置页；用本机 Python Mock 网关经 ADB reverse 实测「连接 → 快照 → delta 推送 → 审批回传 → 杀网关显示重连中 → 自动重连并恢复快照」。协议与验证记录见 [docs/18](docs/18-control-plane-ws-client.md)。第二轮又接上了**消息同步 + 快速指令**：快照携带 `messages`、`message.upsert` 增量、客户端 `session.prompt`；真机实测打开会话显示服务端消息，点「继续」后服务器回显用户气泡并返回 Mock 自动回复。会话详情已不再读 `MockData`（仅 `MockData` 作为未连接时的兜底初始数据）。
 - 已确认的关键事实：
   - 蓝牙版**有 Wi-Fi（2.4/5GHz）**、蓝牙 5.3，**没有 eSIM**；LTE 版才支持 eSIM，但外版 LTE 在国内开不了运营商 eSIM。
   - ADB 走 **无线调试**（`adb pair` / `adb connect`），没有 USB 口。

@@ -81,7 +81,7 @@ Agent Watch
 
 ## 5. 已知限制 / 下一步
 
-- **审批消息文本仍来自本地 `MockData`**：协议当前只同步会话元数据与审批，不同步消息内容；会话详情中的消息气泡仍读 MockData。下一步把 `messages` 加入 snapshot/delta，或按会话按需拉取。
+- **会话消息已接入协议（第二轮，见第 6 节）**：仍无消息分页/编辑/删除，Mock 自动回复只是流程占位。
 - **端点硬编码预设**：设置页目前只有两个预设端点，不能任意编辑；也没有持久化（App 重启回默认）。后续加 DataStore/SharedPreferences 或手机伴侣配置（也可支持扫码/配对码）。
 - **`ws://` 明文**：仅用于局域网/ADB 反向开发；正式网关应使用 `wss://` 并启用 TLS、配对码/短期 token、刷新与吊销。当前没有认证与鉴权。
 - **`client_msg_id` 未去重**：Mock 网关没做幂等表，正式网关必须做（同一 `client_msg_id` 只执行一次）。
@@ -89,3 +89,35 @@ Agent Watch
 - **Mock 网关只监听 `127.0.0.1`**：`LAN_ENDPOINT` 需要改监听地址和 Windows 防火墙规则后才能用。
 - 调试设置尚未恢复：`svc power stayon true`、`screen_off_timeout=1800000` 等仍在生效；全部联调结束后要恢复默认省电策略。
 - **WFF 表盘、复杂功能数据源、语音 MVP、真实网关（DSH/AAP 适配）** 仍未实现，是本目标后续轮次的主要工作。
+
+## 6. 第二轮：消息同步与快速指令（2026-12-25 14:10–14:13）
+
+### 协议扩展
+
+- `snapshot.payload` 新增 `messages`：`[{id, session_id, role, text, time}]`；`role` 支持 `user`/`agent`/`assistant`/`system`。
+- 新增服务器事件 `message.upsert`：`{"v":1,"type":"message.upsert","seq":N,"payload":{"message":{...}}}`。
+- 新增客户端消息 `session.prompt`：`{"v":1,"type":"session.prompt","client_msg_id":"<uuid>","payload":{"session_id":"s1","text":"继续"}}`。
+- Mock 网关收到 `session.prompt` 后：把客户端 `client_msg_id` 作为用户消息 `id` 落库并广播 `message.upsert` + `session.delta(state=working)`；1.2s 后追加助手自动回复（`role=agent`）并再广播 `message.upsert` + `session.delta(state=idle)`。
+
+### 客户端 / UI 改动
+
+- `AgentModels.kt`：`ChatMessage` 增加 `sessionId`（默认空，兼容旧 MockData 构造）。
+- `AgentStore.kt`：新增 `messages` 状态列表；`applySnapshot(seq, sessions, approvals, messages)` 全量替换；`upsertMessage`、`addLocalMessage`、`messagesFor(sessionId)`。消息 upsert 时同步把会话 `preview`/`updatedAt` 更新为最新消息。
+- `AgentClient.kt`：处理 `message.upsert`；新增 `sendPrompt(sessionId, text): String`（没有连接时返回空串，不发送）。
+- `AgentApp.kt`：会话详情改为读取 `store.messagesFor(session.id)`（不再读 `MockData`）；新增「继续」「总结进展」两个快速指令按钮（仅连接时可用），点击后立即本地乐观回显用户气泡，并发送 `session.prompt`。
+
+### 真机验证（SM-L310，2026-12-25 14:12–14:13）
+
+- 安装新 APK 并连接 Mock 网关（ADB reverse），快照加载后打开会话 s1：首条消息显示 **「网关快照：会话消息已同步（Mock 网关）」**（该消息只在服务端快照里，不在本地 MockData 中）→ 证明 `snapshot.messages` 生效。
+- 滚动到快速指令，点「继续」：
+  - 服务器日志：`recv: session.prompt a998a3f6-...`、`prompt from watch: s1 '继续' seq 4`、`auto-reply: s1 seq 5`；
+  - 界面出现用户气泡「继续」与 `14:12` 时间戳；
+  - 继续滚动可见助手气泡 **「（Mock 网关）收到「继续」；这是控制面联调的自动回复。」**，下方仍是「语音输入（即将接入）」占位。
+- 结论：控制面已具备「快照含消息 → 用户发 prompt → 服务器回显用户消息 + 助手回复 → 界面实时更新」的完整最小对话闭环（回复由 Mock 网关生成，非真实 LLM）。
+
+### 仍待下一步
+
+- 消息分页/历史按需拉取、消息编辑/删除事件、`seq` 乱序检测；`session.prompt` 的 ack / `client_msg_id` 去重（服务端）；发送失败状态与重试。
+- 真正的 Agent 后端适配（DSH relay/AAP），替换 Mock 自动回复。
+- 端点持久化/自定义、`wss://` + 配对码/短期 token 鉴权。
+- WFF Agent Pulse 表盘 + `ComplicationDataSourceService`、语音 MVP。
