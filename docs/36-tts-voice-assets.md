@@ -131,3 +131,17 @@ LocalTts: utterance done            20:41:29.935
 - PC 不做 TTS（网关 `--tts-backend none`）；手表 `LocalTts.kt` 调系统 `TextToSpeech`，默认引擎已切**自建 `com.scarlet.watchagent.ttsengine`**（xiao_ya 模型 + 1.10 变调近似 soft-child；预热 + 启动绑定 + 分句流式）；实测 `LocalTts: TTS ready: engine=com.scarlet.watchagent.ttsengine lang=0 voices=1`、`WatchAgentTts: synth done ... first_ms=...`。外部 sherpa TTS 引擎 APK 仍保留作回退。
 - 语音模型：ASR 为 SenseVoice int8（`E:/肥鱼不乐园/voice-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17`），LLM 为 `deepseek-v4.1-flash-1214`（独立 VoiceAgent，不写 DSH），`max_tokens=1000` 避免回答被截断。
 - 修改音色/试听可参考 `docs/29-tts-custom-voice-plan.md`；视觉/动画见 `docs/35-visual-assets-and-live-transcript.md`。
+
+## 2026-12-25 22:06 音高匹配 soft-child 参考（远端 sherpa TTS，VOICE_TTS_PITCH=1.12）
+
+- 用简单自相关基频测量（40ms 窗 / 20ms 步长，voiced 帧中位数）：
+  - `assets/tts/soft-child-design-2.wav`：**333 Hz**（p25 288 / p75 365，4.4s）
+  - xiao_ya 1.0 合成同一参考句：**294 Hz**（p25 230 / p75 339，4.59s）
+  - 目标音高比例约 **1.13**。在 `voice_pipeline.synth_sherpa_pcm` 加入
+    `VOICE_TTS_PITCH`（默认 1.12）：生成时 speed=1/1.12 变慢、再把输出按 1/1.12 重采样缩短，
+    保持时长不变、基频/共振峰整体上移。
+  - 1.12 重测同一句：**323 Hz**（p25 242 / p75 381，4.43s），接近参考 333Hz。
+- 已部署到远端 10.13.24.1：`voice_pipeline.py` scp 覆盖，`.env` 增加 `VOICE_TTS_PITCH=1.12`，
+  计划任务 WatchVoiceGateway 重启后日志 `sherpa TTS prewarmed in 1.50s`；xiao_ya 单句 TTS 仍约
+  0.16–0.6s。说明：这是音高/共振峰变调近似，不是声纹克隆；Qwen/coopanion soft-child 模型体积
+  ~1.1GB，无法在 32 位手表运行，远端也无可用 NVIDIA 驱动，故不在远端部署 Qwen。

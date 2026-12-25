@@ -301,11 +301,23 @@ def synth_sherpa_pcm(text, model_dir):
             )
             _sherpa_tts = sherpa_onnx.OfflineTts(cfg)
             _sherpa_tts_dir = model_dir
-        audio = _sherpa_tts.generate(text, 0, 1.0)
+        # Pitch-match xiao_ya (median F0 ~294 Hz) toward the soft-child reference
+        # (median F0 ~333 Hz, ratio ~1.13). Slow generation by the same factor,
+        # then resample back down by 1/pitch: duration stays the same, pitch and
+        # formants move up. Override with VOICE_TTS_PITCH=1.0 to disable.
+        try:
+            pitch = float(os.environ.get("VOICE_TTS_PITCH", "1.12"))
+        except Exception:
+            pitch = 1.12
+        pitch = max(0.8, min(1.4, pitch))
+        audio = _sherpa_tts.generate(text, 0, 1.0 / pitch)
         sr = int(audio.sample_rate) or int(_sherpa_tts.sampleRate())
         x = np.asarray(audio.samples, dtype=np.float32)
         if x.size == 0:
             return b""
+        if abs(pitch - 1.0) > 1e-3:
+            n = max(1, int(round(x.size / pitch)))
+            x = np.interp(np.linspace(0, x.size - 1, n), np.arange(x.size), x).astype(np.float32)
         if sr != 16000:
             n = max(1, int(round(x.size * 16000.0 / sr)))
             x = np.interp(np.linspace(0, x.size - 1, n), np.arange(x.size), x).astype(np.float32)
