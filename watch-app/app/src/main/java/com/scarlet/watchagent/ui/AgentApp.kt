@@ -1,6 +1,8 @@
 package com.scarlet.watchagent.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -106,6 +108,7 @@ private val TextMuted = WatchColors.TextMuted
 private sealed interface Screen {
     data object Home : Screen
     data class SessionDetail(val id: String) : Screen
+    data class SessionSettings(val id: String) : Screen
     data object Approvals : Screen
     data class ApprovalDetail(val id: String) : Screen
     data object Settings : Screen
@@ -177,10 +180,22 @@ fun AgentApp() {
     val onVoiceHoldEnd: () -> Unit = { VoiceRuntime.stop() }
     val sessions = store.sessions
     val approvals = store.approvals
+    val runtimePrefs = remember { context.getSharedPreferences("agent_runtime", android.content.Context.MODE_PRIVATE) }
+    var pinnedIds by remember { mutableStateOf(runtimePrefs.getStringSet("pinned_sessions", emptySet())?.toSet() ?: emptySet()) }
+    val togglePin: (String) -> Unit = { id ->
+        val next = if (id in pinnedIds) pinnedIds - id else pinnedIds + id
+        pinnedIds = next
+        runtimePrefs.edit().putStringSet("pinned_sessions", next).apply()
+    }
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     BackHandler(enabled = screen != Screen.Home) {
-        screen = Screen.Home
-        currentSessionId = ""
+        screen = when (val cur = screen) {
+            is Screen.SessionSettings -> Screen.SessionDetail(cur.id)
+            else -> {
+                currentSessionId = ""
+                Screen.Home
+            }
+        }
     }
 
     var autoOpened by remember { mutableStateOf(false) }
@@ -203,6 +218,7 @@ fun AgentApp() {
                 connection = store.connection,
                 statusLine = store.statusLine,
                 capabilities = store.capabilities,
+                pinnedIds = pinnedIds,
                 onCreateSession = { client.createSession() },
                 onOpenSession = { id ->
                     VoiceRuntime.stop()
@@ -276,7 +292,7 @@ fun AgentApp() {
                         onQuickVoice = startQuickVoice,
                         onBack = { screen = Screen.Home },
                         onOpenApprovals = { screen = Screen.Approvals },
-                        onOpenSettings = { screen = Screen.Settings },
+                        onOpenSettings = { screen = Screen.SessionSettings(session.id) },
                         onQuickPrompt = { text ->
                             if (store.connection == ConnectionState.CONNECTED) {
                                 val msgId = client.sendPrompt(session.id, text)
@@ -285,6 +301,31 @@ fun AgentApp() {
                                 }
                             }
                         },
+                    )
+                }
+            }
+
+            is Screen.SessionSettings -> {
+                val session = sessions.firstOrNull { it.id == current.id }
+                if (session == null) {
+                    screen = Screen.Home
+                } else {
+                    SessionSettingsScreen(
+                        session = session,
+                        connected = store.connection == ConnectionState.CONNECTED,
+                        models = store.models,
+                        pinned = session.id in pinnedIds,
+                        onRequestModels = { client.requestModels() },
+                        onSetModel = { provider, model, effort ->
+                            if (store.connection == ConnectionState.CONNECTED) {
+                                client.setSessionModel(session.id, provider, model, effort)
+                            }
+                        },
+                        onStopSession = { client.cancelSession(session.id) },
+                        onTogglePin = { togglePin(session.id) },
+                        onQuickVoice = startQuickVoice,
+                        onOpenGlobalSettings = { screen = Screen.Settings },
+                        onBack = { screen = Screen.SessionDetail(session.id) },
                     )
                 }
             }
@@ -346,6 +387,7 @@ private fun HomeScreen(
     connection: ConnectionState,
     statusLine: String,
     capabilities: AgentCapabilities,
+    pinnedIds: Set<String> = emptySet(),
     onCreateSession: () -> Unit,
     onOpenSession: (String) -> Unit,
     onOpenApprovals: () -> Unit,
@@ -452,22 +494,30 @@ private fun HomeScreen(
                     }
                 }
             }
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "最近会话", color = TextSecondary, fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium, letterSpacing = 0.6.sp,
-                    )
-                    Text("${sessions.size}", color = TextMuted, fontSize = 11.sp)
+            val pinnedSessions = sessions.filter { it.id in pinnedIds }
+            val restSessions = sessions.filterNot { it.id in pinnedIds }
+            val workspaceGroups = restSessions.groupBy { it.workspace.trim().ifBlank { "未分组" } }.toList()
+            if (pinnedSessions.isNotEmpty()) {
+                item { WorkspaceSectionHeader("置顶", pinnedSessions.size) }
+                items(count = pinnedSessions.size) { index ->
+                    val session = pinnedSessions[index]
+                    SessionRow(session = session, onClick = { onOpenSession(session.id) })
                 }
             }
-            items(count = sessions.size) { index ->
-                val session = sessions[index]
-                SessionRow(session = session, onClick = { onOpenSession(session.id) })
+            workspaceGroups.forEach { (workspace, list) ->
+                item { WorkspaceSectionHeader("工作区 · $workspace", list.size) }
+                items(count = list.size) { index ->
+                    val session = list[index]
+                    SessionRow(session = session, onClick = { onOpenSession(session.id) })
+                }
+            }
+            if (sessions.isEmpty()) {
+                item {
+                    Text(
+                        "暂无会话，点上方「新建」开始。", color = TextMuted, fontSize = 12.sp,
+                        textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    )
+                }
             }
             item {
                 Text(
@@ -480,6 +530,23 @@ private fun HomeScreen(
             }
         }
         TimeText(Modifier.align(Alignment.TopCenter))
+    }
+}
+
+@Composable
+private fun WorkspaceSectionHeader(title: String, count: Int) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title, color = TextSecondary, fontSize = 11.sp,
+            fontWeight = FontWeight.Medium, letterSpacing = 0.4.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text("$count", color = TextMuted, fontSize = 11.sp)
     }
 }
 
@@ -713,16 +780,6 @@ private fun SessionDetailScreen(
             if (hasLive) item { LiveActivityCard(session) }
             item { Spacer(Modifier.height(1.dp)) }
         }
-        Box(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(m.headerTop + m.button + 18.dp)
-                .background(
-                    Brush.verticalGradient(
-                        0f to WatchColors.Background,
-                        0.86f to WatchColors.Background,
-                        1f to Color.Transparent,
-                    ),
-                ),
-        )
         RoundIconButton(
             "back", "返回会话列表", onBack,
             modifier = Modifier.align(Alignment.TopStart).padding(start = m.headerInset, top = m.headerTop).size(m.button),
@@ -1162,6 +1219,237 @@ private fun ApprovalDetailScreen(
         }
         TimeText(Modifier.align(Alignment.TopCenter))
     }
+}
+
+@Composable
+private fun SessionSettingsScreen(
+    session: AgentSession,
+    connected: Boolean,
+    models: List<com.scarlet.watchagent.model.ModelGroup>,
+    pinned: Boolean,
+    onRequestModels: () -> Unit,
+    onSetModel: (provider: String, model: String, effort: String) -> Unit,
+    onStopSession: () -> Unit,
+    onTogglePin: () -> Unit,
+    onQuickVoice: () -> Unit,
+    onOpenGlobalSettings: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    var showModels by remember(session.id) { mutableStateOf(false) }
+    var pickedModel by remember(session.id) { mutableStateOf<Triple<String, String, List<String>>?>(null) }
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(connected) { if (connected) onRequestModels() }
+    val working = session.state == RunState.WORKING || session.state == RunState.WAITING_APPROVAL
+    val stateList = rememberScalingLazyListState()
+    Box(Modifier.fillMaxSize()) {
+        ScalingLazyColumn(
+            state = stateList,
+            modifier = Modifier.fillMaxSize(),
+            autoCentering = null,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(top = 0.dp, bottom = 34.dp, start = 20.dp, end = 20.dp),
+        ) {
+            item { Spacer(Modifier.height(30.dp)) }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RoundIconButton("back", "返回会话", onBack, modifier = Modifier.size(38.dp))
+                    Text(
+                        "会话设置", color = TextPrimary, fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f),
+                    )
+                    RoundIconButton("mic", "说句话", onQuickVoice, modifier = Modifier.size(38.dp))
+                }
+            }
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(20.dp))
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                ) {
+                    Text(
+                        session.title, color = TextPrimary, fontSize = 15.sp, lineHeight = 20.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "工作区 · ${session.workspace.ifBlank { "未分组" }}",
+                        color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    val cur = buildString {
+                        append(session.model.ifBlank { "默认模型" })
+                        if (session.effort.isNotBlank()) append(" · ").append(effortLabel(session.effort))
+                        if (session.provider.isNotBlank()) append("  (").append(session.provider).append(")")
+                    }
+                    Text(cur, color = TextMuted, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (!showModels) {
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                            .background(CardBg).border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(18.dp))
+                            .clickable(enabled = connected) { showModels = true; onRequestModels() }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f)) {
+                                Text("模型与思考强度", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    if (connected) "点按切换本会话使用的电脑端模型" else "未连接，无法切换",
+                                    color = TextSecondary, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            GlyphIcon("send", if (connected) Accent else TextMuted, Modifier.size(14.dp), "切换")
+                        }
+                    }
+                }
+            } else if (pickedModel == null) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("选择模型", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text("点按返回", color = TextMuted, fontSize = 10.sp,
+                            modifier = Modifier.clickable { showModels = false })
+                    }
+                }
+                if (models.isEmpty()) {
+                    item {
+                        Text(
+                            if (connected) "正在获取模型列表…" else "电脑未连接，无法获取模型列表",
+                            color = TextMuted, fontSize = 12.sp, textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                        )
+                    }
+                }
+                models.forEach { group ->
+                    item {
+                        Text(
+                            group.name.ifBlank { group.provider },
+                            color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.fillMaxWidth().padding(start = 6.dp, top = 2.dp),
+                        )
+                    }
+                    group.models.forEach { m ->
+                        item {
+                            val current = (session.provider == group.provider && session.model == m.id)
+                            Column(
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                                    .background(if (current) Color(0xFF143A4E) else CardBg)
+                                    .border(1.dp, if (current) Accent.copy(alpha = 0.5f) else WatchColors.SurfaceBorder, RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        if (m.efforts.isEmpty()) {
+                                            onSetModel(group.provider, m.id, "")
+                                            showModels = false
+                                        } else {
+                                            pickedModel = Triple(group.provider, m.id, m.efforts)
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                            ) {
+                                Text(
+                                    m.name.ifBlank { m.id }, color = if (current) Accent else TextPrimary,
+                                    fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    group.name + if (m.efforts.isNotEmpty()) " · 可选强度" else "",
+                                    color = TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                val (provider, modelId, efforts) = pickedModel!!
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("思考强度 · $modelId", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text("返回", color = TextMuted, fontSize = 10.sp,
+                            modifier = Modifier.clickable { pickedModel = null })
+                    }
+                }
+                if (efforts.isEmpty()) {
+                    item {
+                        Text("该模型无需设置强度，点按上方模型即可直接切换。", color = TextMuted, fontSize = 11.sp)
+                    }
+                }
+                efforts.forEach { e ->
+                    item {
+                        val current = (session.provider == provider && session.model == modelId && session.effort == e)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                                .background(if (current) Color(0xFF143A4E) else CardBg)
+                                .border(1.dp, if (current) Accent.copy(alpha = 0.5f) else WatchColors.SurfaceBorder, RoundedCornerShape(16.dp))
+                                .clickable {
+                                    onSetModel(provider, modelId, e)
+                                    pickedModel = null
+                                    showModels = false
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                effortLabel(e), color = if (current) Accent else TextPrimary,
+                                fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f),
+                            )
+                            if (current) Text("当前", color = Accent, fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+            if (working) {
+                item {
+                    PillButton("停止生成", WatchColors.SurfaceRaised, Modifier.fillMaxWidth().height(44.dp), textColor = Danger) {
+                        onStopSession()
+                    }
+                }
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PillButton(if (pinned) "取消置顶" else "本地置顶", WatchColors.SurfaceRaised, Modifier.weight(1f).height(44.dp), textColor = TextPrimary) {
+                        onTogglePin()
+                    }
+                    PillButton(if (copied) "已复制 ID" else "复制会话 ID", WatchColors.SurfaceRaised, Modifier.weight(1f).height(44.dp), textColor = TextPrimary) {
+                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("session_id", session.id))
+                        copied = true
+                    }
+                }
+            }
+            item {
+                Text(
+                    "连接与网关设置 →", color = Accent, fontSize = 12.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp).clickable(onClick = onOpenGlobalSettings),
+                )
+            }
+        }
+        TimeText(Modifier.align(Alignment.TopCenter))
+    }
+}
+
+private fun effortLabel(e: String): String = when (e.lowercase()) {
+    "off" -> "关闭"
+    "low" -> "低"
+    "medium" -> "均衡"
+    "high" -> "高"
+    "xhigh" -> "更高"
+    "max" -> "最高"
+    "ultra" -> "极致"
+    else -> e.ifBlank { "默认" }
 }
 
 @Composable

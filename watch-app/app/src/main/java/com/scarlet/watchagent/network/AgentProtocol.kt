@@ -3,6 +3,8 @@ package com.scarlet.watchagent.network
 import com.scarlet.watchagent.model.AgentCapabilities
 import com.scarlet.watchagent.model.AgentSession
 import com.scarlet.watchagent.model.AgentStep
+import com.scarlet.watchagent.model.ModelGroup
+import com.scarlet.watchagent.model.ModelInfo
 import com.scarlet.watchagent.model.ApprovalRequest
 import com.scarlet.watchagent.model.ChatMessage
 import com.scarlet.watchagent.model.MessageRole
@@ -150,6 +152,36 @@ object AgentProtocol {
             )
             .toString()
 
+    fun modelsRequest(): String =
+        JSONObject().put("v", 1).put("type", "models.request").put("payload", JSONObject()).toString()
+
+    fun parseModels(payload: JSONObject): List<ModelGroup> {
+        val arr = payload.optJSONArray("groups") ?: return emptyList()
+        val out = ArrayList<ModelGroup>()
+        for (i in 0 until arr.length()) {
+            val g = arr.optJSONObject(i) ?: continue
+            val provider = g.optString("provider", "")
+            val models = ArrayList<ModelInfo>()
+            g.optJSONArray("models")?.let { ms ->
+                for (j in 0 until ms.length()) {
+                    val m = ms.optJSONObject(j) ?: continue
+                    val efforts = ArrayList<String>()
+                    m.optJSONArray("efforts")?.let { es ->
+                        for (k in 0 until es.length()) {
+                            val e = es.optString(k, "")
+                            if (e.isNotBlank()) efforts.add(e)
+                        }
+                    }
+                    models.add(ModelInfo(m.optString("id", ""), m.optString("name", m.optString("id", "")), efforts))
+                }
+            }
+            if (provider.isNotBlank() || models.isNotEmpty()) {
+                out.add(ModelGroup(provider, g.optString("name", provider), models))
+            }
+        }
+        return out
+    }
+
     fun ping(ts: Long): String =
         JSONObject()
             .put("v", 1)
@@ -197,6 +229,8 @@ object AgentProtocol {
         hasMore = obj.optBoolean("has_more", false),
         beforeSeq = obj.optLong("before_seq", 0L),
         model = obj.optString("model", ""),
+        provider = obj.optString("provider", ""),
+        effort = obj.optString("effort", ""),
         activity = obj.optString("activity", ""),
         steps = (obj.optJSONArray("steps")?.let { arr ->
             buildList {

@@ -369,6 +369,8 @@ class DshBridge:
                 "has_more": bool(detail.get("hasMore")),
                 "before_seq": int(detail.get("beforeSeq") or 0),
                 "model": str(s.get("model") or detail.get("model") or ""),
+                "provider": str(s.get("provider") or detail.get("provider") or ""),
+                "effort": str(s.get("effort") or detail.get("effort") or ""),
                 "activity": activity,
                 "steps": turn_steps,
             })

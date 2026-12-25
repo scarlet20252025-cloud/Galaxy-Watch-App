@@ -9,6 +9,7 @@ import com.scarlet.watchagent.model.AgentCapabilities
 import com.scarlet.watchagent.model.AgentSession
 import com.scarlet.watchagent.model.ApprovalRequest
 import com.scarlet.watchagent.model.ChatMessage
+import com.scarlet.watchagent.model.ModelGroup
 import com.scarlet.watchagent.model.MessageRole
 import com.scarlet.watchagent.model.RunState
 import java.text.SimpleDateFormat
@@ -47,6 +48,8 @@ class AgentStore(useMockInitially: Boolean = true) {
         private set
     var lastConnectedAt by mutableStateOf("")
         private set
+    var models by mutableStateOf<List<ModelGroup>>(emptyList())
+        private set
 
     /** Bounded diagnostic ring (connection / commands / errors, no chat content). */
     val diagnostics = mutableStateListOf<String>()
@@ -56,6 +59,8 @@ class AgentStore(useMockInitially: Boolean = true) {
         diagnostics.add("$t $message")
         while (diagnostics.size > 40) diagnostics.removeAt(0)
     }
+
+    fun updateModels(value: List<ModelGroup>) { models = value }
 
     fun setLatency(value: Long) {
         latencyMs = value

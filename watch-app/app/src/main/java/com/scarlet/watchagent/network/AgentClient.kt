@@ -146,6 +146,12 @@ class AgentClient(
                 }
             }
 
+            "models.list" -> {
+                val groups = AgentProtocol.parseModels(envelope.payload)
+                store.updateModels(groups)
+                store.logDiagnostic("models.list: ${groups.size} providers")
+            }
+
             "message.upsert" -> {
                 val obj = envelope.payload.optJSONObject("message") ?: envelope.payload
                 val message = AgentProtocol.messageFromJson(obj)
@@ -229,6 +235,13 @@ class AgentClient(
             onEvent?.invoke("session.prompt sent: $sessionId mode=$mode")
         }
         return clientMsgId
+    }
+
+    fun requestModels() {
+        val ws = socket ?: return
+        main.post {
+            try { ws.send(AgentProtocol.modelsRequest()) } catch (_: Exception) {}
+        }
     }
 
     fun cancelSession(sessionId: String) {

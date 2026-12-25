@@ -34,6 +34,8 @@ data class AgentSession(
     val hasMore: Boolean = false,
     val beforeSeq: Long = 0L,
     val model: String = "",
+    val provider: String = "",
+    val effort: String = "",
     /** Server-computed live activity label, e.g. 深度求索中 / 正在执行 ops_bash / 等待审批. */
     val activity: String = "",
     /** Compact steps of the current turn (only while running, trimmed server-side). */
@@ -70,4 +72,17 @@ data class ApprovalRequest(
     val summary: String,
     val detail: String,
     val requestedAt: String,
+)
+
+/** One model (and its available reasoning efforts) offered by a provider. */
+data class ModelInfo(
+    val id: String,
+    val name: String,
+    val efforts: List<String> = emptyList(),
+)
+
+data class ModelGroup(
+    val provider: String,
+    val name: String,
+    val models: List<ModelInfo> = emptyList(),
 )
