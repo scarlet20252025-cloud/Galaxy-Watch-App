@@ -78,3 +78,20 @@
 - 远端 `WatchVoiceGateway` 计划任务继续运行（不连接手表时不耗手表电）；本地 DSH 控制面网关/中继保持原状。
 - 重新使用：手表打开 WatchAgent → 设置里打开“语音唤醒”（会按需启动麦克风 FGS）或点按说话；
   语音会自动连 `ws://10.13.24.1:8766/ws/voice`。
+
+## 9. 2026-12-25 21:47–21:50 复测：同 socket 提前监听 + follow_up 两轮
+
+修复“回复后又显示出错”：`voice.done` 不再新建 socket，而是复用当前回复 WebSocket 直接发下一轮
+`voice.start`（详见 `VoiceController.startEarlyListeningWithPlayback` 与提交 a8156284e2）。
+
+- 21:47 按住说话：“现在几点了？”→ 回复“现在是晚上九点四十七分。”→ AudioTrack 正常播放，
+  无新 socket、无“语音连接失败”，播放结束后悬浮球淡出。
+- 21:50 追问两轮：按住说“今天天气怎么样？”→ ASR 识别为“今天天气。”→ 追问回复
+  “你想查哪个城市的天气？”（`follow_up=true`，early listen 在播放期间开麦）；
+  播放到约 2.06s 时用户说“广州”触发 barge-in，停止上一段播放并录制新指令；
+  第二句识别“去广州。”→ 工具 `get_weather("广州")` → 回复长天气并正常播放，`follow_up=false`，
+  播放结束后自动 IDLE、无错误。
+- 服务端日志显示同一连接先 `voice.end` → 回复，再在同一连接收到新一轮 `voice.start`（turn_id 不同），
+  证明协议与实现支持同 socket 多轮；第二句后再次 `voice.start` 用于 early listen，随后客户端无语音正常关闭。
+- 测试后恢复省电：`stay_on_while_plugged_in=0`、`screen_off_timeout=15000`、`svc power stayon false`，
+  WatchAgent force-stop，Dozing。
