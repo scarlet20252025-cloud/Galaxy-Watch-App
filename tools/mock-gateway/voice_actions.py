@@ -14,6 +14,7 @@ ALLOWED_ACTIONS = {
     "session_settings", "approval_allow", "approval_deny", "wakeword_on", "wakeword_off",
     "volume_up", "volume_down", "volume_set", "prompt_current", "voice_close",
     "session_rename", "session_pin", "session_unpin", "session_archive", "session_unarchive",
+    "session_effort",
 }
 
 
@@ -107,6 +108,18 @@ def parse_fast_command(text: str, context: dict | None = None):
         if not has_running:
             return "现在没有正在运行的任务。", None
         return "好的，停止当前任务。", {"action": "session_cancel"}
+    # ---- reasoning effort (DSH session model selection)
+    m = re.search(r"(?:思考|推理)?(?:强度|深度|力度|努力程度)(?:调到|设为|设置到|设置成|改成|换到|到)?(关闭|最低|低|均衡|中|高|更高|最高|极致)", t)
+    if m:
+        label = m.group(1)
+        code = {"关闭": "off", "最低": "low", "低": "low", "均衡": "medium", "中": "medium",
+                "高": "high", "更高": "xhigh", "最高": "max", "极致": "ultra"}.get(label, "")
+        if not code:
+            return None
+        if not current_id:
+            return "现在不在会话里，请先打开一个会话。", None
+        return "好的，思考强度调到%s。" % label, {"action": "session_effort", "target": code}
+
     # ---- current session management (rename / pin / archive)
     m = re.match(r"(?:把)?(?:当前)?(?:会话|对话)(?:重命名为|重命名成|重命名|改名为|改名成|改名|名字改成|命名为|改成)(.+)$", t)
     if not m:

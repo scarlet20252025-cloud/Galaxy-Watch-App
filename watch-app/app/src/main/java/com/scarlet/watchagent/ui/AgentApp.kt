@@ -394,6 +394,14 @@ fun AgentApp() {
                         }
                     }
                 }
+                "session_effort" -> {
+                    val effort = a.optString("target").trim()
+                    val s = sessions.firstOrNull { it.id == currentSessionId }
+                        ?: sessions.firstOrNull { it.state == RunState.WORKING || it.state == RunState.WAITING_APPROVAL }
+                    if (s != null && effort.isNotBlank() && s.provider.isNotBlank() && s.model.isNotBlank()) {
+                        client.setSessionModel(s.id, s.provider, s.model, effort)
+                    }
+                }
                 "session_rename" -> {
                     val title = a.optString("text").trim()
                     if (currentSessionId.isNotBlank() && title.isNotBlank()) {
