@@ -36,7 +36,9 @@ class KwsEngine(context: Context) {
             ),
             keywordsFile = "$dir/keywords_watchagent.txt",
             keywordsScore = 1.5f,
-            keywordsThreshold = 0.2f,
+            // 0.2 was too sensitive: false wake "你好小智" observed 2026-12-25 20:01:32
+            // while screen was off and nobody spoke. 0.25 matches the model default.
+            keywordsThreshold = 0.25f,
             maxActivePaths = 4,
             numTrailingBlanks = 2,
         )
@@ -64,6 +66,13 @@ class KwsEngine(context: Context) {
             }
         }
         return null
+    }
+
+    /** Clear decoder state when audio gating pauses/resumes the stream. */
+    fun resetStream() {
+        val k = spotter ?: return
+        val s = stream ?: return
+        try { k.reset(s) } catch (_: Exception) {}
     }
 
     fun release() {

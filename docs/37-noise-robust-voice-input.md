@@ -17,7 +17,7 @@
 
 ## 2. 唤醒词
 
-- KWS（`KwsEngine.kt`）`keywordsThreshold` 从 0.25 降到 **0.2**，提高“叫它”的召回率；关键词仍只来自单一文件 `assets/kws/wenetspeech/keywords_watchagent.txt`。
+- KWS（`KwsEngine.kt`）`keywordsThreshold` 从 0.25 降到 **0.2** 后，2026-12-25 20:01:32 在手表已熄屏且无人说话时出现一次 **假唤醒“你好小智”**（日志 `WakeWordService: wake word: 你好小智`，并拉起悬浮球）。因此已**回退到 0.25**（模型默认值），源码注释记录了这次误唤醒；关键词仍只来自单一文件 `assets/kws/wenetspeech/keywords_watchagent.txt`。后续如需进一步提高召回，应优先加 VAD/二次确认，而不是继续降阈值。
 - TTS 播放阶段允许同一 KWS 引擎监听唤醒词打断；触屏 `×` 强制退出；见 docs/35。
 
 ## 3. 服务端噪声文本过滤
