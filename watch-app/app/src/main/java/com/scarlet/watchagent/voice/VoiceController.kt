@@ -21,7 +21,7 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 
-enum class VoicePhase { IDLE, CONNECTING, RECORDING, WAITING, PLAYING, ERROR }
+enum class VoicePhase { IDLE, ACKNOWLEDGING, CONNECTING, RECORDING, WAITING, PLAYING, ERROR }
 
 data class VoiceUiState(
     val phase: VoicePhase = VoicePhase.IDLE,
@@ -56,6 +56,12 @@ class VoiceController(
     @Volatile private var released = false
     @Volatile private var lastTranscript: String? = null
     @Volatile private var lastReply: String? = null
+    @Volatile private var commandMode = false
+    @Volatile private var speechDetected = false
+    @Volatile private var noSpeech = false
+    @Volatile private var normalClose = false
+    @Volatile private var serverDone = false
+    @Volatile private var replyDone = true
 
     private fun post(update: VoiceUiState) {
         // Keep the previous ASR/TTS lines until the new turn replaces them. Besides being
@@ -83,15 +89,66 @@ class VoiceController(
         }
     }
 
-    fun start(sessionId: String = "", autoStopMs: Long = 0L) {
+    /** Push-to-talk entry: records while the user holds the on-screen button. */
+    fun start(sessionId: String = "") {
         if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) return
         localTts.stop()
         stopRequested = false
+        normalClose = false
+        serverDone = false
+        replyDone = true
         bytesSent = 0
+        commandMode = false
+        speechDetected = false
+        noSpeech = false
         this.sessionId = sessionId
         turnId = UUID.randomUUID().toString()
-        val autoStopToken = turnId
-        post(VoiceUiState(phase = VoicePhase.CONNECTING, label = "连接语音…"))
+        post(VoiceUiState(phase = VoicePhase.CONNECTING, label = "连接语音…", transcript = null, reply = null))
+        openVoiceSocket()
+    }
+
+    /**
+     * Wake-word entry: play a fixed acknowledgement first, then enter the
+     * command-listening state. The wake word and the prompt are never uploaded;
+     * only the assistant's spoken command is sent after endpointing.
+     */
+    fun startWakeCommand(sessionId: String, prompt: String = WAKE_PROMPT) {
+        if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) return
+        localTts.stop()
+        stopRequested = false
+        normalClose = false
+        serverDone = false
+        replyDone = true
+        bytesSent = 0
+        commandMode = true
+        speechDetected = false
+        noSpeech = false
+        lastTranscript = null
+        lastReply = null
+        this.sessionId = sessionId
+        turnId = UUID.randomUUID().toString()
+        val token = turnId
+        post(VoiceUiState(phase = VoicePhase.ACKNOWLEDGING, label = "已唤醒，正在应答…", transcript = null, reply = null))
+        // Fallback in case the TTS callback never fires; usually it fires right after the prompt.
+        main.postDelayed({
+            if (turnId == token && phase == VoicePhase.ACKNOWLEDGING) beginCommandSocket(token)
+        }, 2500)
+        localTts.speak(prompt) {
+            if (turnId == token && phase == VoicePhase.ACKNOWLEDGING) {
+                // Leave a short guard gap so the prompt's speaker tail is not captured.
+                main.postDelayed({
+                    if (turnId == token && phase == VoicePhase.ACKNOWLEDGING) beginCommandSocket(token)
+                }, 200)
+            }
+        }
+    }
+
+    private fun beginCommandSocket(token: String) {
+        post(VoiceUiState(phase = VoicePhase.CONNECTING, label = "请说指令…", transcript = null, reply = null))
+        openVoiceSocket()
+    }
+
+    private fun openVoiceSocket() {
         val request = try {
             Request.Builder().url(voiceUrl()).build()
         } catch (e: Exception) {
@@ -99,15 +156,6 @@ class VoiceController(
             return
         }
         socket = http.newWebSocket(request, listener)
-        if (autoStopMs > 0) {
-            // Wake-word triggered recording has no press/release gesture; stop it
-            // automatically after a short command window (or on the next tap).
-            main.postDelayed({
-                if (turnId == autoStopToken && (phase == VoicePhase.CONNECTING || phase == VoicePhase.RECORDING)) {
-                    stop()
-                }
-            }, autoStopMs)
-        }
     }
 
     fun stop() {
@@ -170,9 +218,15 @@ class VoiceController(
                 }
                 "voice.reply" -> {
                     lastReply = obj.optString("text")
+                    serverDone = false
+                    replyDone = false
                     // Text is synthesized locally on the watch (Sherpa-ONNX TTS engine),
-                    // no PC-side TTS and no server PCM dependency.
-                    localTts.speak(lastReply ?: "")
+                    // no PC-side TTS and no server PCM dependency. Keep the turn active
+                    // until the utterance finishes so the KWS mic stays paused.
+                    localTts.speak(lastReply ?: "", onComplete = {
+                        replyDone = true
+                        main.post { finishIfDone() }
+                    })
                     main.post {
                         onState(
                             VoiceUiState(
@@ -185,19 +239,14 @@ class VoiceController(
                     }
                 }
                 "voice.done" -> {
-                    // Update phase synchronously before closing the socket so the
-                    // normal close callback ("voice ws failure: null") cannot race
-                    // ahead and show a spurious error after a successful reply.
-                    post(
-                        VoiceUiState(
-                            phase = VoicePhase.IDLE,
-                            label = "按住说话（16k PCM）",
-                            transcript = lastTranscript,
-                            reply = lastReply,
-                        ),
-                    )
+                    serverDone = true
+                    normalClose = true
+                    try {
+                        webSocket.close(1000, "done")
+                    } catch (_: Exception) {
+                    }
                     closeTrackAfterDrain()
-                    webSocket.close(1000, "done")
+                    main.post { finishIfDone() }
                 }
                 "voice.error" -> {
                     val msg = obj.optString("message", "语音服务错误")
@@ -227,6 +276,10 @@ class VoiceController(
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             Log.w(TAG, "voice ws failure: ${t.message}")
+            if (normalClose) {
+                releaseTrack()
+                return
+            }
             if (phase != VoicePhase.IDLE) {
                 post(VoiceUiState(phase = VoicePhase.ERROR, label = "语音连接失败（点按重试）", transcript = lastTranscript, reply = lastReply))
             }
@@ -236,7 +289,7 @@ class VoiceController(
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             Log.i(TAG, "voice ws closed: $code $reason")
-            if (phase == VoicePhase.WAITING || phase == VoicePhase.RECORDING || phase == VoicePhase.CONNECTING || phase == VoicePhase.PLAYING) {
+            if (!normalClose && (phase == VoicePhase.ACKNOWLEDGING || phase == VoicePhase.CONNECTING || phase == VoicePhase.RECORDING || phase == VoicePhase.WAITING)) {
                 post(VoiceUiState(phase = VoicePhase.IDLE, label = "按住说话（16k PCM）", transcript = lastTranscript, reply = lastReply))
             }
             stopRequested = true
@@ -271,17 +324,70 @@ class VoiceController(
             post(VoiceUiState(phase = VoicePhase.ERROR, label = "无法开始录音（点按重试）"))
             return
         }
-        post(VoiceUiState(phase = VoicePhase.RECORDING, label = "● 录音中 0.0s · 松开停止"))
+        post(VoiceUiState(phase = VoicePhase.RECORDING, label = if (commandMode) "请说指令…" else "● 录音中 0.0s · 松开停止"))
         recordThread = Thread {
             val buffer = ByteArray(CHUNK_BYTES)
             var lastUpdate = 0L
+            val preRoll = java.util.ArrayDeque<ByteArray>()
+            val captureStart = System.currentTimeMillis()
+            var speechStartAt = 0L
+            var lastVoiceAt = 0L
             try {
                 while (!stopRequested) {
                     val n = recorder.read(buffer, 0, buffer.size)
-                    if (n > 0) {
-                        webSocket.send(buffer.copyOf(n).toByteString())
+                    if (n <= 0) continue
+                    val chunk = buffer.copyOf(n)
+                    val now = System.currentTimeMillis()
+                    if (commandMode) {
+                        val rms = rms16(chunk, n)
+                        if (!speechDetected) {
+                            preRoll.addLast(chunk)
+                            while (preRoll.size > PREROLL_CHUNKS) preRoll.removeFirst()
+                            if (rms >= ONSET_RMS) {
+                                speechDetected = true
+                                speechStartAt = now
+                                lastVoiceAt = now
+                                Log.i(TAG, "command onset rms=%.0f preRoll=%d".format(rms, preRoll.size))
+                                while (preRoll.isNotEmpty()) {
+                                    val c = preRoll.removeFirst()
+                                    webSocket.send(c.toByteString())
+                                    bytesSent += c.size
+                                }
+                                main.post { onState(VoiceUiState(phase = VoicePhase.RECORDING, label = "● 正在聆听指令…")) }
+                            } else if (now - captureStart >= NO_SPEECH_TIMEOUT_MS) {
+                                noSpeech = true
+                                Log.i(TAG, "command listen timeout: no speech (%.0f ms)".format(now - captureStart))
+                                break
+                            }
+                        } else {
+                            webSocket.send(chunk.toByteString())
+                            bytesSent += n
+                            if (rms >= KEEP_RMS) lastVoiceAt = now
+                            val silence = now - lastVoiceAt
+                            if (silence >= SILENCE_END_MS) {
+                                Log.i(TAG, "command endpoint: silence=%d ms bytes=%d".format(silence, bytesSent))
+                                break
+                            }
+                            if (now - speechStartAt >= MAX_COMMAND_MS) {
+                                Log.i(TAG, "command endpoint: max duration bytes=%d".format(bytesSent))
+                                break
+                            }
+                            if (now - lastUpdate >= 300) {
+                                lastUpdate = now
+                                val secs = (now - speechStartAt) / 1000.0
+                                main.post {
+                                    onState(
+                                        VoiceUiState(
+                                            phase = VoicePhase.RECORDING,
+                                            label = "● 正在聆听指令 %.1fs".format(secs),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        webSocket.send(chunk.toByteString())
                         bytesSent += n
-                        val now = System.currentTimeMillis()
                         if (now - lastUpdate >= 250) {
                             lastUpdate = now
                             val secs = bytesSent / (SAMPLE_RATE * 2.0)
@@ -304,7 +410,34 @@ class VoiceController(
                 }
                 recorder.release()
                 if (!released && phase != VoicePhase.ERROR) {
-                    if (bytesSent < MIN_VOICE_BYTES) {
+                    if (commandMode) {
+                        if (noSpeech || !speechDetected || bytesSent < MIN_VOICE_BYTES) {
+                            try {
+                                webSocket.close(1000, if (noSpeech) "no-speech" else "too-short")
+                            } catch (_: Exception) {
+                            }
+                            post(
+                                VoiceUiState(
+                                    phase = VoicePhase.IDLE,
+                                    label = if (noSpeech) "未听到指令 · 说唤醒词再试" else "按住说话（16k PCM）",
+                                    transcript = lastTranscript,
+                                    reply = lastReply,
+                                ),
+                            )
+                        } else {
+                            post(VoiceUiState(phase = VoicePhase.WAITING, label = "等待回复…", transcript = lastTranscript, reply = lastReply))
+                            try {
+                                webSocket.send(
+                                    JSONObject()
+                                        .put("v", 1)
+                                        .put("type", "voice.end")
+                                        .put("turn_id", turnId)
+                                        .toString(),
+                                )
+                            } catch (_: Exception) {
+                            }
+                        }
+                    } else if (bytesSent < MIN_VOICE_BYTES) {
                         // A scroll gesture starting on the voice button cancels the press
                         // quickly. Drop sub-0.3s recordings instead of creating chat noise.
                         try {
@@ -327,6 +460,32 @@ class VoiceController(
                 }
             }
         }.apply { start() }
+    }
+
+    private fun rms16(data: ByteArray, len: Int): Double {
+        var sum = 0.0
+        var count = 0
+        var i = 0
+        while (i + 1 < len) {
+            val s = ((data[i + 1].toInt() shl 8) or (data[i].toInt() and 0xff)).toShort().toInt()
+            sum += s.toDouble() * s
+            count++
+            i += 2
+        }
+        return if (count == 0) 0.0 else kotlin.math.sqrt(sum / count)
+    }
+
+    private fun finishIfDone() {
+        if (!serverDone || !replyDone) return
+        if (phase == VoicePhase.IDLE || phase == VoicePhase.ERROR) return
+        post(
+            VoiceUiState(
+                phase = VoicePhase.IDLE,
+                label = "按住说话（16k PCM）",
+                transcript = lastTranscript,
+                reply = lastReply,
+            ),
+        )
     }
 
     private fun startTrack() {
@@ -410,5 +569,12 @@ class VoiceController(
         private const val SAMPLE_RATE = 16000
         private const val CHUNK_BYTES = 3200 // 100 ms of 16 kHz mono PCM16
         private const val MIN_VOICE_BYTES = SAMPLE_RATE * 2 * 3 / 10 // ignore < 0.3 s accidental presses
+        private const val WAKE_PROMPT = "我在，请说。"
+        private const val ONSET_RMS = 450.0
+        private const val KEEP_RMS = 220.0
+        private const val PREROLL_CHUNKS = 3
+        private const val NO_SPEECH_TIMEOUT_MS = 6000L
+        private const val SILENCE_END_MS = 900L
+        private const val MAX_COMMAND_MS = 12000L
     }
 }

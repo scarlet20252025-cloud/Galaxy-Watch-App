@@ -897,3 +897,49 @@ adb shell am force-stop com.scarlet.watchagent   # 之后重新打开 App 验证
   - 语音唤醒后由 UI 的 `WakeWordBus` 收集器启动录音；屏幕熄灭/应用退后台时是否还能自动开始录音、
     是否会被系统限制未实测（服务本身有 microphone FGS，但 Compose collector 可能暂停）。
   - 识别关键词在 Vosk 中会被转成“你好 小子”，发到 DSH 的文本包含唤醒词；后续可在 ASR 后做唤醒词剥离。
+
+---
+
+## 12. 流程纠正：唤醒 → 固定应答 → 指令聆听（2026-12-25 17:50，取代 §11 的旧流程）
+
+用户明确纠正：“语音唤醒不直接输入任务，只是回复一段固定语音之后进入一个指令接手等待状态而已”。
+因此 §11 中“唤醒即录音 6 秒并把整段音频（含唤醒词）发给 DSH”的行为已作废，改为标准三段式：
+
+1. **KWS 检测到唤醒词**（KWS 永远只负责唤醒，不把唤醒词音频/文本当命令）；
+2. **固定应答**：手表本地 TTS 说固定提示语 `我在，请说。`（`VoiceController.WAKE_PROMPT`）。
+   提示播放期间麦克风关闭，播放完成（`LocalTts` 的 `onDone` 回调）+ 200ms 保护间隔后才打开下一阶段，
+   防止把唤醒词或提示语音回录进命令；
+3. **指令聆听状态**（`VoicePhase.RECORDING`，UI 显示“请说指令…”）：
+   - 客户端能量 VAD：预录 300ms（3 × 100ms 块），起说阈值 `ONSET_RMS=450`，维持阈值 `KEEP_RMS=220`；
+   - 说满后静音 900ms 结束（`command endpoint: silence=... ms`），最长 12 秒强制结束；
+   - 6 秒内无语音则放弃本轮（`no-speech`，不发送 `voice.end`、不写 DSH，回到待唤醒）；
+   - 只有**命令音频**被发到 `/ws/voice`；唤醒词和提示语从未发送。
+4. **处理/回复**：Vosk 转写命令 → DSH → 回复文本 → 手表本地 sherpa TTS 朗读；TTS 读完才回到 IDLE，
+   期间 `WakeWordBus.voiceActive=true` 暂停 KWS，避免 TTS 自己触发唤醒。
+5. 唤醒时若不在会话详情页，优先使用当前会话；为空时选 `sessions` 第一条作为目标会话。
+
+涉及改动：
+
+- `VoiceController.kt`：新增 `VoicePhase.ACKNOWLEDGING`、`startWakeCommand(sessionId, prompt)`、
+  `LocalTts` 完成回调、`commandMode` 能量 VAD（预录/起说/维持/静音结束/无语音/最长时长）、
+  `finishIfDone()`（TTS 读完才置 IDLE）、`normalClose` 防误报错；手动“按住说话”原逻辑保留。
+- `LocalTts.kt`：`speak(text, onComplete)`，`onDone/onError` 触发回调，`isSpeaking()`。
+- `AgentApp.kt`：`WakeWordBus.events.collect` 改为调用 `voice.startWakeCommand(targetSession, "我在，请说。")`，
+  不再用 `autoStopMs=6000` 的整段录音。
+
+**真机验证（2026-12-25 17:50，测试会话 `session-ff11e8d4-...`）**
+
+```
+17:50:31.891 WakeWordService: wake word: 你好小智
+17:50:31.903 LocalTts: speak result=0 ... text=我在，请说。
+17:50:34.826 VoiceController: command onset rms=694 preRoll=3
+17:50:41.603 VoiceController: command endpoint: silence=992 ms bytes=227200
+网关: voice pipeline dsh=1 asr=vosk transcript='今天 天气 怎么样'
+      reply='可以查，但我不知道你在哪个城市。告诉我城市名，我马上报今天天气。'
+17:50:47.871 LocalTts: speak result=0 ... text=可以查，但我不知道你在哪个城市。告诉我城市名，我马上报今天天气。
+测试会话消息: user '今天 天气 怎么样' / assistant '可以查，但我不知道你在哪个城市。告诉我城市名，我马上报今天天气。'
+```
+
+→ 转写中**不再包含唤醒词**（此前为“你好 小子 你好 小子”），命令文本与回复都正确。
+说明：VAD 阈值按本次实测（PC 扬声器播放，命令起始 rms=694）设定，实际佩戴/环境噪声下可能需要再校准；
+无语音 6s 超时、固定提示延迟、以及提示播放期间 `voice.done` 后 TTS 仍在说话的状态都由上述逻辑处理。

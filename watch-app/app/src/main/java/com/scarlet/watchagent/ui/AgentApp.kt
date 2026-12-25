@@ -149,8 +149,13 @@ fun AgentApp() {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 voiceState = VoiceUiState(phase = VoicePhase.ERROR, label = "已唤醒，但缺麦克风权限")
             } else if (voiceState.phase == VoicePhase.IDLE || voiceState.phase == VoicePhase.ERROR) {
-                voiceState = VoiceUiState(label = "已唤醒：$keyword")
-                voice.start(currentSessionId, autoStopMs = 6000L)
+                val targetSession = currentSessionId.ifBlank { sessions.firstOrNull()?.id ?: "" }
+                WakeWordBus.voiceActive = true
+                voiceState = VoiceUiState(
+                    phase = VoicePhase.ACKNOWLEDGING,
+                    label = "已唤醒：$keyword，正在应答…",
+                )
+                voice.startWakeCommand(targetSession, "我在，请说。")
             }
         }
     }
