@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,6 +47,7 @@ import com.scarlet.watchagent.model.ChatMessage
 import com.scarlet.watchagent.model.MessageRole
 import com.scarlet.watchagent.model.RunState
 import com.scarlet.watchagent.network.AgentClient
+import com.scarlet.watchagent.network.AgentRuntime
 import com.scarlet.watchagent.network.AgentStore
 import com.scarlet.watchagent.network.ConnectionState
 
@@ -85,11 +87,12 @@ private fun stateColor(state: RunState): Color = when (state) {
 
 @Composable
 fun AgentApp() {
-    val store = remember { AgentStore() }
-    val client = remember { AgentClient(store) }
+    val context = LocalContext.current
+    val store = remember { AgentRuntime.store }
+    val client = remember { AgentRuntime.client }
     DisposableEffect(Unit) {
-        client.connect()
-        onDispose { client.shutdown() }
+        AgentRuntime.ensureStarted(context)
+        onDispose { }
     }
     val sessions = store.sessions
     val approvals = store.approvals

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_face_name">Agent Pulse</string>
+    <string name="agent_status_label">Agent 状态</string>
+    <string name="pending_approvals_label">待审批</string>
+</resources>

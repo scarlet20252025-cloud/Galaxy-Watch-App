@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "WatchAgent"
 include(":app")
+include(":watchface")

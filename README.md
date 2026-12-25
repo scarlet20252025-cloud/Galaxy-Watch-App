@@ -12,6 +12,7 @@
 - **第一轮精简已完成**：冻结 37 个包（Play 商店、Google 助手/Bixby 唤醒、Samsung Global Goals、Google 地图、三星账号/云、遥测、测试工具等），保留语音/TTS、媒体、健康、输入法、连接组件与表盘引擎；记录/恢复命令见 [docs/16](docs/16-debloat-log.md)。
 - **UI 壳已上表验证**（2026-12-25）：主页会话列表（4 个 Mock 会话 + 待审批横幅）→ 会话详情（消息流）→ 审批中心 → 审批详情（允许一次 / 拒绝）；实测点击「允许一次」后返回会话页、状态变为「运行中」。截图见 `docs/data/screenshot-home-20261225.png`、`screenshot-approvals-20261225.png`、`screenshot-approval-detail-20261225.png`、`screenshot-session-detail-20261225.png`。
 - **控制面 WebSocket 已接上并真机联调通过**（2026-12-25）：`AgentClient`（OkHttp WebSocket）+ `AgentStore` + 网关连接设置页；用本机 Python Mock 网关经 ADB reverse 实测「连接 → 快照 → delta 推送 → 审批回传 → 杀网关显示重连中 → 自动重连并恢复快照」。协议与验证记录见 [docs/18](docs/18-control-plane-ws-client.md)。第二轮又接上了**消息同步 + 快速指令**：快照携带 `messages`、`message.upsert` 增量、客户端 `session.prompt`；真机实测打开会话显示服务端消息，点「继续」后服务器回显用户气泡并返回 Mock 自动回复。会话详情已不再读 `MockData`（仅 `MockData` 作为未连接时的兜底初始数据）。
+- **Agent Pulse WFF 表盘 + 复杂功能数据源已上表**（2026-12-25）：独立 `watchface` 模块（hasCode=false、format version 2）构建安装并设为当前表盘；App 内两个 `SuspendingComplicationDataSourceService`（Agent 状态 / 待审批）经 `DEBUG_SURFACE` 绑定到槽位，真机显示「待审批 / 3 项待批」，截图 `docs/data/screenshot-agent-pulse-face-20261225.png`；协议与验证见 [docs/19](docs/19-agent-pulse-watchface-and-complications.md)。已知：审批后表盘待批数未即时刷新（系统限流 complication update），App 内已从 3 变 2，待后续验证与优化。
 - 已确认的关键事实：
   - 蓝牙版**有 Wi-Fi（2.4/5GHz）**、蓝牙 5.3，**没有 eSIM**；LTE 版才支持 eSIM，但外版 LTE 在国内开不了运营商 eSIM。
   - ADB 走 **无线调试**（`adb pair` / `adb connect`），没有 USB 口。
@@ -56,6 +57,7 @@
 | [docs/16-debloat-log.md](docs/16-debloat-log.md) | 2026-12-25 第一轮精简记录：基线、冻结包、保留项、恢复方法 |
 | [docs/17-watch-app-recommendations.md](docs/17-watch-app-recommendations.md) | 手表 App 推荐调研（高德、支付宝、讯飞输入法、网易云、微信等；未安装，附兼容性判断） |
 | [docs/18-control-plane-ws-client.md](docs/18-control-plane-ws-client.md) | 控制面 WebSocket 客户端、AgentStore、Mock 网关与真机端到端验证（2026-12-25） |
+| [docs/19-agent-pulse-watchface-and-complications.md](docs/19-agent-pulse-watchface-and-complications.md) | Agent Pulse WFF 表盘 + 复杂功能数据源：构建、安装、绑定命令、真机截图与坑 |
 
 ## 开发环境速查（本机）
 

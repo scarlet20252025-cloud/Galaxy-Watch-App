@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<WatchFace width="450" height="450">
+    <Metadata key="CLOCK_TYPE" value="DIGITAL" />
+    <Metadata key="PREVIEW_TIME" value="10:08:00" />
+    <Scene backgroundColor="#ff000000">
+        <DigitalClock x="0" y="0" width="450" height="450">
+            <TimeText format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" x="0" y="108" width="450" height="130" alpha="255">
+                <Variant mode="AMBIENT" target="alpha" value="0" />
+                <Font family="SYNC_TO_DEVICE" size="118" weight="MEDIUM" slant="NORMAL" color="#ffffffff" />
+            </TimeText>
+            <TimeText format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" x="0" y="108" width="450" height="130" alpha="0">
+                <Variant mode="AMBIENT" target="alpha" value="255" />
+                <Font family="SYNC_TO_DEVICE" size="118" weight="THIN" slant="NORMAL" color="#ffffffff" />
+            </TimeText>
+        </DigitalClock>
+
+        <!-- Slot 1: Agent status (idle / working / waiting_approval / error / offline) -->
+        <ComplicationSlot x="105" y="244" width="240" height="64" slotId="1" displayName="agent_status_label" supportedTypes="SHORT_TEXT EMPTY">
+            <BoundingOval x="0" y="0" width="240" height="64" outlinePadding="2.0" />
+            <Complication type="SHORT_TEXT">
+                <PartText x="0" y="0" width="240" height="64" tintColor="#00E5A0">
+                    <Variant mode="AMBIENT" target="alpha" value="0" />
+                    <Text align="CENTER" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="32" />
+                        <Template><![CDATA[%s]]><Parameter expression="[COMPLICATION.TEXT]" /></Template>
+                    </Text>
+                </PartText>
+            </Complication>
+        </ComplicationSlot>
+
+        <!-- Slot 2: Pending approvals count -->
+        <ComplicationSlot x="135" y="312" width="180" height="56" slotId="2" displayName="pending_approvals_label" supportedTypes="SHORT_TEXT EMPTY">
+            <BoundingOval x="0" y="0" width="180" height="56" outlinePadding="2.0" />
+            <Complication type="SHORT_TEXT">
+                <PartText x="0" y="0" width="180" height="56" tintColor="#FFB74D">
+                    <Variant mode="AMBIENT" target="alpha" value="0" />
+                    <Text align="CENTER" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="26" />
+                        <Template><![CDATA[%s]]><Parameter expression="[COMPLICATION.TEXT]" /></Template>
+                    </Text>
+                </PartText>
+            </Complication>
+        </ComplicationSlot>
+    </Scene>
+</WatchFace>

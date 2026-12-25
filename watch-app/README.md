@@ -61,6 +61,14 @@ ADB="E:/Android/Sdk/platform-tools/adb.exe"
 
 > 注意：`adb reverse` 依赖 adb server 存活；本机调试时用后台常驻进程保持。不要在其他命令末尾执行 `adb kill-server`，否则反向隧道会断。
 
+## Agent Pulse 表盘（2026-12-25 实现）
+
+- 独立模块 `watchface/`（`com.scarlet.watchagent.watchface`）：WFF 格式版本 2，`hasCode=false`；数字时钟 + 2 个 `SHORT_TEXT EMPTY` 复杂功能槽（slotId 1 = Agent 状态，slotId 2 = 待审批数）；预览图 `watchface/src/main/res/drawable/preview.png`。
+- 构建：`gradle :watchface:assembleDebug` → `watchface/build/outputs/apk/debug/watchface-debug.apk`。
+- 复杂功能数据源在 App 内：`complications/AgentComplications.kt` 的 `AgentStatusComplicationService` / `AgentPendingComplicationService`；`network/AgentRuntime.kt` 为进程级共享 runtime（退出 UI 后连接仍存活），summary 变化时用 `ComplicationDataSourceUpdateRequester` 请求刷新。
+- 安装表盘 APK 与 App 后，可用 `DEBUG_SURFACE` 设为当前表盘并绑定槽位（命令见 [docs/19](../docs/19-agent-pulse-watchface-and-complications.md)）。注意 `--ei slot` 用 11 + 槽位序号（本项目第 1 个槽=11、第 2 个=12），不是 WFF 的 `slotId`。
+- 真机结果：表盘显示「待审批 / 3 项待批」（`../docs/data/screenshot-agent-pulse-face-20261225.png`）；审批后 App 内已变 2 待审批，但表盘立即刷新受系统 `ComplicationDataRateLimitedEvaluator` 限流，待后续验证优化。
+
 ## 当前界面（2026-12-25）
 
 入口 `com.scarlet.watchagent/.MainActivity` 渲染 `ui/AgentApp.kt`（已接入控制面 WebSocket + AgentStore；启动时先用本地 `MockData` 兜底，连接成功后由网关 `snapshot` 替换）：
@@ -76,6 +84,6 @@ ADB="E:/Android/Sdk/platform-tools/adb.exe"
 
 1. ~~接入控制面 WebSocket：`AgentClient` + `AgentStateStore`（先本地 mock server）~~ ✅ 2026-12-25 已完成并真机联调；~~消息同步 + 快速指令~~ ✅ 第二轮已完成并真机验证（见上）。下一步：消息分页/ack 与失败重试、端点持久化/自定义、认证/配对码、对接真实网关（DSH relay/AAP 适配）。
 2. 升级工具链到 docs/02 推荐版本（Gradle 9.9.4 下载完成后）。
-3. 做 WFF 表盘原型 + `ComplicationDataSourceService`（Agent 状态 / 待审批数）。
+3. ~~做 WFF 表盘原型 + `ComplicationDataSourceService`（Agent 状态 / 待审批数）~~ ✅ 基础版已上表验证（见上）；下一步：验证表盘动态刷新延迟/点击槽位打开 App、AOD/视觉优化、WFF validator 校验。
 4. 语音：`AudioRecord` 16k + Opus + WSS（先半双工）。
 5. 性能优化与真机耗电回归。

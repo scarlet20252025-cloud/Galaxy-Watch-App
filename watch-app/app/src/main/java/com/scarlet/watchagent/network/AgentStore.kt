@@ -35,6 +35,15 @@ class AgentStore(useMockInitially: Boolean = true) {
     var endpoint by mutableStateOf(DEFAULT_ENDPOINT)
         private set
 
+    /** Thread-safe summary for complication data sources (which run off the main thread). */
+    @Volatile
+    var snapshotReceived: Boolean = false
+    @Volatile
+    var agentSummary: String = "离线"
+    @Volatile
+    var pendingCount: Int = 0
+    var onSummaryChanged: (() -> Unit)? = null
+
     init {
         if (useMockInitially) {
             sessions.addAll(MockData.sessions)
@@ -52,21 +61,42 @@ class AgentStore(useMockInitially: Boolean = true) {
     fun setConnecting() {
         connection = ConnectionState.CONNECTING
         statusLine = "正在连接网关…"
+        snapshotReceived = false
+        refreshSummary()
     }
 
     fun setConnected() {
         connection = ConnectionState.CONNECTED
         statusLine = "已连接网关"
+        refreshSummary()
     }
 
     fun setDisconnected(reason: String = "") {
         connection = ConnectionState.DISCONNECTED
         statusLine = if (reason.isBlank()) "未连接" else "未连接：$reason"
+        snapshotReceived = false
+        refreshSummary()
     }
 
     fun setReconnecting() {
         connection = ConnectionState.RECONNECTING
         statusLine = "连接断开，自动重连中…"
+        snapshotReceived = false
+        refreshSummary()
+    }
+
+    private fun refreshSummary() {
+        val online = connection == ConnectionState.CONNECTED
+        pendingCount = if (online && snapshotReceived) approvals.size else 0
+        agentSummary = when {
+            !online -> "离线"
+            !snapshotReceived -> "同步中"
+            sessions.any { it.state == RunState.WAITING_APPROVAL } || approvals.isNotEmpty() -> "待审批"
+            sessions.any { it.state == RunState.WORKING } -> "工作中"
+            sessions.any { it.state == RunState.ERROR } -> "出错"
+            else -> "空闲"
+        }
+        onSummaryChanged?.invoke()
     }
 
     fun applySnapshot(
@@ -83,6 +113,8 @@ class AgentStore(useMockInitially: Boolean = true) {
         approvals.addAll(newApprovals)
         messages.clear()
         messages.addAll(newMessages)
+        snapshotReceived = true
+        refreshSummary()
     }
 
     fun upsertMessage(seq: Long, message: ChatMessage) {
@@ -120,6 +152,7 @@ class AgentStore(useMockInitially: Boolean = true) {
         if (seq > lastSeq) lastSeq = seq
         val index = sessions.indexOfFirst { it.id == session.id }
         if (index >= 0) sessions[index] = session else sessions.add(session)
+        refreshSummary()
     }
 
     fun addApproval(seq: Long, approval: ApprovalRequest) {
@@ -127,6 +160,7 @@ class AgentStore(useMockInitially: Boolean = true) {
         val index = approvals.indexOfFirst { it.id == approval.id }
         if (index >= 0) approvals[index] = approval else approvals.add(approval)
         refreshPendingState(approval.sessionId)
+        refreshSummary()
     }
 
     /** Used for both server `approval.resolved` and local optimistic decisions (seq = 0). */
@@ -147,6 +181,7 @@ class AgentStore(useMockInitially: Boolean = true) {
                 "已拒绝：${approval.summary}"
             },
         )
+        refreshSummary()
     }
 
     private fun refreshPendingState(sessionId: String) {
