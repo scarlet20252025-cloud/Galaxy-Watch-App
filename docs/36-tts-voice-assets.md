@@ -69,6 +69,21 @@ LocalTts: utterance done
 - 解释：`first_ms=1530` 是 onSynthesizeText 开始后首句出声耗时（8 字）；`total_ms=6127` 包含在 `audioAvailable` 里等待播放消费的时间，不是延迟。冷启动加载引擎约 5.7s（app 启动预热可掩盖），暖机后第一句约 1.5s 开始播放。
 - 回退旧逻辑：把 `splitSegments` 改成返回 `listOf(text)` 即可恢复整段合成。
 
+### 3.2 int8 量化模型评估（2026-12-25 20:09，未采用）
+
+- 用 `onnxruntime.quantization.quantize_dynamic` 对 `zh_CN-xiao_ya-medium.onnx` 做 QInt8 动态量化（MatMul/Gemm），
+  模型从 **63,222,141 B → 18,652,718 B**。需要放到 ASCII 路径（`E:/tts-engine`）并用系统 Python 3.14 + onnxruntime 1.32 运行量化；
+  工作区中文路径会让 onnx shape inference 写临时文件失败。
+- PC 上同一 sherpa-onnx 2.0.4、4 线程、`今天天气怎么样？` 对比：
+
+| 模型 | 加载 | 生成 | 样本 | RMS |
+|---|---|---|---|---|
+| fp32 | 1.37s | 0.10s | 36,069 | 0.0668 |
+| int8 | 2.31s | 0.94s | 34,829 | 0.0645 |
+
+- 结论：**int8 在 PC 上反而加载更慢、合成慢约 9 倍**，只省体积；不替换手表上的 fp32 模型。来源可复现：
+  临时 `E:/tts-engine/`（未入仓库）+ 本机 venv `onnxruntime 1.32.0`。下次不要再重试同款量化。
+
 ## 4. 当前语音链路
 
 - PC 不做 TTS（网关 `--tts-backend none`）；手表 `LocalTts.kt` 调系统 `TextToSpeech`，默认引擎已切**自建 `com.scarlet.watchagent.ttsengine`**（xiao_ya 模型 + 1.10 变调近似 soft-child；预热 + 启动绑定 + 分句流式）；实测 `LocalTts: TTS ready: engine=com.scarlet.watchagent.ttsengine lang=0 voices=1`、`WatchAgentTts: synth done ... first_ms=...`。外部 sherpa TTS 引擎 APK 仍保留作回退。
