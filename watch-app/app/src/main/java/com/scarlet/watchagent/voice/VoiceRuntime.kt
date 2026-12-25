@@ -68,6 +68,31 @@ object VoiceRuntime {
         c.startWakeCommand("", WAKE_PROMPT)
     }
 
+    /**
+     * One-tap entry used by the Wear OS Tile, watch-face complication, notification
+     * action and the in-app quick button. It never enables the always-on KWS.
+     */
+    fun startQuickVoice(context: Context) {
+        val app = context.applicationContext
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Handler(Looper.getMainLooper()).post { startQuickVoice(app) }
+            return
+        }
+        ensureStarted(app)
+        val c = controller ?: return
+        val phase = _state.value.phase
+        if (phase == VoicePhase.PLAYING) {
+            c.cancelForInterrupt()
+        } else if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) {
+            return
+        }
+        WakeWordBus.voiceActive = true
+        val state = VoiceUiState(phase = VoicePhase.CONNECTING, label = "请说指令…")
+        _state.value = state
+        VoiceOverlayController.onVoiceState(state)
+        c.startQuickCommand()
+    }
+
     fun startPushToTalk(sessionId: String) {
         controller?.start(sessionId)
     }

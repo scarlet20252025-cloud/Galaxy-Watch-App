@@ -3,4 +3,5 @@
     <string name="app_name">Agent Watch</string>
     <string name="complication_status_label">Agent 状态</string>
     <string name="complication_pending_label">待审批</string>
+    <string name="complication_voice_label">语音入口</string>
 </resources>

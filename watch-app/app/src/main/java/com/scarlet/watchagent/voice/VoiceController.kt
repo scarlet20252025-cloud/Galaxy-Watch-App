@@ -186,6 +186,44 @@ class VoiceController(
         openVoiceSocket()
     }
 
+    /**
+     * One-tap entry (Tile / complication / notification / in-app button):
+     * no wake word and no acknowledgement prompt — connect, listen with VAD,
+     * and let the reply / follow_up flow work exactly like a wake turn.
+     */
+    fun startQuickCommand() {
+        if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) return
+        stopReplyPlayback()
+        stopRequested = false
+        normalClose = false
+        serverDone = false
+        replyDone = true
+        bytesSent = 0
+        commandMode = true
+        speechDetected = false
+        noSpeech = false
+        followUpRequested = false
+        followUpMode = false
+        followUpCount = 0
+        turnCancelled = false
+        lastTranscript = null
+        lastReply = null
+        silentAfterPlayback = false
+        listenAfterPlayback = false
+        suppressBargeInWhilePlaying = false
+        pendingPlaybackPcm = null
+        pendingPlaybackEnv = null
+        this.sessionId = ""
+        turnId = UUID.randomUUID().toString()
+        post(VoiceUiState(
+            phase = VoicePhase.CONNECTING,
+            label = "请说指令…",
+            transcript = null,
+            reply = null,
+        ))
+        openVoiceSocket()
+    }
+
     /** Re-open the microphone for a follow-up turn decided by the AI. */
     private fun startFollowUp() {
         if (released) return

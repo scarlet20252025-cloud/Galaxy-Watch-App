@@ -144,9 +144,19 @@ class Gateway:
         return None
 
     def snapshot(self):
+        actions = ["session.prompt", "approval.respond", "history.request", "ping"]
+        if self.dsh is not None:
+            actions += ["session.cancel", "session.create", "session.model", "prompt.queue", "prompt.steer"]
         return {"v": 1, "type": "snapshot", "seq": self.seq,
                 "payload": {"sessions": self.sessions, "approvals": self.approvals,
-                            "messages": self.messages}}
+                            "messages": self.messages,
+                            "capabilities": {
+                                "protocol": 1,
+                                "backend": "dsh" if self.dsh is not None else "mock",
+                                "actions": actions,
+                                "events": self.dsh is not None,
+                            },
+                            "server_time": int(time.time() * 1000)}}
 
     async def broadcast(self, obj):
         text = json.dumps(obj, ensure_ascii=False)
@@ -209,7 +219,46 @@ class Gateway:
                                       "payload": {"session": s}})
             log("resolved", rid, decision, "seq", self.seq)
         elif typ == "ping":
-            await self.send(client, {"v": 1, "type": "pong"})
+            await self.send(client, {
+                "v": 1, "type": "pong", "ts": obj.get("ts", 0),
+                "server_ts": int(time.time() * 1000),
+            })
+        elif typ in ("session.cancel", "session.create", "session.model"):
+            payload = obj.get("payload") or {}
+            sid = payload.get("session_id") or ""
+            try:
+                if self.dsh is None:
+                    raise RuntimeError("backend does not support " + typ)
+                if typ == "session.cancel":
+                    await asyncio.to_thread(self.dsh.cancel_session, sid)
+                    log("dsh cancel sent:", sid)
+                elif typ == "session.create":
+                    new_sid = await asyncio.to_thread(self.dsh.create_session)
+                    log("dsh session created:", new_sid)
+                    payload = dict(payload)
+                    payload["session_id"] = new_sid
+                else:
+                    await asyncio.to_thread(
+                        self.dsh.set_model, sid,
+                        str(payload.get("provider") or ""), str(payload.get("model") or ""),
+                        str(payload.get("effort") or ""))
+                    log("dsh model set:", sid, payload.get("provider"), payload.get("model"))
+                await self.dsh.async_refresh()
+                await self.send(client, {"v": 1, "type": "command.result",
+                                         "payload": {"action": typ, "ok": True, **payload}})
+            except Exception as e:
+                log(typ, "failed:", e)
+                await self.send(client, {"v": 1, "type": "command.result",
+                                         "payload": {"action": typ, "ok": False, "error": str(e),
+                                                     "session_id": sid}})
+        elif typ == "models.request":
+            try:
+                data = await asyncio.to_thread(self.dsh.get_models) if self.dsh is not None else {}
+                await self.send(client, {"v": 1, "type": "models.list", "payload": data})
+            except Exception as e:
+                log("models request failed:", e)
+                await self.send(client, {"v": 1, "type": "models.list",
+                                         "payload": {"ok": False, "error": str(e), "groups": []}})
         elif typ == "history.request":
             payload = obj.get("payload") or {}
             sid = payload.get("session_id")
@@ -235,8 +284,9 @@ class Gateway:
             cid = obj.get("client_msg_id") or ("u-%d" % self.seq)
             if self.dsh is not None:
                 try:
-                    await asyncio.to_thread(self.dsh.send_prompt, sid, text)
-                    log("dsh prompt sent:", sid, repr(text)[:160])
+                    mode = str(payload.get("mode") or "queue")
+                    await asyncio.to_thread(self.dsh.send_prompt, sid, text, mode)
+                    log("dsh prompt sent:", sid, repr(text)[:160], "mode=", mode)
                     await self.dsh.async_refresh()
                 except Exception as e:
                     log("dsh prompt failed:", e)

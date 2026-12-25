@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.scarlet.watchagent.data.MockData
+import com.scarlet.watchagent.model.AgentCapabilities
 import com.scarlet.watchagent.model.AgentSession
 import com.scarlet.watchagent.model.ApprovalRequest
 import com.scarlet.watchagent.model.ChatMessage
@@ -34,6 +35,51 @@ class AgentStore(useMockInitially: Boolean = true) {
         private set
     var endpoint by mutableStateOf(DEFAULT_ENDPOINT)
         private set
+
+    /** Server capabilities from snapshot (AAP-style capability negotiation). */
+    var capabilities by mutableStateOf(AgentCapabilities())
+        private set
+    var latencyMs by mutableStateOf<Long?>(null)
+        private set
+    var lastError by mutableStateOf("")
+        private set
+    var reconnectCount by mutableStateOf(0)
+        private set
+    var lastConnectedAt by mutableStateOf("")
+        private set
+
+    /** Bounded diagnostic ring (connection / commands / errors, no chat content). */
+    val diagnostics = mutableStateListOf<String>()
+
+    fun logDiagnostic(message: String) {
+        val t = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        diagnostics.add("$t $message")
+        while (diagnostics.size > 40) diagnostics.removeAt(0)
+    }
+
+    fun setLatency(value: Long) {
+        latencyMs = value
+    }
+
+    fun setError(message: String) {
+        lastError = message
+        logDiagnostic("error: $message")
+    }
+
+    fun clearError() {
+        lastError = ""
+    }
+
+    fun noteReconnect() {
+        reconnectCount += 1
+        logDiagnostic("reconnect #$reconnectCount")
+    }
+
+    fun noteConnected() {
+        clearError()
+        lastConnectedAt = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        logDiagnostic("connected")
+    }
 
     /** Thread-safe summary for complication data sources (which run off the main thread). */
     @Volatile
@@ -104,7 +150,11 @@ class AgentStore(useMockInitially: Boolean = true) {
         newSessions: List<AgentSession>,
         newApprovals: List<ApprovalRequest>,
         newMessages: List<ChatMessage> = emptyList(),
+        newCapabilities: AgentCapabilities = capabilities,
     ) {
+        if (newCapabilities.actions.isNotEmpty() || newCapabilities.backend.isNotBlank()) {
+            capabilities = newCapabilities
+        }
         // A snapshot is authoritative for the latest window, but older pages loaded
         // via history.request must survive periodic DSH snapshot broadcasts.
         lastSeq = seq

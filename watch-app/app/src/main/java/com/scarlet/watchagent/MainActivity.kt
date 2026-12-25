@@ -36,12 +36,28 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) {
         }
         setContent { AgentApp() }
+        handleStartVoice(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleDebugTts(intent)
+        handleStartVoice(intent)
+    }
+
+    /** Tile / complication / notification action deep entry: start voice listening once. */
+    private fun handleStartVoice(intent: Intent?) {
+        if (intent == null || !intent.getBooleanExtra(EXTRA_START_VOICE, false)) return
+        intent.removeExtra(EXTRA_START_VOICE)
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7002)
+            return
+        }
+        try {
+            VoiceRuntime.startQuickVoice(applicationContext)
+        } catch (_: Exception) {
+        }
     }
 
     /** `am start ... --es debug_tts "文本"` works both cold and while already running. */
@@ -60,7 +76,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         // Android 14+ only allows starting a microphone FGS while an Activity is
-        // visible. If the user left wake word enabled, restore it on foreground.
+        // visible. If the user left wake word enabled, restore it on foreground;
+        // otherwise make sure a previously-enabled KWS service is stopped.
         val prefs = getSharedPreferences(WakeWordService.PREFS_NAME, MODE_PRIVATE)
         if (prefs.getBoolean(WakeWordService.PREF_WAKE_WORD, false) &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -69,6 +86,15 @@ class MainActivity : ComponentActivity() {
                 WakeWordService.start(this)
             } catch (_: Exception) {
             }
+        } else {
+            try {
+                WakeWordService.stop(this)
+            } catch (_: Exception) {
+            }
         }
+    }
+
+    companion object {
+        const val EXTRA_START_VOICE = "start_voice"
     }
 }

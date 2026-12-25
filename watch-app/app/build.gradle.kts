@@ -52,5 +52,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.wear.watchface:watchface-complications-data-source-ktx:1.2.1")
+    implementation("androidx.wear.tiles:tiles:1.5.0")
+    implementation("com.google.guava:guava:33.3.1-android")
     implementation(files("libs/sherpa-onnx-2.0.4.aar"))
 }

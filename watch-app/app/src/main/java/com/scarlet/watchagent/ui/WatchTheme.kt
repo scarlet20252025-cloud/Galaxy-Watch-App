@@ -9,11 +9,11 @@ import androidx.compose.ui.graphics.Color
  * cyan accent, and semantic status colors.
  */
 internal object WatchColors {
-    val Background = Color(0xFF070C12)
-    val BackgroundEnd = Color(0xFF0C1420)
-    val Surface = Color(0xFF111B26)
-    val SurfaceRaised = Color(0xFF162432)
-    val SurfaceBorder = Color(0xFF203142)
+    val Background = Color(0xFF040D18)
+    val BackgroundEnd = Color(0xFF081A2B)
+    val Surface = Color(0xCC12263A)
+    val SurfaceRaised = Color(0xDD17314A)
+    val SurfaceBorder = Color(0x664A7D9E)
 
     val Accent = Color(0xFF5BC8F5)
     val AccentDim = Color(0xFF12384A)
@@ -28,5 +28,7 @@ internal object WatchColors {
     val TextMuted = Color(0xFF718394)
     val SystemBubble = Color(0xFF1C2836)
 
-    fun backgroundBrush(): Brush = Brush.verticalGradient(listOf(Background, BackgroundEnd))
+    fun backgroundBrush(): Brush = Brush.verticalGradient(
+        listOf(Color(0xFF030B15), Color(0xFF0A2236), Color(0xFF040A12)),
+    )
 }

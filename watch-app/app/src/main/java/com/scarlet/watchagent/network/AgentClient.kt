@@ -30,6 +30,28 @@ class AgentClient(
     private var manuallyClosed = false
     private var attempt = 0
     private var reconnect: Runnable? = null
+    private var pingRunnable: Runnable? = null
+
+    private fun startPing() {
+        stopPing()
+        val runnable = object : Runnable {
+            override fun run() {
+                val ws = socket ?: return
+                try {
+                    ws.send(AgentProtocol.ping(System.currentTimeMillis()))
+                } catch (_: Exception) {
+                }
+                main.postDelayed(this, 15_000L)
+            }
+        }
+        pingRunnable = runnable
+        main.postDelayed(runnable, 5_000L)
+    }
+
+    private fun stopPing() {
+        pingRunnable?.let { main.removeCallbacks(it) }
+        pingRunnable = null
+    }
 
     fun connect() {
         manuallyClosed = false
@@ -54,7 +76,9 @@ class AgentClient(
             attempt = 0
             main.post {
                 store.setConnected()
+                store.noteConnected()
                 webSocket.send(AgentProtocol.hello(store.lastSeq))
+                startPing()
                 onEvent?.invoke("connected")
             }
         }
@@ -65,18 +89,22 @@ class AgentClient(
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            stopPing()
             socket = null
             webSocket.close(1000, null)
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            stopPing()
             socket = null
             scheduleReconnect()
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            stopPing()
             socket = null
             Log.w(TAG, "WebSocket failure: ${t.message}")
+            main.post { store.setError(t.message ?: t.javaClass.simpleName) }
             scheduleReconnect()
         }
     }
@@ -84,12 +112,38 @@ class AgentClient(
     private fun handle(envelope: AgentEnvelope) {
         when (envelope.type) {
             "snapshot" -> {
+                val capabilities = AgentProtocol.parseCapabilities(envelope.payload)
                 store.applySnapshot(
                     envelope.seq,
                     AgentProtocol.parseSessions(envelope.payload),
                     AgentProtocol.parseApprovals(envelope.payload),
                     AgentProtocol.parseMessages(envelope.payload),
+                    capabilities,
                 )
+                store.logDiagnostic(
+                    "snapshot seq=${envelope.seq} sessions=${store.sessions.size} " +
+                        "backend=${capabilities.backend.ifBlank { "?" }}",
+                )
+            }
+
+            "pong" -> {
+                val ts = envelope.payload.optLong("ts", 0L)
+                if (ts > 0L) {
+                    val rtt = (System.currentTimeMillis() - ts).coerceAtLeast(0L)
+                    store.setLatency(rtt)
+                }
+            }
+
+            "command.result" -> {
+                val action = envelope.payload.optString("action", "?")
+                val ok = envelope.payload.optBoolean("ok", false)
+                if (ok) {
+                    val sid = envelope.payload.optString("session_id", "")
+                    store.logDiagnostic("$action ok${if (sid.isNotBlank()) " sid=$sid" else ""}")
+                } else {
+                    val err = envelope.payload.optString("error", "unknown")
+                    store.setError("$action: $err")
+                }
             }
 
             "message.upsert" -> {
@@ -135,6 +189,7 @@ class AgentClient(
         if (manuallyClosed) return
         main.post {
             if (reconnect != null) return@post
+            store.noteReconnect()
             store.setReconnecting()
             val delay = when (attempt) {
                 0 -> 1_000L
@@ -165,15 +220,48 @@ class AgentClient(
         }
     }
 
-    fun sendPrompt(sessionId: String, text: String): String {
+    fun sendPrompt(sessionId: String, text: String, mode: String = "queue"): String {
         val ws = socket ?: return ""
         val clientMsgId = UUID.randomUUID().toString()
-        val message = AgentProtocol.sessionPrompt(clientMsgId, sessionId, text)
+        val message = AgentProtocol.sessionPrompt(clientMsgId, sessionId, text, mode)
         main.post {
             ws.send(message)
-            onEvent?.invoke("session.prompt sent: $sessionId")
+            onEvent?.invoke("session.prompt sent: $sessionId mode=$mode")
         }
         return clientMsgId
+    }
+
+    fun cancelSession(sessionId: String) {
+        val ws = socket ?: return
+        main.post {
+            try {
+                ws.send(AgentProtocol.sessionCancel(sessionId))
+                store.logDiagnostic("session.cancel sent")
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun createSession() {
+        val ws = socket ?: return
+        main.post {
+            try {
+                ws.send(AgentProtocol.sessionCreate())
+                store.logDiagnostic("session.create sent")
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun setSessionModel(sessionId: String, provider: String, model: String, effort: String = "") {
+        val ws = socket ?: return
+        main.post {
+            try {
+                ws.send(AgentProtocol.sessionModel(sessionId, provider, model, effort))
+                store.logDiagnostic("session.model sent: $provider/$model")
+            } catch (_: Exception) {
+            }
+        }
     }
 
     fun sendApproval(approvalId: String, decision: String) {
@@ -191,6 +279,7 @@ class AgentClient(
 
     fun disconnect() {
         manuallyClosed = true
+        stopPing()
         reconnect?.let { main.removeCallbacks(it) }
         reconnect = null
         socket?.close(1000, "user disconnect")
@@ -200,6 +289,7 @@ class AgentClient(
 
     fun reconnect() {
         manuallyClosed = true
+        stopPing()
         reconnect?.let { main.removeCallbacks(it) }
         reconnect = null
         socket?.close(1000, "reconnect")
@@ -211,6 +301,7 @@ class AgentClient(
 
     fun shutdown() {
         manuallyClosed = true
+        stopPing()
         reconnect?.let { main.removeCallbacks(it) }
         reconnect = null
         socket?.close(1000, "shutdown")

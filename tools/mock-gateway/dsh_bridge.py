@@ -73,8 +73,26 @@ class DshRelayClient:
     def get_approvals(self):
         return self.get("/api/approvals")
 
-    def send_prompt(self, sid, text):
-        return self.post("/api/send", {"sessionId": sid, "text": text})
+    def send_prompt(self, sid, text, mode="queue"):
+        body = {"sessionId": sid, "text": text}
+        if mode in ("queue", "steer"):
+            body["mode"] = mode
+        return self.post("/api/send", body)
+
+    def cancel(self, sid):
+        return self.post("/api/cancel", {"sessionId": sid})
+
+    def create_session(self):
+        return self.post("/api/create", {})
+
+    def set_model(self, sid, provider, model, effort=""):
+        body = {"sessionId": sid, "provider": provider, "model": model}
+        if effort:
+            body["effort"] = effort
+        return self.post("/api/model", body)
+
+    def get_models(self):
+        return self.get("/api/models")
 
     def resolve_approval(self, event_id, allowed):
         decision = "allowed-once" if allowed else "rejected"
@@ -257,6 +275,7 @@ class DshBridge:
                 "pending_approvals": pending,
                 "has_more": bool(detail.get("hasMore")),
                 "before_seq": int(detail.get("beforeSeq") or 0),
+                "model": str(s.get("model") or detail.get("model") or ""),
             })
 
         new_key = json.dumps([sessions, approvals, messages], ensure_ascii=False, sort_keys=True)
@@ -347,9 +366,24 @@ class DshBridge:
             await self.gateway.broadcast(self.gateway.snapshot())
         return changed
 
-    def send_prompt(self, sid, text):
-        self.client.send_prompt(sid, text)
+    def send_prompt(self, sid, text, mode="queue"):
+        self.client.send_prompt(sid, text, mode=mode)
         return True
+
+    def cancel_session(self, sid):
+        self.client.cancel(sid)
+        return True
+
+    def create_session(self):
+        result = self.client.create_session()
+        return str(result.get("sessionId") or "")
+
+    def set_model(self, sid, provider, model, effort=""):
+        self.client.set_model(sid, provider, model, effort)
+        return True
+
+    def get_models(self):
+        return self.client.get_models()
 
     def resolve_approval(self, event_id, allowed):
         self.client.resolve_approval(event_id, allowed)

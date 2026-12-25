@@ -18,7 +18,18 @@ data class AgentSession(
     val pendingApprovals: Int = 0,
     val hasMore: Boolean = false,
     val beforeSeq: Long = 0L,
+    val model: String = "",
 )
+
+/** Server-declared capabilities (AAP-style negotiation handshake). */
+data class AgentCapabilities(
+    val protocol: Int = 1,
+    val backend: String = "",
+    val actions: List<String> = emptyList(),
+    val events: Boolean = false,
+) {
+    fun supports(action: String): Boolean = actions.contains(action)
+}
 
 enum class MessageRole { USER, AGENT, SYSTEM }
 

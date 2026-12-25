@@ -1,5 +1,6 @@
 package com.scarlet.watchagent.network
 
+import com.scarlet.watchagent.model.AgentCapabilities
 import com.scarlet.watchagent.model.AgentSession
 import com.scarlet.watchagent.model.ApprovalRequest
 import com.scarlet.watchagent.model.ChatMessage
@@ -74,7 +75,12 @@ object AgentProtocol {
         else -> MessageRole.SYSTEM
     }
 
-    fun sessionPrompt(clientMsgId: String, sessionId: String, text: String): String =
+    fun sessionPrompt(
+        clientMsgId: String,
+        sessionId: String,
+        text: String,
+        mode: String = "queue",
+    ): String =
         JSONObject()
             .put("v", 1)
             .put("type", "session.prompt")
@@ -83,9 +89,62 @@ object AgentProtocol {
                 "payload",
                 JSONObject()
                     .put("session_id", sessionId)
-                    .put("text", text),
+                    .put("text", text)
+                    .put("mode", mode),
             )
             .toString()
+
+    fun sessionCancel(sessionId: String): String =
+        JSONObject()
+            .put("v", 1)
+            .put("type", "session.cancel")
+            .put("payload", JSONObject().put("session_id", sessionId))
+            .toString()
+
+    fun sessionCreate(): String =
+        JSONObject()
+            .put("v", 1)
+            .put("type", "session.create")
+            .put("payload", JSONObject())
+            .toString()
+
+    fun sessionModel(sessionId: String, provider: String, model: String, effort: String = ""): String =
+        JSONObject()
+            .put("v", 1)
+            .put("type", "session.model")
+            .put(
+                "payload",
+                JSONObject()
+                    .put("session_id", sessionId)
+                    .put("provider", provider)
+                    .put("model", model)
+                    .put("effort", effort),
+            )
+            .toString()
+
+    fun ping(ts: Long): String =
+        JSONObject()
+            .put("v", 1)
+            .put("type", "ping")
+            .put("ts", ts)
+            .toString()
+
+    fun parseCapabilities(payload: JSONObject): AgentCapabilities {
+        val obj = payload.optJSONObject("capabilities") ?: return AgentCapabilities()
+        val actions = mutableListOf<String>()
+        obj.optJSONArray("actions")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "")
+                if (s.isNotBlank()) actions.add(s)
+            }
+        }
+        return AgentCapabilities(
+            protocol = obj.optInt("protocol", 1),
+            backend = obj.optString("backend", ""),
+            actions = actions,
+            events = obj.optBoolean("events", false),
+        )
+    }
 
     fun historyRequest(sessionId: String, beforeSeq: Long): String =
         JSONObject()
@@ -109,6 +168,7 @@ object AgentProtocol {
         pendingApprovals = obj.optInt("pending_approvals", 0),
         hasMore = obj.optBoolean("has_more", false),
         beforeSeq = obj.optLong("before_seq", 0L),
+        model = obj.optString("model", ""),
     )
 
     fun approvalFromJson(obj: JSONObject): ApprovalRequest = ApprovalRequest(

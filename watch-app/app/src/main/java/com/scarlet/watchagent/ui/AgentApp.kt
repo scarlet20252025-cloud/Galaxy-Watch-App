@@ -14,6 +14,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +56,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.material.MaterialTheme
@@ -57,6 +66,7 @@ import androidx.wear.compose.material.Text
 import androidx.wear.compose.material.TimeText
 import androidx.core.content.ContextCompat
 import com.scarlet.watchagent.data.MockData
+import com.scarlet.watchagent.model.AgentCapabilities
 import com.scarlet.watchagent.model.AgentSession
 import com.scarlet.watchagent.model.ApprovalRequest
 import com.scarlet.watchagent.model.ChatMessage
@@ -121,14 +131,29 @@ fun AgentApp() {
                 .getBoolean(WakeWordService.PREF_WAKE_WORD, false),
         )
     }
+    var pendingQuickVoice by remember { mutableStateOf(false) }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        VoiceRuntime.setUiState(
-            if (granted) {
-                VoiceUiState(label = "麦克风已授权，请按住说话")
+        if (granted) {
+            if (pendingQuickVoice) {
+                pendingQuickVoice = false
+                VoiceRuntime.startQuickVoice(context)
             } else {
-                VoiceUiState(phase = VoicePhase.ERROR, label = "未授予麦克风权限（请再试一次）")
-            },
-        )
+                VoiceRuntime.setUiState(VoiceUiState(label = "麦克风已授权，请按住说话"))
+            }
+        } else {
+            pendingQuickVoice = false
+            VoiceRuntime.setUiState(
+                VoiceUiState(phase = VoicePhase.ERROR, label = "未授予麦克风权限（请再试一次）"),
+            )
+        }
+    }
+    val startQuickVoice: () -> Unit = {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            VoiceRuntime.startQuickVoice(context)
+        } else {
+            pendingQuickVoice = true
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
     DisposableEffect(Unit) {
         AgentRuntime.ensureStarted(context)
@@ -151,14 +176,27 @@ fun AgentApp() {
         currentSessionId = ""
     }
 
+    var autoOpened by remember { mutableStateOf(false) }
+    LaunchedEffect(store.snapshotReceived, sessions.size) {
+        if (!autoOpened && store.snapshotReceived && sessions.isNotEmpty() && screen == Screen.Home) {
+            autoOpened = true
+            val firstId = sessions.first().id
+            currentSessionId = firstId
+            screen = Screen.SessionDetail(firstId)
+        }
+    }
+
     MaterialTheme {
         Box(Modifier.fillMaxSize()) {
+        DeepSeaBackground(Modifier.matchParentSize())
         when (val current = screen) {
             Screen.Home -> HomeScreen(
                 sessions = sessions,
                 approvals = approvals,
                 connection = store.connection,
                 statusLine = store.statusLine,
+                capabilities = store.capabilities,
+                onCreateSession = { client.createSession() },
                 onOpenSession = { id ->
                     VoiceRuntime.stop()
                     VoiceRuntime.resetState()
@@ -167,6 +205,7 @@ fun AgentApp() {
                 },
                 onOpenApprovals = { screen = Screen.Approvals },
                 onOpenSettings = { screen = Screen.Settings },
+                onQuickVoice = startQuickVoice,
             )
 
             Screen.Settings -> SettingsScreen(
@@ -174,6 +213,14 @@ fun AgentApp() {
                 statusLine = store.statusLine,
                 endpoint = store.endpoint,
                 wakeWordEnabled = wakeWordEnabled,
+                capabilities = store.capabilities,
+                latencyMs = store.latencyMs,
+                lastError = store.lastError,
+                reconnectCount = store.reconnectCount,
+                lastConnectedAt = store.lastConnectedAt,
+                diagnostics = store.diagnostics,
+                onCreateSession = { client.createSession() },
+                onQuickVoice = startQuickVoice,
                 onBack = { screen = Screen.Home },
                 onReconnect = { client.reconnect() },
                 onDisconnect = { client.disconnect() },
@@ -216,12 +263,13 @@ fun AgentApp() {
                         pendingApprovals = approvals.count { it.sessionId == current.id },
                         connected = store.connection == ConnectionState.CONNECTED,
                         historyLoading = store.historyLoading.contains(current.id),
+                        capabilities = store.capabilities,
                         onLoadOlder = { client.requestHistory(current.id, session.beforeSeq) },
-                        voiceState = voiceState,
-                        onVoiceHoldStart = { onVoiceHoldStart(current.id) },
-                        onVoiceHoldEnd = onVoiceHoldEnd,
+                        onStopSession = { client.cancelSession(current.id) },
+                        onQuickVoice = startQuickVoice,
                         onBack = { screen = Screen.Home },
                         onOpenApprovals = { screen = Screen.Approvals },
+                        onOpenSettings = { screen = Screen.Settings },
                         onQuickPrompt = { text ->
                             if (store.connection == ConnectionState.CONNECTED) {
                                 val msgId = client.sendPrompt(session.id, text)
@@ -290,31 +338,52 @@ private fun HomeScreen(
     approvals: List<ApprovalRequest>,
     connection: ConnectionState,
     statusLine: String,
+    capabilities: AgentCapabilities,
+    onCreateSession: () -> Unit,
     onOpenSession: (String) -> Unit,
     onOpenApprovals: () -> Unit,
     onOpenSettings: () -> Unit,
+    onQuickVoice: () -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
-    Box(Modifier.fillMaxSize().background(WatchColors.backgroundBrush())) {
+    Box(Modifier.fillMaxSize()) {
         ScalingLazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
-            contentPadding = PaddingValues(top = 28.dp, bottom = 26.dp, start = 10.dp, end = 10.dp),
+            contentPadding = PaddingValues(top = 26.dp, bottom = 22.dp, start = 10.dp, end = 10.dp),
         ) {
             item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Agent Watch", color = TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "${sessions.size} 会话 · ${approvals.size} 待审批",
-                        color = TextSecondary,
-                        fontSize = 11.sp,
-                        textAlign = TextAlign.Center,
+                    val canCreate = capabilities.supports("session.create")
+                    RoundIconButton(
+                        glyph = if (canCreate) "add" else "refresh",
+                        contentDescription = if (canCreate) "新建会话" else "刷新连接",
+                        onClick = if (canCreate) onCreateSession else onOpenSettings,
                     )
-                    Spacer(Modifier.height(4.dp))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text("会话", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "${sessions.size} 会话 · ${approvals.size} 待审批",
+                            color = TextSecondary,
+                            fontSize = 10.sp,
+                        )
+                    }
+                    RoundIconButton("gear", "控制台", onOpenSettings)
+                }
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
                     val connColor = connectionColor(connection)
                     Row(
                         modifier = Modifier
@@ -325,19 +394,35 @@ private fun HomeScreen(
                             .padding(horizontal = 10.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(connColor),
-                        )
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(connColor))
                         Spacer(Modifier.width(5.dp))
-                        Text(
-                            "${connection.label} · ${statusLine}",
-                            color = TextSecondary,
-                            fontSize = 10.sp,
-                        )
+                        Text("${connection.label} · ${statusLine}", color = TextSecondary, fontSize = 10.sp)
                     }
+                }
+            }
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xB8122A3E))
+                        .border(1.dp, Accent.copy(alpha = 0.42f), RoundedCornerShape(20.dp))
+                        .clickable(onClick = onQuickVoice)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier.size(34.dp).clip(CircleShape).background(AccentDim),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MicGlyph(Modifier.size(18.dp), Accent)
+                    }
+                    Spacer(Modifier.width(9.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("说句话", color = Accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("点一下直接语音 · 不常驻麦克风", color = TextSecondary, fontSize = 9.sp)
+                    }
+                    Text("›", color = Accent, fontSize = 22.sp)
                 }
             }
             if (approvals.isNotEmpty()) {
@@ -345,9 +430,9 @@ private fun HomeScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(WatchColors.AmberContainer)
-                            .border(1.dp, WatchColors.AmberBorder, RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(WatchColors.AmberContainer.copy(alpha = 0.9f))
+                            .border(1.dp, WatchColors.AmberBorder, RoundedCornerShape(18.dp))
                             .clickable(onClick = onOpenApprovals)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     ) {
@@ -377,11 +462,11 @@ private fun HomeScreen(
             }
             item {
                 Text(
-                    "表盘只读概览 · 审批在手表内完成",
+                    "DSH · 事件推送 · 审批在手表内完成",
                     color = TextMuted,
-                    fontSize = 10.sp,
+                    fontSize = 9.sp,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                 )
             }
         }
@@ -452,94 +537,93 @@ private fun SessionDetailScreen(
     pendingApprovals: Int,
     connected: Boolean,
     historyLoading: Boolean,
+    capabilities: AgentCapabilities,
     onLoadOlder: () -> Unit,
-    voiceState: VoiceUiState,
-    onVoiceHoldStart: () -> Unit,
-    onVoiceHoldEnd: () -> Unit,
+    onStopSession: () -> Unit,
+    onQuickVoice: () -> Unit,
     onBack: () -> Unit,
     onOpenApprovals: () -> Unit,
+    onOpenSettings: () -> Unit,
     onQuickPrompt: (String) -> Unit,
 ) {
-    val listState = rememberScalingLazyListState()
-    Box(Modifier.fillMaxSize().background(WatchColors.backgroundBrush())) {
-        ScalingLazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            contentPadding = PaddingValues(top = 28.dp, bottom = 26.dp, start = 10.dp, end = 10.dp),
+    var draft by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val working = session.state == RunState.WORKING || session.state == RunState.WAITING_APPROVAL
+    val canStop = capabilities.supports("session.cancel")
+    val hasOlder = session.hasMore && session.beforeSeq > 0L
+    LaunchedEffect(messages.size, session.id) {
+        if (messages.isNotEmpty()) {
+            val lastIndex = (if (hasOlder) 1 else 0) + messages.size - 1
+            runCatching { listState.animateScrollToItem(lastIndex) }
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 16.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onBack)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("← 返回", color = Accent, fontSize = 12.sp)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(stateColor(session.state)))
-                        Spacer(Modifier.width(5.dp))
-                        Text(session.state.label, color = stateColor(session.state), fontSize = 11.sp)
-                    }
-                }
-            }
-            item {
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
-                    Text(
-                        session.title,
-                        color = TextPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+            RoundIconButton(
+                "back", "返回会话列表", onBack,
+                modifier = Modifier.size(34.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    session.title, color = TextPrimary, fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(6.dp).clip(CircleShape)
+                            .background(if (connected) stateColor(session.state) else TextMuted),
                     )
-                    Text("${session.workspace} · ${session.updatedAt}", color = TextMuted, fontSize = 10.sp)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (connected) session.state.label else "未连接",
+                        color = if (connected) stateColor(session.state) else TextMuted,
+                        fontSize = 9.sp,
+                    )
                 }
             }
-            if (pendingApprovals > 0) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(WatchColors.AmberContainer)
-                            .border(1.dp, WatchColors.AmberBorder, RoundedCornerShape(16.dp))
-                            .clickable(onClick = onOpenApprovals)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(6.dp).clip(CircleShape).background(Amber))
-                                Spacer(Modifier.width(6.dp))
-                                Text("$pendingApprovals 项审批待处理", color = Amber, fontSize = 12.sp)
-                            }
-                            Text("去审批 ›", color = Amber, fontSize = 11.sp)
-                        }
-                    }
-                }
+            RoundIconButton(
+                "gear", "连接与设置", onOpenSettings,
+                modifier = Modifier.size(34.dp),
+            )
+        }
+        if (pendingApprovals > 0) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(12.dp)).background(WatchColors.AmberContainer)
+                    .border(1.dp, WatchColors.AmberBorder, RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenApprovals).padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(5.dp).clip(CircleShape).background(Amber))
+                Spacer(Modifier.width(5.dp))
+                Text("$pendingApprovals 项审批待处理", color = Amber, fontSize = 10.sp)
             }
-            if (session.hasMore && session.beforeSeq > 0L) {
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 6.dp),
+        ) {
+            if (hasOlder) {
                 item {
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                             .background(CardBgAlt)
                             .clickable(enabled = connected && !historyLoading) { onLoadOlder() }
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                            .padding(vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            if (historyLoading) "加载中…" else "加载更早消息",
-                            color = if (connected) Accent else TextMuted,
-                            fontSize = 12.sp,
+                            if (historyLoading) "加载中…" else "↑ 加载更早消息",
+                            color = if (connected) Accent else TextMuted, fontSize = 11.sp,
                         )
                     }
                 }
@@ -547,82 +631,84 @@ private fun SessionDetailScreen(
             if (messages.isEmpty()) {
                 item {
                     Text(
-                        "暂无消息；点下方快速指令发送一条测试指令。",
-                        color = TextMuted,
-                        fontSize = 11.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                        "暂无消息；在下方输入框发消息，或点麦克风直接说话。",
+                        color = TextMuted, fontSize = 11.sp, textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 20.dp),
                     )
                 }
             }
-            items(count = messages.size) { index ->
-                MessageBubble(messages[index])
-            }
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    QuickActionChip("继续", Modifier.weight(1f), connected) { onQuickPrompt("继续") }
-                    QuickActionChip("总结进展", Modifier.weight(1f), connected) { onQuickPrompt("总结当前进展") }
-                }
-            }
-            item {
-                val recording = voiceState.phase == VoicePhase.RECORDING
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (recording) AccentDim else CardBgAlt)
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onPress = {
-                                    onVoiceHoldStart()
-                                    // If the gesture is cancelled (e.g. the list starts scrolling),
-                                    // awaitRelease throws CancellationException; always send voice.end.
-                                    try {
-                                        awaitRelease()
-                                    } finally {
-                                        onVoiceHoldEnd()
-                                    }
-                                },
-                            )
-                        }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        voiceState.label,
-                        color = when {
-                            recording -> TextPrimary
-                            voiceState.phase == VoicePhase.ERROR -> Danger
-                            else -> TextSecondary
-                        },
-                        fontSize = 11.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    voiceState.transcript?.let {
-                        Text(
-                            "ASR：$it",
-                            color = TextMuted,
-                            fontSize = 10.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                        )
-                    }
-                    voiceState.reply?.let {
-                        Text(
-                            "TTS：$it",
-                            color = TextMuted,
-                            fontSize = 10.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
-                        )
-                    }
-                }
-            }
+            items(count = messages.size) { index -> MessageBubble(messages[index]) }
         }
-        TimeText(Modifier.align(Alignment.TopCenter))
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                    .background(Color(0xE612263A))
+                    .border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(24.dp))
+                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BasicTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    textStyle = TextStyle(color = TextPrimary, fontSize = 12.sp),
+                    cursorBrush = SolidColor(Accent),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = {
+                        val text = draft.trim()
+                        if (text.isNotEmpty() && connected) {
+                            onQuickPrompt(text)
+                            draft = ""
+                        }
+                    }),
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (draft.isEmpty()) Text("发消息…", color = TextMuted, fontSize = 11.sp)
+                            inner()
+                        }
+                    },
+                )
+                Box(
+                    modifier = Modifier.size(32.dp).clip(CircleShape)
+                        .clickable(onClick = onQuickVoice),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MicGlyph(Modifier.size(16.dp), Accent)
+                }
+                val sendEnabled = if (working) connected && canStop else connected && draft.isNotBlank()
+                Box(
+                    modifier = Modifier.size(32.dp).clip(CircleShape)
+                        .background(if (sendEnabled) Accent else AccentDim.copy(alpha = 0.5f))
+                        .clickable(enabled = sendEnabled) {
+                            if (working) {
+                                onStopSession()
+                            } else {
+                                val text = draft.trim()
+                                if (text.isNotEmpty()) {
+                                    onQuickPrompt(text)
+                                    draft = ""
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (working) {
+                        Box(Modifier.size(11.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF061117)))
+                    } else {
+                        GlyphIcon("send", Color(0xFF061117), Modifier.size(16.dp), "发送")
+                    }
+                }
+            }
+            Text(
+                "${if (session.model.isBlank()) "默认模型" else session.model} · ${if (connected) "在线" else "离线"}",
+                color = TextMuted, fontSize = 9.sp,
+                modifier = Modifier.padding(top = 2.dp).clickable(enabled = connected, onClick = onOpenSettings),
+            )
+        }
     }
 }
 
@@ -826,6 +912,14 @@ private fun SettingsScreen(
     statusLine: String,
     endpoint: String,
     wakeWordEnabled: Boolean,
+    capabilities: AgentCapabilities,
+    latencyMs: Long?,
+    lastError: String,
+    reconnectCount: Int,
+    lastConnectedAt: String,
+    diagnostics: List<String>,
+    onCreateSession: () -> Unit,
+    onQuickVoice: () -> Unit,
     onBack: () -> Unit,
     onReconnect: () -> Unit,
     onDisconnect: () -> Unit,
@@ -833,77 +927,105 @@ private fun SettingsScreen(
     onToggleWakeWord: (Boolean) -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
-    Box(Modifier.fillMaxSize().background(WatchColors.backgroundBrush())) {
+    Box(Modifier.fillMaxSize()) {
         ScalingLazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            contentPadding = PaddingValues(top = 28.dp, bottom = 26.dp, start = 10.dp, end = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            contentPadding = PaddingValues(top = 26.dp, bottom = 24.dp, start = 10.dp, end = 10.dp),
         ) {
             item {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onBack)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("← 返回", color = Accent, fontSize = 12.sp)
-                    Text("网关连接", color = TextPrimary, fontSize = 12.sp)
-                }
-            }
-            item {
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(connectionColor(connection)))
-                        Spacer(Modifier.width(6.dp))
-                        Text("${connection.label} · ${statusLine}", color = TextSecondary, fontSize = 11.sp)
+                    RoundIconButton(
+                        "back", "返回", onBack,
+                        modifier = Modifier.size(32.dp),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text("连接与设置", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        endpoint,
-                        color = TextMuted,
-                        fontSize = 10.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                    RoundIconButton(
+                        "add", "新建会话", onCreateSession,
+                        modifier = Modifier.size(32.dp),
+                        enabled = capabilities.supports("session.create"),
                     )
                 }
             }
             item {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(connectionColor(connection)))
+                        Spacer(Modifier.width(6.dp))
+                        Text("${connection.label} · $statusLine", color = TextSecondary, fontSize = 11.sp)
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(endpoint, color = TextMuted, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        "RTT ${latencyMs?.let { "${it}ms" } ?: "—"} · 重连 $reconnectCount 次" +
+                            (if (lastConnectedAt.isNotBlank()) " · 上次在线 $lastConnectedAt" else ""),
+                        color = TextMuted, fontSize = 9.sp,
+                    )
+                    if (lastError.isNotBlank()) {
+                        Text("错误：$lastError", color = Danger, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PillButton("重新连接", Green, Modifier.weight(1f)) { onReconnect() }
+                    PillButton("断开", Danger, Modifier.weight(1f)) { onDisconnect() }
+                }
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PillButton("说句话", Accent, Modifier.weight(1f)) { onQuickVoice() }
+                    PillButton("新会话", WatchColors.SurfaceRaised, Modifier.weight(1f), textColor = TextPrimary) { onCreateSession() }
+                }
+            }
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                         .background(CardBg)
                         .clickable { onUseEndpoint(AgentStore.DEFAULT_ENDPOINT) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                 ) {
                     Text("本机反向（ADB reverse）", color = TextPrimary, fontSize = 12.sp)
-                    Text("ws://127.0.0.1:8765/ws/agent", color = TextMuted, fontSize = 10.sp)
+                    Text("ws://127.0.0.1:8765/ws/agent", color = TextMuted, fontSize = 9.sp)
                 }
             }
             item {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                         .background(CardBg)
                         .clickable { onUseEndpoint(AgentStore.LAN_ENDPOINT) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                 ) {
                     Text("PC 热点局域网", color = TextPrimary, fontSize = 12.sp)
-                    Text("ws://192.168.137.1:8765/ws/agent", color = TextMuted, fontSize = 10.sp)
+                    Text("ws://192.168.137.1:8765/ws/agent", color = TextMuted, fontSize = 9.sp)
                 }
             }
             item {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                         .background(CardBg)
                         .clickable { onToggleWakeWord(!wakeWordEnabled) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -912,29 +1034,46 @@ private fun SettingsScreen(
                         Text("语音唤醒", color = TextPrimary, fontSize = 12.sp)
                         Text(
                             if (wakeWordEnabled) "已开启" else "已关闭",
-                            color = if (wakeWordEnabled) Accent else TextMuted,
-                            fontSize = 11.sp,
+                            color = if (wakeWordEnabled) Accent else TextMuted, fontSize = 11.sp,
                         )
                     }
                     Text("本地 KWS：你好小智 / 小智小智 / 你好肥鱼；常驻麦克风，较耗电", color = TextMuted, fontSize = 9.sp)
                 }
             }
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .background(CardBg).padding(horizontal = 12.dp, vertical = 7.dp),
                 ) {
-                    PillButton("重新连接", Green, Modifier.weight(1f)) { onReconnect() }
-                    PillButton("断开", Danger, Modifier.weight(1f)) { onDisconnect() }
+                    Text("控制面能力", color = TextPrimary, fontSize = 12.sp)
+                    Text(
+                        "backend=${capabilities.backend.ifBlank { "—" }} · protocol=${capabilities.protocol} · events=${if (capabilities.events) "开" else "关"}",
+                        color = TextSecondary, fontSize = 9.sp,
+                    )
+                    Text(
+                        "actions: " + capabilities.actions.joinToString(", ").ifBlank { "无" },
+                        color = TextMuted, fontSize = 8.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (diagnostics.isNotEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(Color(0x99102436)).padding(horizontal = 12.dp, vertical = 7.dp),
+                    ) {
+                        Text("最近诊断", color = TextPrimary, fontSize = 11.sp)
+                        diagnostics.takeLast(4).reversed().forEach { line ->
+                            Text(line, color = TextMuted, fontSize = 8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
             }
             item {
                 Text(
                     "网关运行在电脑上；手表经 Wi-Fi 或 ADB 反向通道连接。审批决定只作用于本次请求。",
-                    color = TextMuted,
-                    fontSize = 10.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    color = TextMuted, fontSize = 9.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 2.dp),
                 )
             }
         }
@@ -943,7 +1082,13 @@ private fun SettingsScreen(
 }
 
 @Composable
-private fun PillButton(text: String, color: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun PillButton(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+    textColor: Color = Color(0xFF061117),
+    onClick: () -> Unit,
+) {
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(20.dp))
@@ -952,6 +1097,6 @@ private fun PillButton(text: String, color: Color, modifier: Modifier = Modifier
             .padding(vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = Color(0xFF061117), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(text, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     }
 }
