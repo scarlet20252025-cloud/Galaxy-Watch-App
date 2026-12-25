@@ -134,40 +134,58 @@ class WatchAgentTtsService : TextToSpeechService() {
         val speed = (request.speechRate / 100.0f).coerceIn(0.5f, 2.0f)
         try {
             synchronized(synthLock) {
-                // Slight pitch-up via resampling (compensated by slower generation)
-                // makes xiao_ya sound younger/softer, closer to the soft-child timbre.
+                // Sentence-clause streaming: synthesize the first clause and start
+                // delivering audio before generating the rest. First audio is heard
+                // much sooner on long replies (TextToSpeech consumes audio concurrently).
+                val segments = splitSegments(text)
                 val genSpeed = (speed / VOICE_PITCH).coerceIn(0.5f, 2.0f)
-                val audio = tts.generate(text, 0, genSpeed)
-                val raw = audio.samples
-                val sr = if (audio.sampleRate > 0) audio.sampleRate else tts.sampleRate()
-                if (raw.isEmpty()) {
+                val maxBuf = callback.maxBufferSize.coerceAtLeast(1024)
+                var started = false
+                var sr = tts.sampleRate()
+                var totalSamples = 0
+                var firstAt = 0L
+                val t0 = System.nanoTime()
+                for ((idx, seg) in segments.withIndex()) {
+                    val audio = tts.generate(seg, 0, genSpeed)
+                    val raw = audio.samples
+                    if (raw.isEmpty()) continue
+                    sr = if (audio.sampleRate > 0) audio.sampleRate else tts.sampleRate()
+                    // Slight pitch-up via resampling (compensated by slower generation)
+                    // makes xiao_ya sound younger/softer, closer to the soft-child timbre.
+                    val samples = pitchUp(raw, VOICE_PITCH)
+                    if (!started) {
+                        if (callback.start(sr, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
+                            Log.w(TAG, "callback.start failed")
+                            return
+                        }
+                        started = true
+                        firstAt = System.nanoTime()
+                        Log.i(TAG, "first audio seg=${idx + 1}/${segments.size} chars=${seg.length} samples=${samples.size}")
+                    }
+                    val pcm = ByteArray(samples.size * 2)
+                    for (i in samples.indices) {
+                        val v = (samples[i].coerceIn(-1f, 1f) * 32767f).toInt()
+                        pcm[i * 2] = (v and 0xff).toByte()
+                        pcm[i * 2 + 1] = ((v shr 8) and 0xff).toByte()
+                    }
+                    var off = 0
+                    while (off < pcm.size) {
+                        val n = minOf(maxBuf, pcm.size - off)
+                        val r = callback.audioAvailable(pcm, off, n)
+                        if (r != TextToSpeech.SUCCESS) {
+                            Log.w(TAG, "audioAvailable failed=$r at $off")
+                            return
+                        }
+                        off += n
+                    }
+                    totalSamples += samples.size
+                }
+                if (!started) {
                     callback.error(TextToSpeech.ERROR)
                     return
                 }
-                val samples = pitchUp(raw, VOICE_PITCH)
-                val pcm = ByteArray(samples.size * 2)
-                for (i in samples.indices) {
-                    val v = (samples[i].coerceIn(-1f, 1f) * 32767f).toInt()
-                    pcm[i * 2] = (v and 0xff).toByte()
-                    pcm[i * 2 + 1] = ((v shr 8) and 0xff).toByte()
-                }
-                if (callback.start(sr, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
-                    Log.w(TAG, "callback.start failed")
-                    return
-                }
-                val maxBuf = callback.maxBufferSize.coerceAtLeast(1024)
-                var off = 0
-                while (off < pcm.size) {
-                    val n = minOf(maxBuf, pcm.size - off)
-                    val r = callback.audioAvailable(pcm, off, n)
-                    if (r != TextToSpeech.SUCCESS) {
-                        Log.w(TAG, "audioAvailable failed=$r at $off")
-                        return
-                    }
-                    off += n
-                }
                 callback.done()
-                Log.i(TAG, "synth done chars=${text.length} samples=${samples.size} sr=$sr")
+                Log.i(TAG, "synth done chars=${text.length} segments=${segments.size} samples=$totalSamples sr=$sr first_ms=${(firstAt - t0) / 1_000_000} total_ms=${(System.nanoTime() - t0) / 1_000_000}")
             }
         } catch (t: Throwable) {
             Log.e(TAG, "synth failed", t)
@@ -176,6 +194,25 @@ class WatchAgentTtsService : TextToSpeechService() {
             } catch (_: Exception) {
             }
         }
+    }
+
+    /** Split at clause punctuation so the first synthesized clause can play early. */
+    private fun splitSegments(text: String): List<String> {
+        val out = ArrayList<String>()
+        val sb = StringBuilder()
+        for (ch in text) {
+            sb.append(ch)
+            if (ch == '，' || ch == '。' || ch == '！' || ch == '？' || ch == '；' ||
+                ch == ',' || ch == '.' || ch == '!' || ch == '?' || ch == ';') {
+                val seg = sb.toString().trim()
+                if (seg.isNotEmpty()) out.add(seg)
+                sb.setLength(0)
+            }
+        }
+        val rest = sb.toString().trim()
+        if (rest.isNotEmpty()) out.add(rest)
+        if (out.isEmpty()) out.add(text.trim())
+        return out
     }
 
     /** Pitch shift by resampling (also compensates length via genSpeed above). */

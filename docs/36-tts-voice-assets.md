@@ -52,8 +52,25 @@
   `adb shell settings put secure tts_default_synth com.k2fsa.sherpa.onnx.tts.engine`（外部 sherpa APK 仍保留）。
 - 局限：首次冷启动加载慢是当前最大延迟来源，已用 App 启动预绑定缓解；若要更快需要更小的 int8 模型或流式分句合成。
 
+### 3.1 分句流式合成（2026-12-25 19:54 新增并真机验证）
+
+- `WatchAgentTtsService.onSynthesizeText` 先按标点（，。！？；,.!?;）把回复切成短句；**先生成第一句并 `callback.start`/`audioAvailable` 开始送音**，随后逐句生成并继续送音（TextToSpeech 同时消费播放），首句播放不必等整段合成完成。
+- 真机日志（冷启动首次，`debug_tts "第一句先播出来，后面的句子边播边合成"`）：
+
+```
+WatchAgentTts: engine ready: sampleRate=22050 speakers=1 voices=1
+WatchAgentTts: prewarm + warmup done
+WatchAgentTts: first audio seg=1/2 chars=8 samples=34612
+LocalTts: utterance start id=watchagent-1798199648199
+WatchAgentTts: synth done chars=18 segments=2 samples=92007 sr=22050 first_ms=1530 total_ms=6127
+LocalTts: utterance done
+```
+
+- 解释：`first_ms=1530` 是 onSynthesizeText 开始后首句出声耗时（8 字）；`total_ms=6127` 包含在 `audioAvailable` 里等待播放消费的时间，不是延迟。冷启动加载引擎约 5.7s（app 启动预热可掩盖），暖机后第一句约 1.5s 开始播放。
+- 回退旧逻辑：把 `splitSegments` 改成返回 `listOf(text)` 即可恢复整段合成。
+
 ## 4. 当前语音链路
 
-- PC 不做 TTS（网关 `--tts-backend none`）；手表 `LocalTts.kt` 调系统 `TextToSpeech`，默认引擎已切 sherpa-onnx；实测日志 `LocalTts: TTS ready: engine=com.k2fsa.sherpa.onnx.tts.engine lang=0 voices=3`、`speak result=0`。
+- PC 不做 TTS（网关 `--tts-backend none`）；手表 `LocalTts.kt` 调系统 `TextToSpeech`，默认引擎已切**自建 `com.scarlet.watchagent.ttsengine`**（xiao_ya 模型 + 1.10 变调近似 soft-child；预热 + 启动绑定 + 分句流式）；实测 `LocalTts: TTS ready: engine=com.scarlet.watchagent.ttsengine lang=0 voices=1`、`WatchAgentTts: synth done ... first_ms=...`。外部 sherpa TTS 引擎 APK 仍保留作回退。
 - 语音模型：ASR 为 SenseVoice int8（`E:/肥鱼不乐园/voice-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17`），LLM 为 `deepseek-v4.1-flash-1214`（独立 VoiceAgent，不写 DSH），`max_tokens=1000` 避免回答被截断。
 - 修改音色/试听可参考 `docs/29-tts-custom-voice-plan.md`；视觉/动画见 `docs/35-visual-assets-and-live-transcript.md`。
