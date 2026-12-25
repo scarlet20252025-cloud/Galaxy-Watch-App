@@ -118,3 +118,4 @@
 | [docs/54-proactive-control-and-session-nav.md](docs/54-proactive-control-and-session-nav.md) | 自适应输入框（默认贴底单行→长文本平滑展开）、新建会话即时进入、首页/浮层主动提示、LLM watch_action 回归 |
 | [docs/55-proactive-banner-workspaces.md](docs/55-proactive-banner-workspaces.md) | 工作区折叠、按工作区新建会话、主动通知横幅、会话管理语音动作（重命名/置顶/归档/返回） |
 | [docs/56-entry-fix-and-effort-voice.md](docs/56-entry-fix-and-effort-voice.md) | singleTop 修复运行中一键语音入口；语音切换思考强度 session_effort |
+| [docs/57-proactive-notification-and-motion.md](docs/57-proactive-notification-and-motion.md) | 常驻通知动态显示待审批/运行中任务；工作区折叠箭头旋转动效 |

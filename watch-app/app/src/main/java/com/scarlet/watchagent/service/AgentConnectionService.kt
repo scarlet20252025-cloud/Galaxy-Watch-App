@@ -9,7 +9,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import com.scarlet.watchagent.model.RunState
 import androidx.core.app.NotificationCompat
 import com.scarlet.watchagent.MainActivity
 import com.scarlet.watchagent.R
@@ -21,11 +24,45 @@ import com.scarlet.watchagent.network.AgentRuntime
  * complication/broadcast receiver), so it is allowed to become a foreground service.
  */
 class AgentConnectionService : Service() {
+    private val main = Handler(Looper.getMainLooper())
+    private var lastText: String = ""
+
     override fun onCreate() {
         super.onCreate()
         createChannel()
         startAsForeground()
         AgentRuntime.ensureStarted(applicationContext)
+        AgentRuntime.store.onNotificationSummary = {
+            main.post { refreshNotificationText() }
+        }
+        main.postDelayed({ refreshNotificationText() }, 800L)
+    }
+
+    override fun onDestroy() {
+        if (AgentRuntime.store.onNotificationSummary != null) {
+            AgentRuntime.store.onNotificationSummary = null
+        }
+        main.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
+    /** Proactive status in the ongoing notification: approvals / running tasks. */
+    private fun refreshNotificationText() {
+        val store = AgentRuntime.store
+        val pending = store.approvals.size
+        val running = store.sessions.count {
+            it.state == RunState.WORKING || it.state == RunState.WAITING_APPROVAL
+        }
+        val text = when {
+            pending > 0 -> "$pending 项审批待处理 · 说“允许”"
+            running > 0 -> "已连接 · $running 个任务运行中"
+            store.connection != com.scarlet.watchagent.network.ConnectionState.CONNECTED -> "未连接网关"
+            else -> "已连接网关，保持后台值守"
+        }
+        if (text == lastText) return
+        lastText = text
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIFICATION_ID, buildNotification(text))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -51,6 +88,19 @@ class AgentConnectionService : Service() {
     }
 
     private fun startAsForeground() {
+        val notification: Notification = buildNotification("已连接网关，保持后台值守")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun buildNotification(text: String): Notification {
         val open = PendingIntent.getActivity(
             this,
             0,
@@ -66,10 +116,10 @@ class AgentConnectionService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle("WatchAgent")
-            .setContentText("已连接网关，保持后台值守")
+            .setContentText(text)
             .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)
@@ -77,15 +127,6 @@ class AgentConnectionService : Service() {
             .setContentIntent(open)
             .addAction(android.R.drawable.ic_btn_speak_now, "说句话", voice)
             .build()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
     }
 
     companion object {

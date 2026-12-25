@@ -100,6 +100,8 @@ class AgentStore(useMockInitially: Boolean = true) {
     @Volatile
     var pendingCount: Int = 0
     var onSummaryChanged: (() -> Unit)? = null
+    /** Called on every summary refresh; the foreground service updates its notification text. */
+    var onNotificationSummary: (() -> Unit)? = null
 
     init {
         if (useMockInitially) {
@@ -154,6 +156,7 @@ class AgentStore(useMockInitially: Boolean = true) {
             else -> "空闲"
         }
         onSummaryChanged?.invoke()
+        onNotificationSummary?.invoke()
     }
 
     fun applySnapshot(

@@ -15,6 +15,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -65,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -933,7 +935,16 @@ private fun WorkspaceSectionHeader(
                 modifier = Modifier.size(26.dp).clip(CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                GlyphIcon(if (collapsed) "down" else "up", TextMuted, Modifier.size(12.dp), if (collapsed) "展开" else "折叠")
+                val chevronAngle by animateFloatAsState(
+                    targetValue = if (collapsed) 180f else 0f,
+                    animationSpec = tween(180, easing = FastOutSlowInEasing),
+                    label = "workspaceChevron",
+                )
+                GlyphIcon(
+                    "down", TextMuted,
+                    Modifier.size(12.dp).rotate(chevronAngle),
+                    if (collapsed) "展开" else "折叠",
+                )
             }
         }
     }
