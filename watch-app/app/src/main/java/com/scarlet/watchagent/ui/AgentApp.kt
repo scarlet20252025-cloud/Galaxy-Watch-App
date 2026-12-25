@@ -267,7 +267,11 @@ fun AgentApp() {
                 modifier = Modifier.fillMaxSize(),
             ) {
                 AndroidView(
-                    factory = { ctx -> VoiceOrbView(ctx) },
+                    factory = { ctx ->
+                        VoiceOrbView(ctx).apply {
+                            setOnCancelListener { VoiceRuntime.cancel() }
+                        }
+                    },
                     update = { view -> view.setState(voiceState) },
                     modifier = Modifier.fillMaxSize(),
                 )

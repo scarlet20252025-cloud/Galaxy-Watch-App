@@ -67,6 +67,7 @@ class VoiceController(
     @Volatile private var followUpRequested = false
     @Volatile private var followUpMode = false
     @Volatile private var followUpCount = 0
+    @Volatile private var turnCancelled = false
 
     private fun post(update: VoiceUiState) {
         // Keep the previous ASR/TTS lines until the new turn replaces them. Besides being
@@ -109,6 +110,7 @@ class VoiceController(
         followUpRequested = false
         followUpMode = false
         followUpCount = 0
+        turnCancelled = false
         this.sessionId = sessionId
         turnId = UUID.randomUUID().toString()
         post(VoiceUiState(phase = VoicePhase.CONNECTING, label = "连接语音…", transcript = null, reply = null))
@@ -134,6 +136,7 @@ class VoiceController(
         followUpRequested = false
         followUpMode = false
         followUpCount = 0
+        turnCancelled = false
         lastTranscript = null
         lastReply = null
         this.sessionId = sessionId
@@ -159,8 +162,9 @@ class VoiceController(
         followUpRequested = false
         followUpCount += 1
         followUpMode = true
-        // Keep the current reply TTS playing: follow-up listening opens immediately
-        // (barge-in) instead of waiting for the assistant to finish speaking.
+        // Called only after the reply TTS has finished (or when no TTS is active):
+        // during TTS output only the wake word is allowed to interrupt, so no
+        // follow-up recording runs until the assistant has finished speaking.
         val oldSocket = socket
         stopRequested = false
         normalClose = false
@@ -170,6 +174,7 @@ class VoiceController(
         commandMode = true
         speechDetected = false
         noSpeech = false
+        turnCancelled = false
         lastTranscript = null
         // Keep lastReply: the orb can still show the assistant's question while
         // listening for the follow-up, until the first partial transcript arrives.
@@ -180,6 +185,39 @@ class VoiceController(
             oldSocket?.close(1000, "followup")
         } catch (_: Exception) {
         }
+    }
+
+    /**
+     * Force-stop the current voice turn (TTS playback, pending WebSocket, mic).
+     * Does not post a VoiceUiState: VoiceRuntime.cancel() posts IDLE for a user
+     * cancel, while a wake-word interrupt passes the state into a new wake turn.
+     */
+    fun cancelForInterrupt() {
+        turnCancelled = true
+        stopRequested = true
+        localTts.stop()
+        val oldSocket = socket
+        socket = null
+        try {
+            oldSocket?.close(1000, "interrupted")
+        } catch (_: Exception) {
+        }
+        try {
+            recordThread?.interrupt()
+        } catch (_: Exception) {
+        }
+        releaseTrack()
+        try {
+            echoCanceler?.release()
+        } catch (_: Exception) {
+        }
+        echoCanceler = null
+        phase = VoicePhase.IDLE
+        normalClose = false
+        serverDone = true
+        replyDone = true
+        followUpRequested = false
+        followUpMode = false
     }
 
     private fun openVoiceSocket() {
@@ -274,7 +312,6 @@ class VoiceController(
                     lastReply = obj.optString("text")
                     followUpRequested = obj.optBoolean("follow_up", false)
                     val replyTurn = turnId
-                    val startFollowUpNow = followUpRequested && followUpCount < 6
                     Log.i(TAG, "voice.reply received follow_up=$followUpRequested: ${(lastReply ?: "").take(40)}")
                     serverDone = false
                     replyDone = false
@@ -297,15 +334,6 @@ class VoiceController(
                                 reply = lastReply,
                             ),
                         )
-                    }
-                    if (startFollowUpNow) {
-                        // Follow-up is active now: enter input state immediately and
-                        // listen while the reply is still being spoken (barge-in).
-                        main.post {
-                            if (turnId == replyTurn && followUpRequested && followUpCount < 6) {
-                                startFollowUp()
-                            }
-                        }
                     }
                 }
                 "voice.done" -> {
@@ -553,7 +581,7 @@ class VoiceController(
                 } catch (_: Exception) {
                 }
                 echoCanceler = null
-                if (!released && phase != VoicePhase.ERROR) {
+                if (!released && !turnCancelled && phase != VoicePhase.ERROR) {
                     if (commandMode) {
                         if (noSpeech || !speechDetected || bytesSent < MIN_VOICE_BYTES) {
                             try {
@@ -628,6 +656,7 @@ class VoiceController(
     }
 
     private fun finishIfDone() {
+        if (turnCancelled) return
         if (!serverDone || !replyDone) return
         if (phase == VoicePhase.IDLE || phase == VoicePhase.ERROR) return
         if (followUpRequested && followUpCount < 6) {

@@ -23,6 +23,10 @@
 __pycache__/
 *.pyc
 
-# Large KWS binaries/assets; copy from E:\肥鱼不乐园\kws-models per docs/28-wakeword-kws.md
+# Large KWS model binaries stay local; the keyword config IS tracked so a single
+# edit changes both normal wake-up and wake-to-interrupt playback.
 watch-app/app/libs/*.aar
-watch-app/app/src/main/assets/kws/
+watch-app/app/src/main/assets/kws/*
+!watch-app/app/src/main/assets/kws/wenetspeech/
+watch-app/app/src/main/assets/kws/wenetspeech/*
+!watch-app/app/src/main/assets/kws/wenetspeech/keywords_watchagent.txt

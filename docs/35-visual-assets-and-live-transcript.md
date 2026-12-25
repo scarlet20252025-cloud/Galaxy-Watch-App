@@ -1,5 +1,13 @@
 # 视觉资产清单与实时转写/字幕实现（供 Gemini/美术二次修改）
 
+> **单一唤醒词源**：`watch-app/app/src/main/assets/kws/wenetspeech/keywords_watchagent.txt`（已纳入 Git，格式为每行 `<拼音 token> @<中文> `）。`WakeWordService` / `KwsEngine` 只有这一个关键词文件，TTS 播放期间的“唤醒词打断”也走同一个 KWS 引擎、同一个 `handleWake` 路径；以后换唤醒词只改这个文件，不会出现打断词没跟着变的问题。修改后重新构建安装即可。
+>
+> **强制退出**：悬浮球右上角（安全区内的 `×`，中心约 `w*0.745, h*0.205`）为触摸取消按钮；点它或 `VoicePhase.ERROR` 状态下点任意处都会调用 `VoiceRuntime.cancel()` 停止 TTS/WebSocket/录音并关闭浮窗。选择触屏而非侧键，是因为非聚焦悬浮窗拿不到系统的返回键事件，强行聚焦又会和表盘/系统手势冲突；触屏 `×` 在系统悬浮窗和 App 内回退两种形态都能用。浮窗显示期间是模态的：所有触摸由 `VoiceOrbView.onTouchEvent` 消费，不会漏到底下的表盘/应用。
+>
+> **播放期间只允许唤醒词打断**：进入 `PLAYING` 时 `WakeWordBus.voiceActive=false`，KWS 继续复用同一个 `WakeWordService` 引擎监听；此阶段不再提前打开 follow-up 录音。唤醒词命中 → `VoiceRuntime.handleWake` 发现当前是 `PLAYING` → `cancelForInterrupt()` 停 TTS/关 socket → 立即开始新的“我说→我在→等待输入”回合。TTS 正常播完后才按 `follow_up` 进入等待输入或回到 IDLE。
+>
+> **实测记录（2026-12-25 19:18）**：`19:18:28.608 state=PLAYING voiceActive=false` → `19:18:28.715 WakeWordService: KWS listen start` → `19:18:34.640 wake word: 你好小智`（TTS 播放中）→ `state=ACKNOWLEDGING/CONNECTING/RECORDING`，新的“我在→等待输入”回合开始。触屏 `×` 取消同样实测：`19:14:57 overlay shown` → tap (357,98) → `19:15:00 overlay removed`。
+
 > 2026-12-25 晚更新。语音唤醒悬浮球动画、WFF 表盘、语音音色全部已入仓库；本文是修改入口与当前参数表。
 
 ## 1. 语音唤醒动画（悬浮球）

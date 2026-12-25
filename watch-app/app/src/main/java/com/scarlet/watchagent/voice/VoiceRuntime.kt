@@ -27,7 +27,12 @@ object VoiceRuntime {
         if (controller == null) {
             controller = VoiceController(app) { state ->
                 _state.value = state
-                WakeWordBus.voiceActive = state.phase != VoicePhase.IDLE
+                // Keep the same KWS engine listening during TTS playback so the wake
+                // word can interrupt the reply; it is paused while the voice turn
+                // owns the microphone (listening / connecting / thinking / error).
+                WakeWordBus.voiceActive = state.phase != VoicePhase.IDLE &&
+                    state.phase != VoicePhase.PLAYING &&
+                    state.phase != VoicePhase.ERROR
                 VoiceOverlayController.onVoiceState(state)
             }
         }
@@ -43,7 +48,13 @@ object VoiceRuntime {
         ensureStarted(app)
         val c = controller ?: return
         val phase = _state.value.phase
-        if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) return
+        if (phase == VoicePhase.PLAYING) {
+            // The wake word is the only allowed interrupt while the assistant is
+            // speaking: stop TTS, then start a fresh wake -> prompt -> input turn.
+            c.cancelForInterrupt()
+        } else if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) {
+            return
+        }
         // Stop KWS from grabbing the mic while the prompt/command turn owns it.
         WakeWordBus.voiceActive = true
         val state = VoiceUiState(
@@ -61,6 +72,19 @@ object VoiceRuntime {
 
     fun stop() {
         controller?.stop()
+    }
+
+    /** Force exit from the floating orb's cancel button: stop TTS/mic/socket and hide. */
+    fun cancel() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Handler(Looper.getMainLooper()).post { cancel() }
+            return
+        }
+        controller?.cancelForInterrupt()
+        val idle = VoiceUiState()
+        _state.value = idle
+        WakeWordBus.voiceActive = false
+        VoiceOverlayController.onVoiceState(idle)
     }
 
     fun setUiState(state: VoiceUiState) {

@@ -100,6 +100,7 @@ class WakeWordService : Service() {
                     continue
                 }
                 updateNotification("正在监听唤醒词…")
+                Log.i(TAG, "KWS listen start")
                 var hit: String? = null
                 try {
                     recorder.startRecording()
@@ -118,6 +119,9 @@ class WakeWordService : Service() {
                 } finally {
                     try { recorder.stop() } catch (_: Exception) {}
                     try { recorder.release() } catch (_: Exception) {}
+                }
+                if (hit == null) {
+                    Log.i(TAG, "KWS listen end (voiceActive=${WakeWordBus.voiceActive})")
                 }
                 if (hit != null) {
                     Log.i(TAG, "wake word: $hit")

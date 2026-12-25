@@ -8,6 +8,7 @@ import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.util.AttributeSet
+import android.view.MotionEvent
 import android.view.View
 import kotlin.math.cos
 import kotlin.math.sin
@@ -29,6 +30,29 @@ class VoiceOrbView @JvmOverloads constructor(
     private var highlightStart: Int = 0
     private var highlightAtNanos: Long = 0L
     private var lastShownText: String = ""
+    private var cancelListener: (() -> Unit)? = null
+
+    fun setOnCancelListener(listener: () -> Unit) {
+        cancelListener = listener
+    }
+
+    private fun cancelCx(): Float = width * 0.745f
+    private fun cancelCy(): Float = height * 0.205f
+    private fun cancelR(): Float = 17f * density
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.action == MotionEvent.ACTION_DOWN) {
+            val dx = event.x - cancelCx()
+            val dy = event.y - cancelCy()
+            val hit = 30f * density
+            if (dx * dx + dy * dy <= hit * hit || phase == VoicePhase.ERROR) {
+                cancelListener?.invoke()
+            }
+        }
+        // The overlay is modal while visible: consume taps so they never fall
+        // through to the watch face / app underneath.
+        return true
+    }
     private val density = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -99,7 +123,7 @@ class VoiceOrbView @JvmOverloads constructor(
         VoicePhase.RECORDING -> if (raw.contains("继续")) "请继续说…" else "请说指令…"
         VoicePhase.WAITING -> "思考中…"
         VoicePhase.PLAYING -> "正在回答…"
-        VoicePhase.ERROR -> if (raw.isNotBlank()) raw.take(16) else "语音出错了"
+        VoicePhase.ERROR -> "出错了 · 点此退出"
         VoicePhase.IDLE -> ""
     }
 
@@ -247,7 +271,31 @@ class VoiceOrbView @JvmOverloads constructor(
                 highlightColor = accent,
             )
         }
-        if (phase != VoicePhase.IDLE) postInvalidateOnAnimation()
+        if (phase != VoicePhase.IDLE) {
+            drawCancelButton(canvas)
+            postInvalidateOnAnimation()
+        }
+    }
+
+    private fun drawCancelButton(canvas: Canvas) {
+        val ccx = cancelCx()
+        val ccy = cancelCy()
+        val cr = cancelR()
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+        paint.color = Color.parseColor("#D9142230")
+        canvas.drawCircle(ccx, ccy, cr, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = density * 1.4f
+        paint.color = Color.parseColor("#5BC8F5")
+        canvas.drawCircle(ccx, ccy, cr, paint)
+        paint.strokeWidth = density * 2.2f
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.color = Color.WHITE
+        val arm = cr * 0.36f
+        canvas.drawLine(ccx - arm, ccy - arm, ccx + arm, ccy + arm, paint)
+        canvas.drawLine(ccx + arm, ccy - arm, ccx - arm, ccy + arm, paint)
+        paint.style = Paint.Style.FILL
     }
 
     /**

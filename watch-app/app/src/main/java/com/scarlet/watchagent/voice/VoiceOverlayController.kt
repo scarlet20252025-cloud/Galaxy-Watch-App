@@ -55,7 +55,9 @@ object VoiceOverlayController {
         if (existing == null) {
             val manager = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
             wm = manager
-            val view = VoiceOrbView(ctx)
+            val view = VoiceOrbView(ctx).apply {
+                setOnCancelListener { VoiceRuntime.cancel() }
+            }
             val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             } else {
@@ -67,7 +69,6 @@ object VoiceOverlayController {
                 WindowManager.LayoutParams.MATCH_PARENT,
                 type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                     WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
