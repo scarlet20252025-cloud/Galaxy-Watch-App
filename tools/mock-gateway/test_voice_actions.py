@@ -111,6 +111,9 @@ class VoiceActionsTests(unittest.TestCase):
             {"action": "volume_set", "target": "50"},
         )
         self.assertEqual(action("退出"), {"action": "voice_close"})
+        self.assertEqual(action("静音"), {"action": "volume_set", "target": "0"})
+        self.assertEqual(action("取消静音"), {"action": "volume_set", "target": "50"})
+        self.assertEqual(action("关闭声音"), {"action": "volume_set", "target": "0"})
 
     def test_model_switch(self):
         ctx = dict(CTX, models=[

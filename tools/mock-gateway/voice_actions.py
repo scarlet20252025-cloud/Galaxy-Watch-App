@@ -216,6 +216,10 @@ def parse_fast_command(text: str, context: dict | None = None):
         return "好的，音量大一点。", {"action": "volume_up"}
     if re.fullmatch(r"(音量|声音)?(小一点|小点|调小|减小|小一些|小声点)(音量)?(吧|啊)?", t) or t in ("小声点", "小点声"):
         return "好的，音量小一点。", {"action": "volume_down"}
+    if re.fullmatch(r"(静音|闭嘴|别说话|安静|把声音关掉|关闭声音)(吧|啊)?", t):
+        return "好的，已静音。", {"action": "volume_set", "target": "0"}
+    if re.fullmatch(r"(取消静音|恢复声音|恢复音量|打开声音)(吧|啊)?", t):
+        return "好的，恢复音量。", {"action": "volume_set", "target": "50"}
     m = re.match(r"(音量|声音)(调到|设为|设置到|设置成|到)?(\d{1,3})(%|格|％)?", t)
     if m:
         n = extract_number(m.group(3))
