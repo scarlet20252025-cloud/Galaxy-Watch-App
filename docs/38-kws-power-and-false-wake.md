@@ -81,6 +81,22 @@
 - 构建/安装成功；安装时手表电量 17% 且 `status: 2`（充电中），因此守护路径没有触发
   （日志显示 `KWS listen start`），**低电量暂停分支尚未在 <10% 真机验证**；等下次自然低电或专用放电测试再验收。
 
+## 2.3 误唤醒负样本与新版 KWS 模型评估（2026-12-25 20:53–20:55）
+
+- **KWS 模型评估**：主机上对比当前 `sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01`
+  与 `sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20`（encoder int8 / decoder fp32 / joiner int8），
+  同一关键词文件 `你好小智/小智小智/你好肥鱼`、阈值 0.25：
+  - 两者在 `wake_only.wav`、`wake-test-prompt.wav` 都命中「你好小智」（1.4s 处）；
+  - 在 `cmd_only.wav`、`cmd_weather.wav`、`noise_moderate.wav`、`voice-test-prompt.wav` 都零命中；
+  - 单线程推理耗时几乎相同（约 0.02x 实时）。因此**不换模型**，继续用当前 wenetspeech 3.3M。
+- **负样本真机测试**（20:54，手表充电中，门控 gate 280 + newStream）：
+  - `debug_tts "请帮我设置一个闹钟"`：`KWS gate open rms=1212 preRoll=1` → 播放完 → `KWS gate idle`，
+    **无 wake word**（正确拒绝）。
+  - 另一次 `debug_tts "今天天气怎么样？"` 在 TTS 播完约 2.9s 后出现一条 `wake word: 你好小智`
+    （gate 24.422 rms=732），无法确认是环境/人声还是误唤醒；**不能据此判定通过或失败**，
+    需要在可控录音环境重测负样本。
+- 手表仍在充电（19%），新门控下的 5 分钟 mA 放电与低电量暂停分支仍未测。
+
 ## 3. 当前限制
 
 - 常驻 KWS 仍使手表待机约 **37.5 mA**（417mAh 估算约 11 小时，不含亮屏/语音/网络）；日常
