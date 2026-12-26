@@ -2,6 +2,35 @@
 <WatchFace width="450" height="450">
     <Metadata key="CLOCK_TYPE" value="DIGITAL" />
     <Metadata key="PREVIEW_TIME" value="10:17:00" />
+
+    <!-- Custom BitmapFonts for authentic hour vertical gradient + white outline & minute thick white outline -->
+    <BitmapFonts>
+        <BitmapFont name="gbc_hour_font">
+            <Character name="0" resource="hr_d0" width="46" height="98" />
+            <Character name="1" resource="hr_d1" width="46" height="98" />
+            <Character name="2" resource="hr_d2" width="46" height="98" />
+            <Character name="3" resource="hr_d3" width="46" height="98" />
+            <Character name="4" resource="hr_d4" width="46" height="98" />
+            <Character name="5" resource="hr_d5" width="46" height="98" />
+            <Character name="6" resource="hr_d6" width="46" height="98" />
+            <Character name="7" resource="hr_d7" width="46" height="98" />
+            <Character name="8" resource="hr_d8" width="46" height="98" />
+            <Character name="9" resource="hr_d9" width="46" height="98" />
+        </BitmapFont>
+        <BitmapFont name="gbc_min_font">
+            <Character name="0" resource="min_d0" width="46" height="98" />
+            <Character name="1" resource="min_d1" width="46" height="98" />
+            <Character name="2" resource="min_d2" width="46" height="98" />
+            <Character name="3" resource="min_d3" width="46" height="98" />
+            <Character name="4" resource="min_d4" width="46" height="98" />
+            <Character name="5" resource="min_d5" width="46" height="98" />
+            <Character name="6" resource="min_d6" width="46" height="98" />
+            <Character name="7" resource="min_d7" width="46" height="98" />
+            <Character name="8" resource="min_d8" width="46" height="98" />
+            <Character name="9" resource="min_d9" width="46" height="98" />
+        </BitmapFont>
+    </BitmapFonts>
+
     <Scene backgroundColor="#FF000000">
 
         <!-- Interactive Full-Color Layer (hidden in Ambient/AOD mode) -->
@@ -13,45 +42,47 @@
                 <Image resource="bg_layer" />
             </PartImage>
 
-            <!-- Layer 2: Character Illustration -->
+            <!-- Layer 2: Character Illustration + Drop Shadow -->
             <PartImage x="0" y="0" width="450" height="450">
                 <Image resource="char_layer" />
             </PartImage>
 
-            <!-- Layer 3: Foreground UI Chrome (rings, date bar, HR ribbon, music badge, battery frame, STEPS card) -->
+            <!-- Layer 3: Dynamic Stacked Time HH / MM (MM overlaps HH bottom with white outline, in front of character edges) -->
+            <Group x="0" y="0" width="450" height="450" pivotX="0.5" pivotY="0.5" angle="11.5" name="tilted_clock">
+                <PartText x="106" y="42" width="100" height="98">
+                    <Text align="START">
+                        <BitmapFont family="gbc_hour_font" size="98">
+                            <Template><![CDATA[%s]]><Parameter expression="[HOUR_0_23_Z]" /></Template>
+                        </BitmapFont>
+                    </Text>
+                </PartText>
+                <PartText x="60" y="122" width="100" height="98">
+                    <Text align="START">
+                        <BitmapFont family="gbc_min_font" size="98">
+                            <Template><![CDATA[%s]]><Parameter expression="[MINUTE_Z]" /></Template>
+                        </BitmapFont>
+                    </Text>
+                </PartText>
+            </Group>
+
+            <!-- Layer 4: Foreground UI Chrome (rings, date bar, HR ribbon, tilted music badge, battery frame, STEPS card) -->
             <PartImage x="0" y="0" width="450" height="450">
                 <Image resource="ui_front_layer" />
             </PartImage>
 
-            <!-- Layer 4: All Dynamic Data Bindings (tilted +11.5 deg) -->
+            <!-- Layer 5: Dynamic Status Bindings (tilted +11.5 deg) -->
             <Group x="0" y="0" width="450" height="450" pivotX="0.5" pivotY="0.5" angle="11.5" name="tilted_dynamic">
 
                 <!-- Dynamic Battery Progress Fill inside capsule -->
-                <PartDraw x="128" y="314" width="84" height="30">
-                    <Rectangle x="0" y="0" width="68" height="30">
-                        <Transform target="width" value="([BATTERY_PERCENT] / 100.0) * 84.0" />
-                        <Fill color="#46E1A427" />
+                <PartDraw x="132" y="326" width="76" height="30">
+                    <Rectangle x="0" y="0" width="60" height="30">
+                        <Transform target="width" value="([BATTERY_PERCENT] / 100.0) * 76.0" />
+                        <Fill color="#38E1A427" />
                     </Rectangle>
                 </PartDraw>
 
-                <!-- Dynamic Stacked Time HH / MM -->
-                <PartText x="98" y="16" width="120" height="112">
-                    <Text align="START">
-                        <Font family="barlow_condensed_extrabold" size="102" weight="EXTRA_BOLD" color="#FF101010">
-                            <Template><![CDATA[%s]]><Parameter expression="[HOUR_0_23_Z]" /></Template>
-                        </Font>
-                    </Text>
-                </PartText>
-                <PartText x="52" y="104" width="120" height="112">
-                    <Text align="START">
-                        <Font family="barlow_condensed_extrabold" size="102" weight="EXTRA_BOLD" color="#FF101010">
-                            <Template><![CDATA[%s]]><Parameter expression="[MINUTE_Z]" /></Template>
-                        </Font>
-                    </Text>
-                </PartText>
-
                 <!-- Dynamic Date (MM-DD) -->
-                <PartText x="74" y="229" width="84" height="38">
+                <PartText x="79" y="240" width="84" height="38">
                     <Text align="START">
                         <Font family="barlow_condensed_bold" size="30" weight="BOLD" color="#FFFFFFFF">
                             <Template><![CDATA[%s-%s]]><Parameter expression="[MONTH_Z]" /><Parameter expression="[DAY_Z]" /></Template>
@@ -59,13 +90,13 @@
                     </Text>
                 </PartText>
 
-                <!-- Dynamic Chinese Weekday (日 一 二 三 四 五 六) -->
+                <!-- Dynamic Chunky Rounded Chinese Weekday (日 一 二 三 四 五 六) -->
                 <Condition>
                     <Expressions>
                         <Expression name="wd_1">[DAY_OF_WEEK] == 1</Expression>
                     </Expressions>
                     <Compare expression="wd_1">
-                        <PartImage x="62" y="268" width="34" height="34">
+                        <PartImage x="64" y="280" width="38" height="38">
                             <Image resource="wd_1" />
                         </PartImage>
                     </Compare>
@@ -75,7 +106,7 @@
                         <Expression name="wd_2">[DAY_OF_WEEK] == 2</Expression>
                     </Expressions>
                     <Compare expression="wd_2">
-                        <PartImage x="62" y="268" width="34" height="34">
+                        <PartImage x="64" y="280" width="38" height="38">
                             <Image resource="wd_2" />
                         </PartImage>
                     </Compare>
@@ -85,7 +116,7 @@
                         <Expression name="wd_3">[DAY_OF_WEEK] == 3</Expression>
                     </Expressions>
                     <Compare expression="wd_3">
-                        <PartImage x="62" y="268" width="34" height="34">
+                        <PartImage x="64" y="280" width="38" height="38">
                             <Image resource="wd_3" />
                         </PartImage>
                     </Compare>
@@ -95,7 +126,7 @@
                         <Expression name="wd_4">[DAY_OF_WEEK] == 4</Expression>
                     </Expressions>
                     <Compare expression="wd_4">
-                        <PartImage x="62" y="268" width="34" height="34">
+                        <PartImage x="64" y="280" width="38" height="38">
                             <Image resource="wd_4" />
                         </PartImage>
                     </Compare>
@@ -105,7 +136,7 @@
                         <Expression name="wd_5">[DAY_OF_WEEK] == 5</Expression>
                     </Expressions>
                     <Compare expression="wd_5">
-                        <PartImage x="62" y="268" width="34" height="34">
+                        <PartImage x="64" y="280" width="38" height="38">
                             <Image resource="wd_5" />
                         </PartImage>
                     </Compare>
@@ -115,7 +146,7 @@
                         <Expression name="wd_6">[DAY_OF_WEEK] == 6</Expression>
                     </Expressions>
                     <Compare expression="wd_6">
-                        <PartImage x="62" y="268" width="34" height="34">
+                        <PartImage x="64" y="280" width="38" height="38">
                             <Image resource="wd_6" />
                         </PartImage>
                     </Compare>
@@ -125,14 +156,14 @@
                         <Expression name="wd_7">[DAY_OF_WEEK] == 7</Expression>
                     </Expressions>
                     <Compare expression="wd_7">
-                        <PartImage x="62" y="268" width="34" height="34">
+                        <PartImage x="64" y="280" width="38" height="38">
                             <Image resource="wd_7" />
                         </PartImage>
                     </Compare>
                 </Condition>
 
                 <!-- Dynamic Battery Percentage -->
-                <PartText x="134" y="310" width="78" height="38">
+                <PartText x="136" y="322" width="78" height="38">
                     <Text align="CENTER">
                         <Font family="barlow_condensed_bold" size="28" weight="BOLD" color="#FF121212">
                             <Template><![CDATA[%s%%]]><Parameter expression="[BATTERY_PERCENT]" /></Template>
@@ -141,16 +172,16 @@
                 </PartText>
 
                 <!-- Dynamic Heart Rate (BPM) -->
-                <PartText x="362" y="108" width="66" height="38">
+                <PartText x="364" y="117" width="66" height="38">
                     <Text align="START">
-                        <Font family="barlow_condensed_bold" size="27" weight="BOLD" color="#FFFFFFFF">
+                        <Font family="barlow_condensed_bold" size="28" weight="BOLD" color="#FFFFFFFF">
                             <Template><![CDATA[%d]]><Parameter expression="round([HEART_RATE])" /></Template>
                         </Font>
                     </Text>
                 </PartText>
 
                 <!-- Dynamic Step Count -->
-                <PartText x="266" y="315" width="94" height="40">
+                <PartText x="266" y="331" width="94" height="40">
                     <Text align="CENTER">
                         <Font family="barlow_condensed_extrabold" size="31" weight="EXTRA_BOLD" color="#FFFFFFFF">
                             <Template><![CDATA[%d]]><Parameter expression="[STEP_COUNT]" /></Template>
