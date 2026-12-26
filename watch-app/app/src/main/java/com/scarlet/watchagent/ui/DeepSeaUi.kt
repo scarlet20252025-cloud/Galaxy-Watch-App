@@ -202,16 +202,9 @@ fun RoundIconButton(
                 scaleX = scale
                 scaleY = scale
             }
-            .drawBehind {
-                drawCircle(
-                    color = WatchColors.Ink,
-                    radius = size.minDimension / 2f,
-                    center = Offset(size.width / 2f + 1.6.dp.toPx(), size.height / 2f + 2.2.dp.toPx()),
-                )
-            }
             .clip(CircleShape)
-            .background(if (enabled) WatchColors.Surface else WatchColors.SurfaceRaised)
-            .border(2.dp, WatchColors.Ink, CircleShape)
+            .background(if (enabled) WatchColors.Surface.copy(alpha = 0.18f) else WatchColors.SurfaceRaised.copy(alpha = 0.12f))
+            .border(2.dp, WatchColors.Ink.copy(alpha = 0.88f), CircleShape)
             .clickable(
                 interactionSource = interaction,
                 indication = null,

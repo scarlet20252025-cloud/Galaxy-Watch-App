@@ -42,15 +42,16 @@ fun watchMetrics(): WatchMetrics {
     val round = (cfg.screenLayout and Configuration.SCREENLAYOUT_ROUND_MASK) == Configuration.SCREENLAYOUT_ROUND_YES
     val scale = (w / 240f).coerceIn(0.8f, 1.3f)
     fun sz(dp: Float): Float = dp * scale
-    val button = max(sz(36f), 36f)
-    // Larger, well-inset top buttons: easier to tap and not squeezed against the bezel.
-    val headerButton = max(sz(44f), 44f)
+    val button = max(sz(34f), 34f)
+    // Compact top buttons: 44dp circles ate almost a third of the screen height
+    // and left too little room for conversation text.
+    val headerButton = max(sz(34f), 34f)
     val radius = min(w, h) / 2f - 4f
-    val headerHalf = headerButton + sz(52f) / 2f
+    val headerHalf = headerButton + sz(40f) / 2f
     val headerTop = if (round) {
-        max(sz(24f), (h / 2f - sqrt((radius * radius - headerHalf * headerHalf).coerceAtLeast(0f))).roundToInt().toFloat())
+        max(sz(22f), (h / 2f - sqrt((radius * radius - headerHalf * headerHalf).coerceAtLeast(0f))).roundToInt().toFloat())
     } else {
-        sz(18f)
+        sz(16f)
     }
     fun insetForBand(y1: Float, y2: Float): Float {
         if (!round) return sz(20f)
@@ -68,8 +69,8 @@ fun watchMetrics(): WatchMetrics {
     val headerInset = max(circleInset, insetForBand(headerTop, headerTop + headerButton) - sz(10f))
     // Dynamic multi-line composer: collapsed height is the minimum (one line of
     // text + a compact button row); it stretches upward as text wraps to 4 lines.
-    val composerPad = sz(8f)
-    val composerFieldMin = sz(22f)
+    val composerPad = sz(6f)
+    val composerFieldMin = sz(21f)
     // Collapsed composer is a single slim row (text + inline mic/send buttons);
     // it only grows upward when the text actually wraps (adaptive layout).
     val composerCollapsedH = composerPad * 2f + composerFieldMin

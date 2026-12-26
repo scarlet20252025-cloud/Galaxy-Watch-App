@@ -1355,18 +1355,18 @@ private fun SessionDetailScreen(
         session.activity.isNotBlank() -> session.activity
         else -> session.state.label
     }
-    // Full-bleed chat: the message list fills the whole screen and scrolls under
-    // the floating top buttons and bottom composer (no reserved bars, no black
-    // slabs, no clipped middle viewport). Content padding keeps the first/last
-    // items clear of the controls when at either end.
+    // Full-height reading pane: content scrolls under the small, nearly
+    // transparent top controls and composer instead of being clipped into a
+    // narrow middle window. Content padding still keeps the first/last items
+    // clear of the controls at either end.
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
             contentPadding = PaddingValues(
-                top = m.headerTop + m.headerButton + 10.dp,
-                bottom = m.composerHeight + composerExtra + 44.dp,
+                top = m.headerTop + m.headerButton + 6.dp,
+                bottom = m.composerHeight + composerExtra + 8.dp,
             ),
         ) {
             item {
@@ -1447,19 +1447,6 @@ private fun SessionDetailScreen(
             if (hasLive) item { LiveActivityCard(session) }
             item { Spacer(Modifier.height(1.dp)) }
         }
-        // Soft vignette so messages fade under the floating controls instead of
-        // colliding with text; no hard bar and no large opaque slab.
-        Box(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(m.headerTop + m.headerButton + 10.dp)
-                .background(
-                    Brush.verticalGradient(
-                        0f to WatchColors.Background.copy(alpha = 0.97f),
-                        0.55f to WatchColors.Background.copy(alpha = 0.93f),
-                        0.88f to WatchColors.Background.copy(alpha = 0.60f),
-                        1f to Color.Transparent,
-                    ),
-                ),
-        )
         RoundIconButton(
             "back", "返回会话列表", onBack,
             modifier = Modifier.align(Alignment.TopStart).padding(start = m.headerInset, top = m.headerTop).size(m.headerButton),
@@ -1472,20 +1459,20 @@ private fun SessionDetailScreen(
         // this opens the global voice assistant (orb), the mic transcribes into DSH.
         Row(
             modifier = Modifier.align(Alignment.TopCenter)
-                .padding(top = m.headerTop + 3.dp)
-                .height(28.dp)
-                .widthIn(min = 58.dp, max = 72.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(WatchColors.Surface)
-                .border(2.dp, WatchColors.Ink, RoundedCornerShape(14.dp))
+                .padding(top = m.headerTop + 2.dp)
+                .height(26.dp)
+                .widthIn(min = 54.dp, max = 62.dp)
+                .clip(RoundedCornerShape(13.dp))
+                .background(WatchColors.Surface.copy(alpha = 0.18f))
+                .border(2.dp, WatchColors.Ink.copy(alpha = 0.88f), RoundedCornerShape(13.dp))
                 .clickable(onClick = onOpenAssistant)
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            GlyphIcon("orb", Accent, Modifier.size(14.dp), "语音助手")
-            Spacer(Modifier.width(4.dp))
-            Text("助手", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            GlyphIcon("orb", Accent, Modifier.size(13.dp), "语音助手")
+            Spacer(Modifier.width(3.dp))
+            Text("助手", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
         if (!follow && !isAtBottom && pendingApprovals == 0) {
             Box(
@@ -1588,7 +1575,7 @@ private fun SessionDetailScreen(
                 .width(m.composerWidth)
                 .animateContentSize(animationSpec = tween(220, easing = FastOutSlowInEasing))
                 .clip(composerShape)
-                .background(WatchColors.Surface.copy(alpha = 0.88f))
+                .background(WatchColors.Surface.copy(alpha = 0.35f))
                 .border(2.dp, composerBorder, composerShape),
         ) {
             Column(Modifier.fillMaxWidth()) {
@@ -1606,8 +1593,8 @@ private fun SessionDetailScreen(
                     modifier = Modifier.fillMaxWidth().padding(
                         start = 12.dp,
                         end = if (compactComposer) 74.dp else 10.dp,
-                        top = 8.dp,
-                        bottom = if (compactComposer) 8.dp else 0.dp,
+                        top = 5.dp,
+                        bottom = if (compactComposer) 5.dp else 0.dp,
                     ),
                     singleLine = false,
                     maxLines = 4,
@@ -1758,10 +1745,10 @@ private fun Modifier.edgeScale(listState: LazyListState, key: Any): Modifier =
         val half = ((vp.viewportEndOffset - vp.viewportStartOffset).coerceAtLeast(1)) / 2f
         val itemCenter = info.offset + info.size / 2f
         val t = (1f - abs(itemCenter - center) / half).coerceIn(0f, 1f)
-        val s = 0.78f + 0.22f * (t * t * (3f - 2f * t))
+        val s = 0.92f + 0.08f * (t * t * (3f - 2f * t))
         scaleX = s
         scaleY = s
-        alpha = 0.38f + 0.62f * t
+        alpha = 0.72f + 0.28f * t
         transformOrigin = TransformOrigin(0.5f, 0.5f)
     }
 
@@ -1793,8 +1780,6 @@ private fun MessageBubble(message: ChatMessage, modifier: Modifier = Modifier) {
         }
         return
     }
-    val label = if (isUser) "你" else "Agent"
-    val timeLabel = if (message.time.isNotBlank()) " · ${message.time}" else ""
     val shape = RoundedCornerShape(18.dp)
     val fill: Brush = if (isUser) {
         Brush.linearGradient(
@@ -1804,33 +1789,24 @@ private fun MessageBubble(message: ChatMessage, modifier: Modifier = Modifier) {
         SolidColor(Color(0xFFF7F7FA).copy(alpha = 0.72f))
     }
     val bubbleModifier = Modifier
-        .widthIn(max = 190.dp)
+        .widthIn(max = 206.dp)
         .clip(shape)
         .background(fill)
         .border(2.dp, WatchColors.Ink, shape)
         .pointerInput(message.id, message.text) {
             detectTapGestures(onLongPress = { copyMessage() })
         }
-        .padding(horizontal = 11.dp, vertical = 8.dp)
+        .padding(horizontal = 10.dp, vertical = 6.dp)
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
     ) {
-        Text(
-            label + timeLabel,
-            color = if (isUser) TextSecondary else TextMuted,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.3.sp,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
-        Spacer(Modifier.height(3.dp))
         if (message.text.isNotBlank()) {
             Text(
                 message.text,
                 color = TextPrimary,
                 fontSize = 15.sp,
-                lineHeight = 20.sp,
+                lineHeight = 19.sp,
                 fontWeight = if (isUser) FontWeight.Medium else FontWeight.Normal,
                 modifier = bubbleModifier,
             )
@@ -1856,7 +1832,7 @@ private fun MessageBubble(message: ChatMessage, modifier: Modifier = Modifier) {
             )
             if (expanded) {
                 Column(
-                    modifier = Modifier.widthIn(max = 190.dp)
+                    modifier = Modifier.widthIn(max = 206.dp)
                         .padding(top = 4.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(WatchColors.SurfaceRaised)
@@ -1878,7 +1854,7 @@ private fun MessageBubble(message: ChatMessage, modifier: Modifier = Modifier) {
         }
         if (!isUser && message.text.isBlank()) {
             Box(
-                modifier = Modifier.widthIn(max = 190.dp)
+                modifier = Modifier.widthIn(max = 206.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(CardBg)
                     .border(2.dp, WatchColors.SurfaceBorder, RoundedCornerShape(14.dp))

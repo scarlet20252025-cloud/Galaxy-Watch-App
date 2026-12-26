@@ -82,5 +82,21 @@
 - 真机最终测试状态需恢复：端点 `wss://39.108.93.52:10020/ws/agent`、移除 `adb reverse tcp:8765`、
   停止测试用 mock 网关 8770、恢复屏幕超时；本地真实中继/网关若不再需要则停止。
 - 语音助手浮窗（`VoiceOrbView`/`VoiceOverlayController`）本轮未改动，保持原样。
-- 顶部 26dp 裁剪方案让滚动内容在时钟下方直接截断，没有渐隐过渡；如需要柔和渐隐可再加一层
-  不影响触摸的渐变，但不能遮住内容。
+
+## 6. 用户反馈后的第二轮阅读区/图层调整（2026-12-27 01:0x）
+
+用户真机反馈：上下留白太多、输出窗口太小太窄；“上面返回、助手、设置那栏别搞白边遮挡，
+同样控件也要半透明”；“半透明没搞好，上下完全把中间面板挡住，按钮还变灰”。
+
+- 顶栏按钮：`WatchMetrics.headerButton` 44dp→34dp、`headerTop` 按圆弦重算（约 22dp），
+  助手胶囊 28dp→26dp、宽 54–62dp，字号 11sp；`RoundIconButton` 移除黑色硬投影，
+  填充改为 `Surface` alpha 0.18（不再出现灰按钮）；会话页助手胶囊同样 alpha 0.18。
+- 输入条：`composerPad` 6dp、`composerFieldMin` 21dp，单行高度约 30dp；背景 alpha 0.35；
+  对话页底部不再裁剪，内容可滚动到输入条下方。
+- 阅读区：取消“固定裁剪的中间视口”，`LazyColumn` 恢复全屏高度，仅用 contentPadding
+  让首尾消息避开顶底控件；消息内容可从透明控件下方穿过。
+- 消息气泡：宽度上限 190→206dp、列表水平 padding 14→8dp、气泡内边距 11×8→10×6dp、
+  行高 20→19sp；去掉每条上方的“Agent · 时间”标签（省一行高度）；
+  `edgeScale` 由 0.78–1.0/alpha 0.38–1.0 收敛为 0.92–1.0/alpha 0.72–1.0；
+  消息间距 8→5dp；底部 contentPadding 由 `composerHeight+44dp` 减为 `+8dp`。
+- 这一轮结果见 `docs/data/liquid-detail-final.png`（整屏阅读、透明顶栏按钮）。
