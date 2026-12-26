@@ -54,6 +54,14 @@ PCSERVER 语音网关(10.13.24.1:8766) ──outbound WSS /ws/voice-backend ─�
   电脑重启后**不需要**再启动 frpc。`frps` 继续留在 ECS（旧 Minecraft 等项目使用），与 WatchAgent 无关。
 - `docs/74-public-network-wss-frp.md` 的 FRP 部分已被本文取代；其 TLS 证书/配对码/Bearer 令牌说明仍然有效。
 
+## 配对码 / 当前状态
+
+- Hub 启动日志：`auth: token required; pairing code: 401140 (POST /pair, single-use)`；配对成功后自动轮换，
+  新码同样打印在 `journalctl -u watchhub`。
+- 手表已通过 ADB 写入长期 token（`agent_runtime` 偏好），**当前不需要再配对**；以后新设备配对用 Hub 的最新码。
+- 当前运行进程：ECS `watchhub.service` active；本地 PC 网关（`server.py --hub-url ... --hub-channel agent`）
+  与远端语音网关（`--hub-url ... --hub-channel voice`）均已连上 Hub backend；frpc 已停止。
+
 ## 后续
 
 - 多设备/多订阅客户端路由、端到端更细粒度权限、Hub 自身监控告警尚未做；

@@ -1,5 +1,9 @@
 # 公网连接：阿里云 ECS + FRP + WSS/TLS + Bearer 鉴权 + 配对码（2026-12-26）
 
+> **2026-12-26 15:00 更新**：公网已改为 ECS **Hub 服务器中转**，不再运行 frpc（见 `docs/75-server-hub-relay.md`）。
+> 本文的证书指纹、TLS、Bearer 令牌和一次性配对码协议仍然有效；但当前配对码由 Hub 生成，查看方式为
+> `journalctl -u watchhub`（部署时生成的是 `401140`），不再是本地 `gateway.log`；手表已保存长期 token，无需重新配对。
+
 ## 结论 / 拓扑
 
 选择 **阿里云 ECS 公网中转 + FRP（已有 frps）+ 端到端 WSS/TLS + 共享 Bearer 令牌 + 一次性配对码**。
