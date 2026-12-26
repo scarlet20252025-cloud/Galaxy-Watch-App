@@ -241,6 +241,7 @@ fun AgentApp() {
     }
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     var searchQuery by remember { mutableStateOf("") }
+    var composerSendTick by remember { mutableStateOf(0) }
     BackHandler(enabled = screen != Screen.Home) {
         screen = when (val cur = screen) {
             is Screen.SessionSettings -> Screen.SessionDetail(cur.id)
@@ -536,6 +537,7 @@ fun AgentApp() {
                                     ?.let { lastWorkspace = it }
                                 currentSessionId = id
                                 screen = Screen.SessionDetail(id)
+                                composerSendTick += 1
                             }
                         }
                     }
@@ -673,6 +675,7 @@ fun AgentApp() {
                         onStopSession = { client.cancelSession(current.id) },
                         onVoiceInput = { startConversationVoice(session.id) },
                         onOpenAssistant = startQuickVoice,
+                        scrollToLatestTick = composerSendTick,
                         voiceState = voiceState,
                         onBack = {
                             if (voiceState.conversation && voiceState.phase != VoicePhase.IDLE) VoiceRuntime.stop()
@@ -685,6 +688,7 @@ fun AgentApp() {
                                 val msgId = client.sendPrompt(session.id, text)
                                 if (msgId.isNotBlank()) {
                                     store.addLocalMessage(msgId, session.id, text)
+                                    composerSendTick += 1
                                 }
                             }
                         },
@@ -1188,6 +1192,7 @@ private fun SessionDetailScreen(
     onStopSession: () -> Unit,
     onVoiceInput: () -> Unit,
     onOpenAssistant: () -> Unit,
+    scrollToLatestTick: Int,
     voiceState: VoiceUiState,
     onBack: () -> Unit,
     onOpenApprovals: () -> Unit,
@@ -1234,6 +1239,16 @@ private fun SessionDetailScreen(
         }
     }
     var follow by remember(session.id) { mutableStateOf(true) }
+    // A user send (text or voice-to-text draft) must jump the viewport to the
+    // freshly inserted optimistic message even if they had scrolled up earlier.
+    LaunchedEffect(scrollToLatestTick) {
+        if (scrollToLatestTick > 0) {
+            follow = true
+            withFrameNanos { }
+            val last = listState.layoutInfo.totalItemsCount - 1
+            if (last >= 0) runCatching { listState.scrollToItem(last) }
+        }
+    }
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(session.id) {
         snapshotFlow { listState.layoutInfo.totalItemsCount }.collect { count ->

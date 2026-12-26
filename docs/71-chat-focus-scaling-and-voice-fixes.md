@@ -47,6 +47,26 @@
 - 语音实说「跟这个对话说…」后本地乐观消息已按新排序逻辑立即出现在底部（此前 12:20 的日志中 `message_upsert=0`
   的 DSH 同步问题会由本地回显先行覆盖，真实回复到达方式仍需下一次语音实测确认）。
 
+## 5. 补充（12:33–12:36）：手动语音转文字发送也要立即显示
+
+用户补充：“手动语音转文字的发出去，显示得也很慢。应该立即显示，后续再补真实同步”。
+
+进一步排查 `AgentStore` 发现：即使本地乐观消息 seq 已修正，`applySnapshot()` 仍然用服务器快照
+`messages.clear(); messages.addAll(newMessages)` 全量覆盖消息；当 DSH 任意一个被选会话的消息窗口
+发生变化时网关会广播完整 snapshot（结构变化），刚插入的本地 UUID 乐观消息会被瞬间清掉，看起来就是
+“发出去后等一会儿才出现”。
+
+- `AgentStore.kt`：
+  - 新增 `localEchoIds: id -> (sessionId, text)` 与 `localEchoAt: id -> 创建毫秒`；
+  - `addLocalMessage()` 记录本地乐观消息；
+  - `applySnapshot()` 不再无条件丢弃本地乐观消息：先按同会话+同文本匹配真实 DSH USER 消息并清除已结算的
+    本地副本，再把剩余未结算的本地乐观消息（以及已加载的历史分页）重新保留；120s 未结算自动过期，避免幽灵消息；
+  - `upsertMessage()` 真实 DSH USER 消息到达时移除对应本地副本，并同步清理登记表。
+- `AgentApp.kt`：新增 `composerSendTick`，会话输入框发送（手动文字/语音转文字草稿）和语音助手
+  `prompt_current` 发送后都递增；`SessionDetailScreen` 收到 tick 时 `follow = true` 并强制滚到列表底部，
+  保证即使此前上滑过也能立刻看到刚发出的消息。
+- 构建/安装：`:app:assembleDebug` BUILD SUCCESSFUL in 1m9s；APK 安装 Success；`hello from watchagent` 重连正常。
+
 ## 文件
 
 - `watch-app/.../network/AgentStore.kt`（本地消息 seq / 去重）

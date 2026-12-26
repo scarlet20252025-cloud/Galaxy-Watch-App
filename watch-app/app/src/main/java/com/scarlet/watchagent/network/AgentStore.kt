@@ -188,7 +188,19 @@ class AgentStore(useMockInitially: Boolean = true) {
         // A snapshot is authoritative for the latest window, but older pages loaded
         // via history.request must survive periodic DSH snapshot broadcasts.
         lastSeq = seq
-        val preserved = messages.filter { it.id in historyIds }
+        // Keep optimistic local echoes across authoritative snapshots until
+        // either the matching real DSH user message appears or they expire.
+        val nowMs = System.currentTimeMillis()
+        localEchoAt.entries.removeAll { nowMs - it.value > 120_000L }
+        localEchoIds.keys.removeAll { it !in localEchoAt }
+        val snapshotUserTexts = newMessages
+            .filter { it.role == MessageRole.USER }
+            .mapTo(HashSet()) { it.sessionId to it.text }
+        val settled = localEchoIds.filterValues { (sid, text) -> (sid to text) in snapshotUserTexts }.keys
+        localEchoIds.keys.removeAll(settled)
+        localEchoAt.keys.removeAll(settled)
+        // History pages and still-unsettled local echoes survive the reset.
+        val preserved = messages.filter { it.id in historyIds || it.id in localEchoIds }
         val preservedBySession = preserved.groupBy { it.sessionId }
         sessions.clear()
         sessions.addAll(newSessions.map { s ->
@@ -220,7 +232,11 @@ class AgentStore(useMockInitially: Boolean = true) {
                 it.sessionId == message.sessionId && it.role == MessageRole.USER &&
                     !it.id.startsWith("dsh-") && it.text == message.text
             }
-            if (dup != null) messages.remove(dup)
+            if (dup != null) {
+                messages.remove(dup)
+                localEchoIds.remove(dup.id)
+                localEchoAt.remove(dup.id)
+            }
         }
         val index = messages.indexOfFirst { it.id == message.id }
         if (index >= 0) messages[index] = message else messages.add(message)
@@ -233,8 +249,14 @@ class AgentStore(useMockInitially: Boolean = true) {
         }
     }
 
+    /** Optimistic local echoes: id -> (sessionId, text), and id -> created-at ms. */
+    private val localEchoIds = HashMap<String, Pair<String, String>>()
+    private val localEchoAt = HashMap<String, Long>()
+
     /** Optimistic local echo; the server echoes the same message id (client_msg_id). */
     fun addLocalMessage(id: String, sessionId: String, text: String) {
+        localEchoIds[id] = sessionId to text
+        localEchoAt[id] = System.currentTimeMillis()
         val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
         // Keep the optimistic message at the bottom of the timeline. The old
         // seq=0 default sorted before all real DSH messages (seq 3000+), so the
@@ -260,6 +282,7 @@ class AgentStore(useMockInitially: Boolean = true) {
 
     /** Message ids loaded through history.request, preserved across snapshots. */
     private val historyIds = HashSet<String>()
+    /** Local optimistic ids are preserved across snapshots too (see applySnapshot). */
 
     /** Per-session paging cursor after loading older pages. */
     private val historyCursor = HashMap<String, Pair<Boolean, Long>>()
