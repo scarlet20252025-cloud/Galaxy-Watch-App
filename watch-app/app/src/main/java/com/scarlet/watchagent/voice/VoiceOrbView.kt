@@ -129,14 +129,14 @@ class VoiceOrbView @JvmOverloads constructor(
     private val pillRect = RectF()
 
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#F2F7FC")
+        color = Color.parseColor("#F6FAFD")
         textAlign = Paint.Align.LEFT
         textSize = 12f * density
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
     private val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#F5F9FD")
+        color = Color.parseColor("#F6FAFD")
         textAlign = Paint.Align.LEFT
         textSize = 12.5f * density
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
@@ -256,7 +256,7 @@ class VoiceOrbView @JvmOverloads constructor(
             0.22f, 0.84f, 1.00f,
             0.38f, 0.42f, 1.00f,
             0.94f, 0.99f, 1.00f,
-            Color.parseColor("#6CE0FF"),
+            Color.parseColor("#7DD3FC"),
             energy = 0.85f, bezel = 0.95f, thinking = 0f, speaking = 0f,
         )
         // Calm sea-salt blue + deep indigo
@@ -264,7 +264,7 @@ class VoiceOrbView @JvmOverloads constructor(
             0.28f, 0.74f, 0.96f,
             0.24f, 0.40f, 0.92f,
             0.85f, 0.95f, 1.00f,
-            Color.parseColor("#5BC8F5"),
+            Color.parseColor("#38BDF8"),
             energy = 0.48f, bezel = 0.62f, thinking = 0.25f, speaking = 0f,
         )
         // Apple Intelligence / Galaxy AI iridescent spectrum: sea-salt cyan + royal violet + magenta sheen
@@ -272,7 +272,7 @@ class VoiceOrbView @JvmOverloads constructor(
             0.24f, 0.82f, 0.99f,
             0.66f, 0.32f, 0.98f,
             0.96f, 0.72f, 0.98f,
-            Color.parseColor("#73D7FF"),
+            Color.parseColor("#7DD3FC"),
             energy = 0.78f, bezel = 0.88f, thinking = 0f, speaking = 0f,
         )
         // Focused warm amber + rose-gold + soft violet convergence
@@ -280,7 +280,7 @@ class VoiceOrbView @JvmOverloads constructor(
             0.98f, 0.72f, 0.28f,
             0.86f, 0.38f, 0.68f,
             1.00f, 0.93f, 0.78f,
-            Color.parseColor("#F6B64B"),
+            Color.parseColor("#F7C56B"),
             energy = 0.95f, bezel = 0.74f, thinking = 1f, speaking = 0f,
         )
         // Serene emerald-mint + aqua + sky resonance
@@ -288,7 +288,7 @@ class VoiceOrbView @JvmOverloads constructor(
             0.18f, 0.86f, 0.70f,
             0.24f, 0.66f, 0.98f,
             0.84f, 1.00f, 0.95f,
-            Color.parseColor("#34D8B4"),
+            Color.parseColor("#4FE0B5"),
             energy = 0.66f, bezel = 0.78f, thinking = 0f, speaking = 1f,
         )
         // Restrained coral-red + warm amber
@@ -296,14 +296,14 @@ class VoiceOrbView @JvmOverloads constructor(
             0.95f, 0.34f, 0.36f,
             0.92f, 0.54f, 0.26f,
             1.00f, 0.84f, 0.82f,
-            Color.parseColor("#EF5B5B"),
+            Color.parseColor("#FF8580"),
             energy = 0.30f, bezel = 0.52f, thinking = 0f, speaking = 0f,
         )
         VoicePhase.IDLE -> Palette(
             0.28f, 0.74f, 0.96f,
             0.38f, 0.42f, 0.96f,
             0.90f, 0.97f, 1.00f,
-            Color.parseColor("#5BC8F5"),
+            Color.parseColor("#38BDF8"),
             energy = 0.4f, bezel = 0.5f, thinking = 0f, speaking = 0f,
         )
     }
@@ -366,8 +366,8 @@ class VoiceOrbView @JvmOverloads constructor(
                 0f, scrimTop, 0f, h,
                 intArrayOf(
                     0x00000000,
-                    Color.argb((178 * curSubtitleScrim).toInt(), 4, 8, 16),
-                    Color.argb((232 * curSubtitleScrim).toInt(), 2, 5, 10),
+                    Color.argb((178 * curSubtitleScrim).toInt(), 5, 7, 10),
+                    Color.argb((232 * curSubtitleScrim).toInt(), 5, 7, 10),
                 ),
                 floatArrayOf(0f, 0.42f, 1f),
                 Shader.TileMode.CLAMP,
@@ -493,7 +493,7 @@ class VoiceOrbView @JvmOverloads constructor(
         // Frosted dark glass fill
         uiPaint.shader = null
         uiPaint.style = Paint.Style.FILL
-        uiPaint.color = Color.argb(158, 12, 20, 32)
+        uiPaint.color = Color.argb(158, 17, 22, 29)
         canvas.drawRoundRect(pillRect, r, r, uiPaint)
 
         // Subtle luminous rim tinted by current phase accent
@@ -635,7 +635,7 @@ class VoiceOrbView @JvmOverloads constructor(
             0f
         }
 
-        val baseColor = Color.parseColor("#F5F9FD")
+        val baseColor = Color.parseColor("#F6FAFD")
         val hiColor = blendColor(baseColor, accentColor, highlightBlend)
 
         var baseline = top + subtitlePaint.textSize

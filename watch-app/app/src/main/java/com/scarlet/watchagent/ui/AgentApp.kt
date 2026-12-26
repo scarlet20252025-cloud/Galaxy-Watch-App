@@ -9,6 +9,7 @@ import org.json.JSONObject
 import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -84,6 +85,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -139,6 +141,7 @@ private sealed interface Screen {
     data object Approvals : Screen
     data class ApprovalDetail(val id: String) : Screen
     data object Settings : Screen
+    data object Diagnostics : Screen
 }
 
 private data class ProactiveNotice(val text: String, val target: Screen, val sessionId: String = "")
@@ -261,6 +264,7 @@ fun AgentApp() {
     BackHandler(enabled = screen != Screen.Home) {
         screen = when (val cur = screen) {
             is Screen.SessionSettings -> Screen.SessionDetail(cur.id)
+            Screen.Diagnostics -> Screen.Settings
             else -> {
                 currentSessionId = ""
                 Screen.Home
@@ -305,6 +309,7 @@ fun AgentApp() {
                 is Screen.SessionSettings -> "session_settings"
                 Screen.Home -> "home"
                 Screen.Settings -> "settings"
+                Screen.Diagnostics -> "diagnostics"
                 Screen.Approvals, is Screen.ApprovalDetail -> "approvals"
             }
             val listed = JSONArray()
@@ -391,6 +396,7 @@ fun AgentApp() {
                             }
                         }
                         "settings" -> screen = Screen.Settings
+                        "diagnostics" -> screen = Screen.Diagnostics
                         "approvals" -> screen = Screen.Approvals
                         "home" -> { currentSessionId = ""; screen = Screen.Home }
                         else -> screen = Screen.Home
@@ -664,8 +670,8 @@ fun AgentApp() {
                 lastError = store.lastError,
                 reconnectCount = store.reconnectCount,
                 lastConnectedAt = store.lastConnectedAt,
-                diagnostics = store.diagnostics,
                 onCreateSession = { client.createSession() },
+                onShowDiagnostics = { screen = Screen.Diagnostics },
                 onQuickVoice = startQuickVoice,
                 onBack = { screen = Screen.Home },
                 onReconnect = { client.reconnect() },
@@ -760,6 +766,20 @@ fun AgentApp() {
                     )
                 }
             }
+
+            Screen.Diagnostics -> DiagnosticsScreen(
+                connection = store.connection,
+                statusLine = store.statusLine,
+                endpoint = store.endpoint,
+                capabilities = store.capabilities,
+                latencyMs = store.latencyMs,
+                lastError = store.lastError,
+                reconnectCount = store.reconnectCount,
+                lastConnectedAt = store.lastConnectedAt,
+                diagnostics = store.diagnostics,
+                onBack = { screen = Screen.Settings },
+                onReconnect = { client.reconnect() },
+            )
 
             Screen.Approvals -> ApprovalsScreen(
                 approvals = approvals,
@@ -1986,7 +2006,8 @@ private fun ApprovalDetailScreen(
     approval: ApprovalRequest,
     onBack: () -> Unit,
     onDecision: (Boolean) -> Unit,
-) {
+) {    val view = LocalView.current
+
     val listState = rememberScalingLazyListState()
     Box(Modifier.fillMaxSize()) {
         ScalingLazyColumn(
@@ -2039,11 +2060,11 @@ private fun ApprovalDetailScreen(
                     PillButton(
                         "允许一次", Amber, Modifier.fillMaxWidth().height(52.dp),
                         textColor = Color(0xFF1F1400),
-                    ) { onDecision(true) }
+                    ) { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM); onDecision(true) }
                     PillButton(
                         "拒绝", WatchColors.SurfaceRaised, Modifier.fillMaxWidth().height(48.dp),
                         textColor = Danger,
-                    ) { onDecision(false) }
+                    ) { view.performHapticFeedback(HapticFeedbackConstants.REJECT); onDecision(false) }
                 }
             }
             item {
@@ -2073,12 +2094,30 @@ private fun SessionSettingsScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val tick = { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
     var openProvider by remember(session.id) { mutableStateOf<String?>(null) }
     var pendingModelKey by remember(session.id) { mutableStateOf<String?>(null) }
+    var pendingModel by remember(session.id) { mutableStateOf<Triple<String, String, String>?>(null) }
+    var searching by remember(session.id) { mutableStateOf(false) }
+    var modelQuery by remember(session.id) { mutableStateOf("") }
     var copied by remember { mutableStateOf(false) }
     var renaming by remember(session.id) { mutableStateOf(false) }
     var titleDraft by remember(session.id) { mutableStateOf(session.title) }
     var requestedModels by remember(session.id) { mutableStateOf(false) }
+    LaunchedEffect(session.provider, session.model, session.effort) {
+        val p = pendingModel
+        if (p != null && p.first == session.provider && p.second == session.model && p.third == session.effort) {
+            pendingModel = null
+        }
+    }
+    LaunchedEffect(pendingModel) {
+        val p = pendingModel
+        if (p != null) {
+            delay(4000)
+            if (pendingModel == p) pendingModel = null
+        }
+    }
     LaunchedEffect(connected) {
         if (connected) {
             requestedModels = true
@@ -2086,17 +2125,29 @@ private fun SessionSettingsScreen(
         }
     }
     val working = session.state == RunState.WORKING || session.state == RunState.WAITING_APPROVAL
-    val currentGroup = models.firstOrNull { it.provider == session.provider }
-    val currentModel = currentGroup?.models?.firstOrNull { it.id == session.model }
+    val effectiveProvider = pendingModel?.first ?: session.provider
+    val effectiveModel = pendingModel?.second ?: session.model
+    val effectiveEffort = pendingModel?.third ?: session.effort
+    val currentGroup = models.firstOrNull { it.provider == effectiveProvider }
+    val currentModel = currentGroup?.models?.firstOrNull { it.id == effectiveModel }
     val curModelName = currentModel?.name?.ifBlank { currentModel.id }
-        ?: session.model.ifBlank { "跟随电脑端默认" }
-    val curProviderLabel = currentGroup?.name?.ifBlank { currentGroup.provider } ?: session.provider
-    val activeProvider = openProvider ?: session.provider.ifBlank { models.firstOrNull()?.provider ?: "" }
-    val orderedGroups = remember(models, session.provider) {
-        models.sortedWith(
-            compareByDescending<com.scarlet.watchagent.model.ModelGroup> { it.provider == session.provider }
+        ?: effectiveModel.ifBlank { "跟随电脑端默认" }
+    val curProviderLabel = currentGroup?.name?.ifBlank { currentGroup.provider } ?: effectiveProvider
+    val activeProvider = openProvider ?: effectiveProvider.ifBlank { models.firstOrNull()?.provider ?: "" }
+    val orderedGroups = remember(models, effectiveProvider, modelQuery) {
+        val base = models.sortedWith(
+            compareByDescending<com.scarlet.watchagent.model.ModelGroup> { it.provider == effectiveProvider }
                 .thenBy { it.name.lowercase() },
         )
+        if (modelQuery.isBlank()) base
+        else base.mapNotNull { g ->
+            val q = modelQuery.trim()
+            val providerHit = g.name.contains(q, ignoreCase = true) || g.provider.contains(q, ignoreCase = true)
+            val ms = if (providerHit) g.models else g.models.filter {
+                it.id.contains(q, ignoreCase = true) || it.name.contains(q, ignoreCase = true)
+            }
+            if (ms.isEmpty()) null else com.scarlet.watchagent.model.ModelGroup(g.provider, g.name, ms)
+        }
     }
     val stateList = rememberScalingLazyListState()
     Box(Modifier.fillMaxSize()) {
@@ -2157,9 +2208,11 @@ private fun SessionSettingsScreen(
                             fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp,
                             modifier = Modifier.weight(1f),
                         )
-                        if (session.effort.isNotBlank()) {
+                        if (pendingModel != null) {
+                            Text("切换中…", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                        } else if (effectiveEffort.isNotBlank()) {
                             Text(
-                                "思考 · ${effortLabel(session.effort)}", color = Amber,
+                                "思考 · ${effortLabel(effectiveEffort)}", color = Amber,
                                 fontSize = 10.sp, fontWeight = FontWeight.Medium,
                             )
                         }
@@ -2171,7 +2224,7 @@ private fun SessionSettingsScreen(
                     )
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        curProviderLabel.ifBlank { "电脑端模型" },
+                        curProviderLabel.ifBlank { "电脑端模型" } + if (working) " · 下次回复生效" else "",
                         color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -2185,6 +2238,46 @@ private fun SessionSettingsScreen(
                     Text("切换模型", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     if (models.isNotEmpty()) {
                         Text("${models.sumOf { it.models.size }} 个", color = TextMuted, fontSize = 10.sp)
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(14.dp))
+                                .background(if (searching) Accent.copy(alpha = 0.22f) else AccentDim.copy(alpha = 0.55f))
+                                .clickable { searching = !searching; if (!searching) modelQuery = "" }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(if (searching) "收起" else "搜索", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+            if (searching && models.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        BasicTextField(
+                            value = modelQuery,
+                            onValueChange = { modelQuery = it.take(24) },
+                            singleLine = true,
+                            textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp),
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                                .background(WatchColors.SurfaceRaised)
+                                .border(1.dp, Accent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            decorationBox = { inner ->
+                                if (modelQuery.isEmpty()) Text("模型或供应商名称", color = TextMuted, fontSize = 11.sp)
+                                inner()
+                            },
+                        )
+                        if (modelQuery.isNotEmpty()) {
+                            Text(
+                                "清空", color = Accent, fontSize = 11.sp,
+                                modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { modelQuery = "" }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -2209,21 +2302,21 @@ private fun SessionSettingsScreen(
                 }
             } else {
                 orderedGroups.forEach { group ->
-                    val isCurrentProvider = group.provider == session.provider
-                    val expanded = group.provider == activeProvider
+                    val isCurrentProvider = group.provider == effectiveProvider
+                    val expanded = group.provider == activeProvider || modelQuery.isNotBlank()
                     item(key = "provider:${group.provider}") {
                         ProviderHeaderRow(
                             title = group.name.ifBlank { group.provider },
                             count = group.models.size,
                             currentProvider = isCurrentProvider,
                             expanded = expanded,
-                            onClick = { openProvider = if (expanded) null else group.provider },
+                            onClick = { tick(); openProvider = if (expanded) null else group.provider },
                         )
                     }
                     if (expanded) {
                         group.models.forEach { m ->
                             val key = "${group.provider}::${m.id}"
-                            val selected = group.provider == session.provider && m.id == session.model
+                            val selected = group.provider == effectiveProvider && m.id == effectiveModel
                             val pending = pendingModelKey == key
                             val showEfforts = m.efforts.isNotEmpty() && ((selected && pendingModelKey == null) || pending)
                             item(key = "model:$key") {
@@ -2233,16 +2326,20 @@ private fun SessionSettingsScreen(
                                     pending = pending,
                                     hasEfforts = m.efforts.isNotEmpty(),
                                     onClick = {
+                                        tick()
                                         if (m.efforts.isEmpty()) {
                                             pendingModelKey = null
+                                            pendingModel = Triple(group.provider, m.id, "")
                                             onSetModel(group.provider, m.id, "")
                                         } else if (pending) {
                                             pendingModelKey = null
                                         } else if (m.efforts.size == 1) {
                                             pendingModelKey = null
+                                            pendingModel = Triple(group.provider, m.id, m.efforts.first())
                                             onSetModel(group.provider, m.id, m.efforts.first())
                                         } else {
                                             pendingModelKey = key
+                                            openProvider = group.provider
                                         }
                                     },
                                 )
@@ -2267,9 +2364,11 @@ private fun SessionSettingsScreen(
                                                     rowEfforts.forEach { e ->
                                                         EffortChip(
                                                             label = effortLabel(e),
-                                                            selected = selected && session.effort == e,
+                                                            selected = selected && effectiveEffort == e,
                                                             modifier = Modifier.weight(1f),
                                                         ) {
+                                                            tick()
+                                                            pendingModel = Triple(group.provider, m.id, e)
                                                             onSetModel(group.provider, m.id, e)
                                                             pendingModelKey = null
                                                         }
@@ -2554,8 +2653,8 @@ private fun SettingsScreen(
     lastError: String,
     reconnectCount: Int,
     lastConnectedAt: String,
-    diagnostics: List<String>,
     onCreateSession: () -> Unit,
+    onShowDiagnostics: () -> Unit,
     onQuickVoice: () -> Unit,
     onBack: () -> Unit,
     onReconnect: () -> Unit,
@@ -2642,11 +2741,11 @@ private fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
                         .background(CardBg).border(1.dp, WatchColors.SurfaceBorder.copy(alpha = 0.7f), RoundedCornerShape(18.dp)),
                 ) {
-                    SettingsRow("公网 · 阿里云 WSS", "wss://39.108.93.52:10020/ws/agent") { onUseEndpoint(AgentStore.DEFAULT_ENDPOINT) }
+                    SettingsRow("公网 · 阿里云 WSS", "wss://39.108.93.52:10020/ws/agent", selected = endpoint == AgentStore.DEFAULT_ENDPOINT) { onUseEndpoint(AgentStore.DEFAULT_ENDPOINT) }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(WatchColors.SurfaceBorder.copy(alpha = 0.5f)))
-                    SettingsRow("PC 热点局域网", "wss://192.168.137.1:8765/ws/agent") { onUseEndpoint(AgentStore.LAN_ENDPOINT) }
+                    SettingsRow("PC 热点局域网", "wss://192.168.137.1:8765/ws/agent", selected = endpoint == AgentStore.LAN_ENDPOINT) { onUseEndpoint(AgentStore.LAN_ENDPOINT) }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(WatchColors.SurfaceBorder.copy(alpha = 0.5f)))
-                    SettingsRow("本机反向 · ADB", "wss://127.0.0.1:8765/ws/agent") { onUseEndpoint(AgentStore.ADB_ENDPOINT) }
+                    SettingsRow("本机反向 · ADB", "wss://127.0.0.1:8765/ws/agent", selected = endpoint == AgentStore.ADB_ENDPOINT) { onUseEndpoint(AgentStore.ADB_ENDPOINT) }
                 }
             }
             item { SectionLabel("公网配对") }
@@ -2702,11 +2801,11 @@ private fun SettingsScreen(
                         color = TextSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     )
-                    SettingsRow("语音 · 公网", "wss://39.108.93.52:10021/ws/voice") {
+                    SettingsRow("语音 · 公网", "wss://39.108.93.52:10021/ws/voice", selected = voiceEndpoint == "wss://39.108.93.52:10021/ws/voice") {
                         onUseVoiceEndpoint("wss://39.108.93.52:10021/ws/voice")
                     }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(WatchColors.SurfaceBorder.copy(alpha = 0.5f)))
-                    SettingsRow("语音 · 局域网", "wss://10.13.24.1:8766/ws/voice") {
+                    SettingsRow("语音 · 局域网", "wss://10.13.24.1:8766/ws/voice", selected = voiceEndpoint == "wss://10.13.24.1:8766/ws/voice") {
                         onUseVoiceEndpoint("wss://10.13.24.1:8766/ws/voice")
                     }
                 }
@@ -2735,38 +2834,13 @@ private fun SettingsScreen(
                     )
                 }
             }
-            item { SectionLabel("诊断") }
+            item { SectionLabel("更多") }
             item {
                 Column(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder.copy(alpha = 0.7f), RoundedCornerShape(18.dp)),
                 ) {
-                    Text("控制面能力", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        "backend=${capabilities.backend.ifBlank { "—" }} · protocol=${capabilities.protocol} · events=${if (capabilities.events) "开" else "关"}",
-                        color = TextSecondary, fontSize = 10.sp,
-                    )
-                    Text(
-                        "actions: " + capabilities.actions.joinToString(", ").ifBlank { "无" },
-                        color = TextMuted, fontSize = 10.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-            }
-            if (diagnostics.isNotEmpty()) {
-                item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xFF0B1824)).padding(horizontal = 14.dp, vertical = 10.dp),
-                    ) {
-                        Text("最近诊断", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(2.dp))
-                        diagnostics.takeLast(4).reversed().forEach { line ->
-                            Text(line, color = TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
+                    SettingsRow("关于与诊断", "版本 · 控制面能力 · 连接日志", showChevron = true, onClick = onShowDiagnostics)
                 }
             }
             item {
@@ -2775,6 +2849,145 @@ private fun SettingsScreen(
                     color = TextMuted, fontSize = 11.sp, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 2.dp),
                 )
+            }
+        }
+        TimeText(Modifier.align(Alignment.TopCenter))
+    }
+}
+
+
+@Composable
+private fun DiagnosticsScreen(
+    connection: ConnectionState,
+    statusLine: String,
+    endpoint: String,
+    capabilities: AgentCapabilities,
+    latencyMs: Long?,
+    lastError: String,
+    reconnectCount: Int,
+    lastConnectedAt: String,
+    diagnostics: List<String>,
+    onBack: () -> Unit,
+    onReconnect: () -> Unit,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val listState = rememberScalingLazyListState()
+    val versionName = remember {
+        try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "dev" }
+        catch (_: Exception) { "dev" }
+    }
+    val diagText = buildString {
+        appendLine("WatchAgent $versionName")
+        appendLine("endpoint: $endpoint")
+        appendLine("state: ${connection.label} · $statusLine")
+        appendLine("rtt: ${latencyMs?.let { "$it ms" } ?: "—"} · reconnect: $reconnectCount")
+        appendLine("capabilities: backend=${capabilities.backend} protocol=${capabilities.protocol} events=${capabilities.events}")
+        appendLine("actions: ${capabilities.actions.joinToString(",")}")
+        appendLine("--- recent diagnostics ---")
+        diagnostics.takeLast(20).reversed().forEach { appendLine(it) }
+    }
+    Box(Modifier.fillMaxSize()) {
+        ScalingLazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            autoCentering = null,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(top = 0.dp, bottom = 38.dp, start = 20.dp, end = 20.dp),
+        ) {
+            item { Spacer(Modifier.height(26.dp)) }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RoundIconButton("back", "返回设置", onBack, modifier = Modifier.size(44.dp))
+                    Text(
+                        "关于与诊断", color = TextPrimary, fontSize = 14.sp, maxLines = 1, softWrap = false,
+                        fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp,
+                        textAlign = TextAlign.Center, modifier = Modifier.weight(1f),
+                    )
+                    RoundIconButton("refresh", "重新连接", onReconnect, modifier = Modifier.size(44.dp))
+                }
+            }
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(connectionColor(connection)))
+                        Spacer(Modifier.width(7.dp))
+                        Text("WatchAgent", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text("v$versionName", color = TextMuted, fontSize = 10.sp)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text("Wear OS · ${connection.label} · $statusLine", color = TextSecondary, fontSize = 11.sp)
+                    Text(endpoint, color = TextMuted, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "RTT ${latencyMs?.let { "${it}ms" } ?: "—"} · 重连 $reconnectCount 次" +
+                            (if (lastConnectedAt.isNotBlank()) " · 上次在线 $lastConnectedAt" else ""),
+                        color = TextMuted, fontSize = 10.sp, modifier = Modifier.padding(top = 2.dp),
+                    )
+                    if (lastError.isNotBlank()) {
+                        Spacer(Modifier.height(3.dp))
+                        Text("错误：$lastError", color = Danger, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            item { SectionLabel("控制面能力") }
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        "backend=${capabilities.backend.ifBlank { "—" }} · protocol=${capabilities.protocol} · events=${if (capabilities.events) "开" else "关"}",
+                        color = TextSecondary, fontSize = 11.sp,
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    Text("支持动作", color = TextMuted, fontSize = 10.sp, letterSpacing = 0.4.sp)
+                    Text(
+                        capabilities.actions.joinToString(" · ").ifBlank { "无" },
+                        color = TextSecondary, fontSize = 10.sp, lineHeight = 14.sp,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+            }
+            item { SectionLabel("最近诊断") }
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xFF0B131C)).border(1.dp, WatchColors.SurfaceBorder.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    if (diagnostics.isEmpty()) {
+                        Text("暂无诊断记录", color = TextMuted, fontSize = 11.sp)
+                    } else {
+                        diagnostics.takeLast(12).reversed().forEach { line ->
+                            Text(line, color = TextSecondary, fontSize = 9.5.sp, lineHeight = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(bottom = 3.dp))
+                        }
+                    }
+                }
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PillButton("重新连接", Green, Modifier.weight(1f).height(44.dp)) { onReconnect() }
+                    PillButton("复制诊断", WatchColors.SurfaceRaised, Modifier.weight(1f).height(44.dp), textColor = TextPrimary) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        try {
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            cm.setPrimaryClip(ClipData.newPlainText("watchagent-diagnostics", diagText))
+                            Toast.makeText(context, "诊断信息已复制", Toast.LENGTH_SHORT).show()
+                        } catch (_: Exception) {}
+                    }
+                }
             }
         }
         TimeText(Modifier.align(Alignment.TopCenter))
@@ -2790,13 +3003,35 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
-private fun SettingsRow(title: String, subtitle: String, onClick: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+private fun SettingsRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean = false,
+    showChevron: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        Text(subtitle, color = TextMuted, fontSize = 10.sp, modifier = Modifier.padding(top = 2.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title, color = if (selected) Accent else TextPrimary,
+                fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            )
+            Text(subtitle, color = TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp))
+        }
+        if (selected) {
+            Text(
+                "当前", color = Accent, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(RoundedCornerShape(50)).background(AccentDim)
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            )
+        } else if (showChevron) {
+            Text("›", color = TextMuted, fontSize = 18.sp, modifier = Modifier.padding(start = 6.dp))
+        }
     }
 }
 
