@@ -131,3 +131,4 @@
 | [docs/67-voice-session-search.md](docs/67-voice-session-search.md) | 语音筛选会话 session_search：服务端快速指令/LLM 动作 + 手表首页搜索标签与过滤 |
 | [docs/68-notification-approval-action.md](docs/68-notification-approval-action.md) | 常驻通知「查看审批」直达 + open_target 深链导航（approvals/settings/home） |
 | [docs/69-voice-mute-commands.md](docs/69-voice-mute-commands.md) | 语音静音/恢复音量快捷指令（volume_set 0/50），作用于助手语音流 |
+| [docs/70-battery-investigation-and-mock-data-fix.md](docs/70-battery-investigation-and-mock-data-fix.md) | 耗电核查（80% 亮屏 + 三星表盘 runtime 56% CPU，WatchAgent 1.2%）与断连假审批 MockData 修复 |

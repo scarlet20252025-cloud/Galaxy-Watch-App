@@ -15,7 +15,10 @@ object AgentRuntime {
     private const val PREFS_NAME = "agent_runtime"
     private const val KEY_ENDPOINT = "endpoint"
 
-    val store: AgentStore by lazy { AgentStore() }
+    // Never seed the live store with MockData: when the gateway is temporarily
+    // unreachable the watch used to show "4 会话 · 2 待审批" and put a fake
+    // "2 项审批待处理" text into the ongoing notification. Start empty.
+    val store: AgentStore by lazy { AgentStore(useMockInitially = false) }
     val client: AgentClient by lazy { AgentClient(store) }
 
     @Volatile
