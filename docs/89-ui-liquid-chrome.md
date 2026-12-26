@@ -1,0 +1,86 @@
+# 液银章（Liquid Chrome）主题落地与真机排版迭代（2026-12-27）
+
+用户从 `E:/肥鱼不乐园/ui-learning/templates/liquid-chrome`（液银章，04）选定主题，
+要求应用到 WatchAgent 除语音助手浮窗外所有页面，并反复强调排版与图层质量：
+图标用素材库、气泡半透明、去掉挡视线的模型胶囊、透明层不要翻动时遮住上层内容。
+
+## 1. 主题与组件
+
+- `WatchTheme.kt`：亮银底（#F7F7FA→#C4C4CF）、墨黑文字/描边、虹彩强调
+  （紫 #7B61FF / 青 #2FE6D6 / 粉 #FF6FD8 / 琥珀 #FFC24B）；`holoBrush`、`backgroundBrush()`。
+- `DeepSeaUi.kt`：
+  - `LiquidChromeBackground`（银渐变 + 四角虹彩 blob + 拉丝高光 + 细外圈）；
+  - `Modifier.hardShadow(radius)` 墨黑硬投影（仅用于卡片/按钮，不再用于消息气泡）；
+  - `WatchTimeText`：亮底黑字，去掉深色底板；
+  - `RoundIconButton` / `RoundMicButton`：白底 2dp 黑边 + 硬投影。
+- **图标改用 Material Icons Extended（Rounded）**：
+  `watch-app/app/build.gradle.kts` 新增 `androidx.compose.material:material-icons-extended`
+  （Compose BOM 2024.12.01 管理版本）。`GlyphIcon(name, …)` 保留旧名称分发到
+  `Icons.Rounded.*`：gear→Settings、refresh→Refresh、add→Add、back→ArrowBack、
+  send→Send、mic→Mic、stop→Stop、check→Check、orb→AutoAwesome、copy→ContentCopy、
+  edit→Edit、pin/pin_off→PushPin、archive/unarchive→Archive/Unarchive、
+  down/up→ExpandMore/ExpandLess、chevron_right→ChevronRight。
+  旧手绘 Canvas 实现改名为 `HandDrawnGlyphIcon` 仅作参考，不再被 UI 引用。
+
+## 2. 按用户真机反馈修复的排版/图层问题
+
+| 问题 | 处理 |
+|---|---|
+| 首页语音卡提示折行、`2 项待审批 · 说“允许”` 挤成两行 | 文案缩短为 `N 项待审批` / `N 个任务运行中` / `语音 · 审批 · 设置`，`maxLines=1` + Ellipsis |
+| 顶部时间与滚动内容重叠、半透明渐隐层看起来遮住内容 | 首页/设置/会话设置/关于与诊断/审批列表/审批详情：列表整体下移 26dp 并在该处裁切，
+不再叠加顶部渐隐层；内容不会滚到时钟下面 |
+| 连接文案重复：`已连接 · 已连接网关` | 新增 `connectionLine()`：`statusLine` 已以 `connection.label` 开头时不再重复前缀；
+首页、设置、诊断、复制诊断文本统一使用 |
+| 设置/诊断页 RTT 行折行难看 | 拆成两行：`RTT … · 重连 N 次` 与 `上次在线 HH:mm:ss`（各自一行） |
+| 诊断页标题与两侧圆按钮挤压 | 标题 15sp→14sp、Row 左右 padding 12dp→8dp、letterSpacing -0.5 |
+| 会话设置标题紧贴麦克风按钮 | `会话设置` 19sp→17sp，标题与两侧 44dp 按钮留出间距 |
+| 会话详情中间常驻“模型 · 默认模型”胶囊挡视线 | **移除该常驻模型胶囊**；会话详情只保留待审批胶囊（有审批时）；
+模型/思考强度进入齿轮 → 会话设置 |
+| “回到最新消息”横幅挡在对话中央 | 改为右下角 36dp 圆形悬浮按钮（Material ExpandMore 图标，硬投影）；
+有待审批胶囊时隐藏，避免同区重叠 |
+| 主动提示横幅盖住输入框/审批按钮 | `Screen.SessionDetail` 与 `Screen.ApprovalDetail` 下不显示全局主动横幅
+（详情页已有待审批胶囊/审批界面） |
+| 消息气泡白底黑边有错位角、太实 | 去掉气泡 `hardShadow`；统一 18dp 圆角；助手气泡
+`#F7F7FA` alpha 0.72，用户气泡虹彩渐变 alpha 0.72（0xB8）；保留 2dp 黑边 |
+| 页面切换时两个透明页面同时叠在一起 | `AnimatedContent` 改为“旧页面 90ms 淡出 → 新页面延迟 110ms 淡入”的顺序淡入淡出，
+不再叠加滑动 |
+| 底部半透明渐隐层翻动时盖住消息 | 删除对话页底部渐隐 Box；输入条背景改半透明（Surface alpha 0.88） |
+| 审批详情摘要把 IP 末尾折成孤立的 `357` | 摘要最后一段超过 14 字符时，在最后一个空格拆成两行：
+正文 18sp + 末段（IP/路径）14sp，均 ExtraBold |
+
+## 3. 工作区数据来源
+
+- 首页工作区**只来自网关同步的 DSH 会话/工作区**（每行显示 `session.workspace`）。
+  真机改用连到当前 DSH 的真实网关（中继 19390 + 本机 8765 + Hub）后，
+  首页显示 `工作区 · 肥鱼不乐园` 等真实 DSH 工作区，不再出现 mock 网关的
+  `watch-gateway / voice-poc / watch-face` 等手表侧独立数据。
+- `AgentRuntime` 仍使用 `AgentStore(useMockInitially = false)`，断连时不会灌入 MockData。
+- 折叠功能保留：标题行整行可点，状态持久化到 `collapsed_workspaces`；右箭头旋转动效保留。
+
+## 4. 真机验证（SM-L310，192.168.137.184:44229）
+
+真实 DSH 网关链路（中继 19390 + 本机 8765 + Hub 10020）截图：
+
+- `docs/data/liquid-home-real-dsh.png`：首页（连接成功后）——时间下方不再压字；
+  “会话”+虹彩点、单行连接胶囊、黑底语音卡（Material Mic/ChevronRight）、
+  “新建/设置”按钮（Add/Settings 图标）。
+- `docs/data/liquid-home-workspaces.png`：滚动到工作区——`工作区 · 肥鱼不乐园` 分组、
+  真实 DSH 会话卡片，顶部内容在 26dp 处裁切而非压住时钟。
+- `docs/data/liquid-settings.png`：设置首屏——Material 图标、去重后的连接文案、
+  RTT/上次在线两行。
+- `docs/data/liquid-session-settings.png`：会话设置——当前模型 Hero、`deepseek-v4.1-flash-1214`、
+  思考·高、工作区标签。
+- `docs/data/liquid-models.png`：真实模型列表 162 个、阿里云大肥鱼（当前）、qwen4-max。
+- `docs/data/liquid-detail.png` / `liquid-detail-older.png`：对话页——无模型胶囊、
+  消息半透明无硬影、右下回最新圆钮、图标为 Material。
+- `docs/data/liquid-approvals.png` / `liquid-approval-detail.png`：mock 8770 审批列表（3 条）与详情。
+
+构建：`watch-app` 下 `gradle assembleDebug` → BUILD SUCCESSFUL（两次增量）；`adb install -r` Success。
+
+## 5. 仍待留意
+
+- 真机最终测试状态需恢复：端点 `wss://39.108.93.52:10020/ws/agent`、移除 `adb reverse tcp:8765`、
+  停止测试用 mock 网关 8770、恢复屏幕超时；本地真实中继/网关若不再需要则停止。
+- 语音助手浮窗（`VoiceOrbView`/`VoiceOverlayController`）本轮未改动，保持原样。
+- 顶部 26dp 裁剪方案让滚动内容在时钟下方直接截断，没有渐隐过渡；如需要柔和渐隐可再加一层
+  不影响触摸的渐变，但不能遮住内容。

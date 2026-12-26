@@ -150,3 +150,4 @@
 | [docs/86-ui-redesign-round9.md](docs/86-ui-redesign-round9.md) | 真机复验：审批详情顶部渐隐、首页三审批、VoiceOrb 墨海配色实拍 |
 | [docs/87-ui-redesign-round10.md](docs/87-ui-redesign-round10.md) | App 图标 launcher 实拍确认；目标完成度自查与主动横幅待办 |
 | [docs/88-ui-redesign-final.md](docs/88-ui-redesign-final.md) | 收尾：底部主动横幅实拍、缩短文案、最终状态与目标完成度 |
+| [docs/89-ui-liquid-chrome.md](docs/89-ui-liquid-chrome.md) | 液银章主题落地：Material Icons、半透明消息气泡、去模型胶囊、列表 26dp 裁切、顺序转场，真机 DSH 工作区验证 |

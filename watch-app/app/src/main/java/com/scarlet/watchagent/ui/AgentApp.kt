@@ -2029,10 +2029,23 @@ private fun ApprovalDetailScreen(
                         fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp,
                     )
                     Spacer(Modifier.height(4.dp))
+                    val summaryParts = remember(approval.summary) {
+                        val text = approval.summary.trim()
+                        val cut = text.lastIndexOf(' ')
+                        val tail = if (cut > 0) text.substring(cut + 1) else ""
+                        if (cut > 0 && tail.length > 14) text.substring(0, cut) to tail else text to ""
+                    }
                     Text(
-                        approval.summary, color = TextPrimary, fontSize = 18.sp, lineHeight = 23.sp,
+                        summaryParts.first, color = TextPrimary, fontSize = 18.sp, lineHeight = 23.sp,
                         fontWeight = FontWeight.ExtraBold,
                     )
+                    if (summaryParts.second.isNotBlank()) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            summaryParts.second, color = TextPrimary, fontSize = 14.sp, lineHeight = 19.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
                 }
             }
             item {
