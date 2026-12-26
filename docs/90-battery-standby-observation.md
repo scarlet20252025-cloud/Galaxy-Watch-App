@@ -52,3 +52,35 @@
   - `Screen off discharge` 增量 / screen-off 时长
   - `Discharge` 增量 / 总时长
 - 待测完后填入结论与整日估算（417 mAh 容量）。
+
+## 阶段结果（01:14:52–01:42:06，27.2 分钟）
+
+采样在 01:42:06 后因 DSH 运行时（Windows job runner）崩溃而中断；后台网关/中继也已重启。
+中断前 27 分钟数据完整，其中 01:31:42 有一次用户亮屏查看耗电记录的样本（Awake/ON），其余为
+Asleep/Dozing + OFF，全部 `status=3` 放电、未充电。
+
+| 区间 | 时长 | charge counter 变化 | 平均放电 |
+|---|---|---|---|
+| 01:14:52 → 01:42:06（含 1 次亮屏） | 27.23 分钟 | 61060 → 48564 µAh（-12.496 mAh） | **27.5 mA** |
+| 01:25:22 → 01:30:40（纯熄屏） | 5.3 分钟 | 57084 → 53108 µAh（-3.976 mAh） | 45.0 mA |
+| 01:32:44 → 01:42:06（纯熄屏） | 9.4 分钟 | 52824 → 48564 µAh（-4.260 mAh） | 27.3 mA |
+
+- 电量 20% → 17%（约 -3% / 27.2 分钟 ≈ -6.6%/h，按 417 mAh 折算约 27.5 mA，与 charge counter 一致）。
+- 但瞬时 `current now` 只有 -4 ~ -19 mA（多数 -4~-7 mA），与累计计数不一致；应以 charge counter /
+  电量台阶为准（或至少说明两者冲突）。
+- 与历史基线（docs/27 的 10 分钟 0.852 mAh ≈ 5.06 mA）相比，本轮熄屏待机耗电约高 5 倍。
+  这正好对应旧会话最后确认的“仍未完成 1 小时以上拔电待机采样”的缺口。
+- 共同条件里 WatchAgent 在真实 DSH 长连接下 PSS 114–121 MB、`isForeground=true`；
+  历史 5.06 mA 基线是早期本地中继阶段，且当时没有当前这套带 Hub 的实时网关和 GBC 表盘。
+- 01:22:37 的 batterystats 起点里，`com.google.android.gms`（UID u0a150）累计 23.1 mAh /
+  Discharge 227 mAh = 10.2%（≈ 电量页的 11%）；主因是 18m14s wake lock
+  （`gms_scheduler` 的 PhenotypeConfigurator 5m06s、DroidGuardFastRefresh 4m04s、clearcut 1m25s 等）。
+  `com.android.vending`（Play 商店）已 `installed=false`，没有运行。
+
+## 待续（手表 ADB 暂时不可达）
+
+- 01:53 起 ping 192.168.137.184 100% 丢包、ADB 连不上（手表可能深度休眠关 Wi-Fi 或需唤醒）；
+  需要手表恢复网络后补一次 `batterystats` 终点快照，用增量归因到 WatchAgent / GMS / 表盘 Runtime，
+  并把采样延长到 ≥ 1 小时。
+- GMS 主体是旧文档中“必须保留”的连接/通知组件，尚未停用；可先尝试只禁用其遥测类 gms_scheduler 任务。
+
