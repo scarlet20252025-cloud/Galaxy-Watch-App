@@ -781,6 +781,7 @@ class VoiceController(
             var noiseFloor = 80.0
             var bargeStreak = 0
             var echoGain = 1.0
+            var playbackFrames = 0
             try {
                 while (!stopRequested) {
                     val n = recorder.read(buffer, 0, buffer.size)
@@ -794,6 +795,7 @@ class VoiceController(
                             preRoll.clear()
                             onsetStreak = 0
                             bargeStreak = 0
+                            playbackFrames = 0
                             speechDetected = false
                             sileroVad?.reset()
                             ttsGuardUntil = 0
@@ -829,20 +831,28 @@ class VoiceController(
                                 for (j in lo..hi) if (j in env.indices) mx = maxOf(mx, env[j])
                                 ref = mx.toDouble()
                             }
-                            if (ref < 150.0) {
-                                if (rmsNow > 700.0) bargeStreak++ else bargeStreak = 0
-                            } else {
-                                val expected = maxOf(echoGain * ref, 100.0)
-                                if (rmsNow > expected * 2.0 + 400.0) {
-                                    bargeStreak++
-                                } else {
-                                    bargeStreak = 0
-                                    val ratio = rmsNow / ref
-                                    if (ratio in 0.05..2.0) echoGain = 0.9 * echoGain + 0.1 * ratio
-                                }
+                            // Calibrate speaker→mic coupling from observed echo. The
+                            // xiao_ya TTS is strongly amplified on the watch speaker:
+                            // measured echo was ~2.6x the PCM envelope while barge-in
+                            // used to fire at only 2x, so the assistant kept cutting
+                            // itself off and uploading its own voice. Use peak-hold
+                            // echoGain (fast attack, capped) and a 3-frame sustained
+                            // above-threshold requirement; only genuinely loud user
+                            // speech interrupts playback.
+                            playbackFrames++
+                            val ratio = if (ref > 1.0) rmsNow / ref else 0.0
+                            if (ref >= 150.0 && ratio in 0.15..6.0) {
+                                echoGain = maxOf(echoGain, minOf(ratio, 5.0))
                             }
-                            if (bargeStreak >= 2) {
-                                Log.i(TAG, "barge-in during playback rms=%.0f ref=%.0f gain=%.2f".format(rmsNow, ref, echoGain))
+                            val threshold = maxOf(echoGain * maxOf(ref, 150.0) * 1.25 + 500.0, 900.0)
+                            if (playbackFrames >= 3 && rmsNow > threshold) bargeStreak++ else bargeStreak = 0
+                            if (playbackFrames % 5 == 0) {
+                                Log.d(TAG, "playback echo rms=%.0f ref=%.0f gain=%.2f threshold=%.0f".format(
+                                    rmsNow, ref, echoGain, threshold))
+                            }
+                            if (bargeStreak >= 3) {
+                                Log.i(TAG, "barge-in during playback rms=%.0f ref=%.0f gain=%.2f threshold=%.0f".format(
+                                    rmsNow, ref, echoGain, threshold))
                                 stopReplyPlayback()
                                 // Only frames from this moment are sent: echo-suppressed
                                 // frames were never accumulated in preRoll, so the
