@@ -136,3 +136,4 @@
 | [docs/72-workspace-session-join-fix.md](docs/72-workspace-session-join-fix.md) | 手表新建会话只传 cwd 未进工作区导致 DSH 看不到；改为解析 workspaceId 创建，并恢复「清理磁盘空间」可见会话 |
 | [docs/73-perf-and-bug-audit.md](docs/73-perf-and-bug-audit.md) | 工作区可见性复核、未知工作区 400 拒绝、网关多地址监听、端点自动回退、旧 socket 回调守卫、PSS/CPU/崩溃检查 |
 | [docs/74-public-network-wss-frp.md](docs/74-public-network-wss-frp.md) | 公网连接：阿里云 ECS + FRP + 自签证书指纹 pin + Bearer 鉴权 + 一次性配对码（WSS 控制面/语音端点） |
+| [docs/75-server-hub-relay.md](docs/75-server-hub-relay.md) | 公网改为 ECS Hub 服务器中转（不再用 FRP）：出站 WSS 桥接、Hub 鉴权/配对、真机语音验收 |

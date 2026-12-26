@@ -1,0 +1,14 @@
+[Unit]
+Description=WatchAgent public hub (outbound WSS relay)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/watchagent-hub
+ExecStart=/usr/bin/python3 /root/watchagent-hub/watch_hub.py --host 0.0.0.0 --agent-port 10020 --voice-port 10021 --tls-cert /root/watchagent-public/agent-cert.pem --tls-key /root/watchagent-public/agent-key.pem --auth-token-file /root/watchagent-hub/auth-token.txt
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

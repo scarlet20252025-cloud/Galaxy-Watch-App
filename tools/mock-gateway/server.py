@@ -40,6 +40,7 @@ from dsh_bridge import DshBridge
 from dsh_voice import DshVoiceLoop
 from voice_agent import VoiceAgent
 from sherpa_asr import SenseVoiceAsr
+from ws_wire import WsClient
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -838,6 +839,56 @@ async def read_frame(reader):
     return opcode, payload
 
 
+async def _pump_ws(src, dst):
+    """Forward text/binary frames from one WS endpoint to another."""
+    while True:
+        opcode, payload = await src.recv()
+        if opcode == 0x8:
+            return
+        if opcode == 0x1:
+            await dst.send_text(payload.decode("utf-8", errors="replace"))
+        elif opcode == 0x2:
+            await dst.send_binary(payload)
+
+
+async def run_hub_bridge(hub_url, channel, local_url, token, ssl_ctx):
+    """Outbound-only bridge: public hub backend <-> this server's local WS endpoint.
+
+    Keeps the hub backend connection alive independently of the watch; it
+    reconnects both legs with a short backoff when either side drops.
+    """
+    suffix = "/ws/agent-backend" if channel == "agent" else "/ws/voice-backend"
+    backend_url = hub_url.rstrip("/") + suffix
+    while True:
+        hub = None
+        local = None
+        try:
+            hub = await WsClient.connect(backend_url, token, ssl_ctx)
+            log("hub bridge: backend connected", backend_url)
+            local = await WsClient.connect(local_url, token, ssl_ctx)
+            log("hub bridge: local connected", local_url)
+            tasks = [
+                asyncio.create_task(_pump_ws(hub, local)),
+                asyncio.create_task(_pump_ws(local, hub)),
+            ]
+            done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
+            for t in done:
+                try:
+                    t.result()
+                except Exception as e:
+                    log("hub bridge pump ended:", e)
+        except Exception as e:
+            log("hub bridge error:", e)
+        finally:
+            if local is not None:
+                await local.close()
+            if hub is not None:
+                await hub.close()
+        await asyncio.sleep(2.0)
+
+
 def make_handler(gateway):
     async def send_http(writer, status, body_obj):
         body = json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
@@ -996,6 +1047,10 @@ async def main():
     ap.add_argument("--auth-token-file", default=os.environ.get("WATCH_AUTH_TOKEN_FILE", ""))
     ap.add_argument("--pair-code", default=os.environ.get("WATCH_PAIR_CODE", ""),
                     help="6-digit one-time pairing code; random when omitted and auth is enabled")
+    ap.add_argument("--hub-url", default=os.environ.get("WATCH_HUB_URL", ""),
+                    help="public WatchAgent hub base URL, e.g. wss://39.108.93.52:10020; enables outbound bridge (no frp)")
+    ap.add_argument("--hub-channel", choices=["agent", "voice"], default=os.environ.get("WATCH_HUB_CHANNEL", "agent"),
+                    help="which hub channel this server bridges: agent (control) or voice")
     args = ap.parse_args()
     if args.tts_backend == "qwen" and not args.coopanion_runtime:
         ap.error("--tts-backend qwen requires --coopanion-runtime or COOPANION_TTS_RUNTIME")
@@ -1077,6 +1132,18 @@ async def main():
     if not servers:
         raise RuntimeError("could not bind any gateway address")
     dsh_task = asyncio.create_task(gateway.dsh.run()) if gateway.dsh is not None else None
+    bridge_task = None
+    if args.hub_url:
+        if not auth_token:
+            log("hub bridge: not starting (no auth token configured)")
+        else:
+            local_scheme = "wss" if ssl_ctx else "ws"
+            local_path = "/ws/agent" if args.hub_channel == "agent" else "/ws/voice"
+            local_url = f"{local_scheme}://127.0.0.1:{args.port}{local_path}"
+            bridge_ssl = ssl.create_default_context(cafile=args.tls_cert) if ssl_ctx else None
+            log("hub bridge: enabled ->", args.hub_url, "channel=", args.hub_channel)
+            bridge_task = asyncio.create_task(
+                run_hub_bridge(args.hub_url, args.hub_channel, local_url, auth_token, bridge_ssl))
     await asyncio.gather(*(srv.serve_forever() for srv in servers))
 
 
