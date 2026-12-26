@@ -23,6 +23,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -910,11 +915,11 @@ private fun HomeScreen(
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xFF0E2A3B))
-                        .border(1.dp, Accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Brush.linearGradient(listOf(Color(0xFF122B3D), Color(0xFF0B1722))))
+                        .border(1.dp, Accent.copy(alpha = 0.42f), RoundedCornerShape(24.dp))
                         .clickable(onClick = onQuickVoice)
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
@@ -930,8 +935,8 @@ private fun HomeScreen(
                         val runningCount = sessions.count { it.state == RunState.WORKING || it.state == RunState.WAITING_APPROVAL }
                         val voiceHint = when {
                             pendingCount > 0 -> "$pendingCount 项待审批 · 说“允许”"
-                            runningCount > 0 -> "$runningCount 个任务运行中 · 可语音切换"
-                            else -> "可操作会话 · 审批 · 设置"
+                            runningCount > 0 -> "$runningCount 个任务运行中"
+                            else -> "语音控制 · 审批 · 设置"
                         }
                         Text(voiceHint, color = TextSecondary, fontSize = 10.sp)
                     }
@@ -1267,14 +1272,17 @@ private fun SessionDetailScreen(
         if (scrollToLatestTick > 0) {
             follow = true
             withFrameNanos { }
-            val last = listState.layoutInfo.totalItemsCount - 1
-            if (last >= 0) runCatching { listState.scrollToItem(last) }
+            val count = listState.layoutInfo.totalItemsCount
+            if (count > 1) runCatching { listState.scrollToItem(count - 1) }
         }
     }
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(session.id) {
         snapshotFlow { listState.layoutInfo.totalItemsCount }.collect { count ->
-            if (count > 0 && follow) runCatching { listState.scrollToItem(count - 1) }
+            // Never scroll a title-only/empty conversation: scrollToItem(0)
+            // ignores the top contentPadding and drags the title under the
+            // floating header buttons.
+            if (count > 1 && follow) runCatching { listState.scrollToItem(count - 1) }
         }
     }
     LaunchedEffect(dragged) {
@@ -1283,8 +1291,8 @@ private fun SessionDetailScreen(
     LaunchedEffect(ordered.size, ordered.lastOrNull()?.id, session.steps.size, session.activity) {
         if (follow) {
             withFrameNanos { }
-            val last = listState.layoutInfo.totalItemsCount - 1
-            if (last >= 0) runCatching { listState.scrollToItem(last) }
+            val count = listState.layoutInfo.totalItemsCount
+            if (count > 1) runCatching { listState.scrollToItem(count - 1) }
         }
     }
     val shortStatus = when {
@@ -1988,13 +1996,31 @@ private fun SessionSettingsScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    var showModels by remember(session.id) { mutableStateOf(false) }
-    var pickedModel by remember(session.id) { mutableStateOf<Triple<String, String, List<String>>?>(null) }
+    var openProvider by remember(session.id) { mutableStateOf<String?>(null) }
+    var pendingModelKey by remember(session.id) { mutableStateOf<String?>(null) }
     var copied by remember { mutableStateOf(false) }
     var renaming by remember(session.id) { mutableStateOf(false) }
     var titleDraft by remember(session.id) { mutableStateOf(session.title) }
-    LaunchedEffect(connected) { if (connected) onRequestModels() }
+    var requestedModels by remember(session.id) { mutableStateOf(false) }
+    LaunchedEffect(connected) {
+        if (connected) {
+            requestedModels = true
+            onRequestModels()
+        }
+    }
     val working = session.state == RunState.WORKING || session.state == RunState.WAITING_APPROVAL
+    val currentGroup = models.firstOrNull { it.provider == session.provider }
+    val currentModel = currentGroup?.models?.firstOrNull { it.id == session.model }
+    val curModelName = currentModel?.name?.ifBlank { currentModel.id }
+        ?: session.model.ifBlank { "跟随电脑端默认" }
+    val curProviderLabel = currentGroup?.name?.ifBlank { currentGroup.provider } ?: session.provider
+    val activeProvider = openProvider ?: session.provider.ifBlank { models.firstOrNull()?.provider ?: "" }
+    val orderedGroups = remember(models, session.provider) {
+        models.sortedWith(
+            compareByDescending<com.scarlet.watchagent.model.ModelGroup> { it.provider == session.provider }
+                .thenBy { it.name.lowercase() },
+        )
+    }
     val stateList = rememberScalingLazyListState()
     Box(Modifier.fillMaxSize()) {
         ScalingLazyColumn(
@@ -2002,252 +2028,425 @@ private fun SessionSettingsScreen(
             modifier = Modifier.fillMaxSize(),
             autoCentering = null,
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(top = 0.dp, bottom = 34.dp, start = 20.dp, end = 20.dp),
+            contentPadding = PaddingValues(top = 0.dp, bottom = 42.dp, start = 20.dp, end = 20.dp),
         ) {
-            item { Spacer(Modifier.height(30.dp)) }
+            item { Spacer(Modifier.height(22.dp)) }
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RoundIconButton("back", "返回会话", onBack, modifier = Modifier.size(38.dp))
+                    RoundIconButton("back", "返回会话", onBack, modifier = Modifier.size(44.dp))
                     Text(
                         "会话设置", color = TextPrimary, fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f),
+                        fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp,
+                        textAlign = TextAlign.Center, modifier = Modifier.weight(1f),
                     )
-                    RoundIconButton("mic", "说句话", onQuickVoice, modifier = Modifier.size(38.dp))
+                    RoundIconButton("mic", "说句话", onQuickVoice, modifier = Modifier.size(44.dp))
                 }
             }
+            // Title + compact context tags (single line keeps the current-model
+            // hero on the first screen without scrolling).
             item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(20.dp))
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                ) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 0.dp)) {
                     Text(
-                        session.title, color = TextPrimary, fontSize = 15.sp, lineHeight = 20.sp,
-                        fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        session.title, color = TextPrimary, fontSize = 15.sp, lineHeight = 19.sp,
+                        fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        "工作区 · ${session.workspace.ifBlank { "未分组" }}",
-                        color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    val cur = buildString {
-                        append(session.model.ifBlank { "默认模型" })
-                        if (session.effort.isNotBlank()) append(" · ").append(effortLabel(session.effort))
-                        if (session.provider.isNotBlank()) append("  (").append(session.provider).append(")")
-                    }
-                    Text(cur, color = TextMuted, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            if (!showModels) {
-                item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                            .background(CardBg).border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(18.dp))
-                            .clickable(enabled = connected) { showModels = true; onRequestModels() }
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.weight(1f)) {
-                                Text("模型与思考强度", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                Text(
-                                    if (connected) "点按切换本会话使用的电脑端模型" else "未连接，无法切换",
-                                    color = TextSecondary, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp),
-                                )
-                            }
-                            GlyphIcon("send", if (connected) Accent else TextMuted, Modifier.size(14.dp), "切换")
-                        }
-                    }
-                }
-            } else if (pickedModel == null) {
-                item {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("选择模型", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        Text("点按返回", color = TextMuted, fontSize = 10.sp,
-                            modifier = Modifier.clickable { showModels = false })
+                        TagChip(session.workspace.ifBlank { "未分组" }, Accent, WatchColors.AccentDim)
+                        TagChip(session.state.label, stateColor(session.state), stateColor(session.state).copy(alpha = 0.16f))
                     }
                 }
-                if (models.isEmpty()) {
-                    item {
+            }
+            // Current model hero — unmistakable at a glance.
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+                        .background(Brush.linearGradient(listOf(Color(0xFF13222F), Color(0xFF0E1720))))
+                        .border(1.dp, WatchColors.Accent.copy(alpha = 0.30f), RoundedCornerShape(22.dp))
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(if (connected) Green else TextMuted))
+                        Spacer(Modifier.width(5.dp))
                         Text(
-                            if (connected) "正在获取模型列表…" else "电脑未连接，无法获取模型列表",
-                            color = TextMuted, fontSize = 12.sp, textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            "当前模型", color = Accent, fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp,
+                            modifier = Modifier.weight(1f),
                         )
-                    }
-                }
-                models.forEach { group ->
-                    item {
-                        Text(
-                            group.name.ifBlank { group.provider },
-                            color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.fillMaxWidth().padding(start = 6.dp, top = 2.dp),
-                        )
-                    }
-                    group.models.forEach { m ->
-                        item {
-                            val current = (session.provider == group.provider && session.model == m.id)
-                            Column(
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                                    .background(if (current) Color(0xFF143A4E) else CardBg)
-                                    .border(1.dp, if (current) Accent.copy(alpha = 0.5f) else WatchColors.SurfaceBorder, RoundedCornerShape(16.dp))
-                                    .clickable {
-                                        if (m.efforts.isEmpty()) {
-                                            onSetModel(group.provider, m.id, "")
-                                            showModels = false
-                                        } else {
-                                            pickedModel = Triple(group.provider, m.id, m.efforts)
-                                        }
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                            ) {
-                                Text(
-                                    m.name.ifBlank { m.id }, color = if (current) Accent else TextPrimary,
-                                    fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    group.name + if (m.efforts.isNotEmpty()) " · 可选强度" else "",
-                                    color = TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                        if (session.effort.isNotBlank()) {
+                            Text(
+                                "思考 · ${effortLabel(session.effort)}", color = Amber,
+                                fontSize = 10.sp, fontWeight = FontWeight.Medium,
+                            )
                         }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        curModelName, color = TextPrimary, fontSize = 15.sp, lineHeight = 18.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        curProviderLabel.ifBlank { "电脑端模型" },
+                        color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            // Model picker — always visible, current provider expanded first.
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("切换模型", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    if (models.isNotEmpty()) {
+                        Text("${models.sumOf { it.models.size }} 个", color = TextMuted, fontSize = 10.sp)
+                    }
+                }
+            }
+            if (models.isEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(CardBg)
+                            .border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(18.dp))
+                            .clickable(enabled = connected) { onRequestModels() }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        Text(
+                            when {
+                                !connected -> "未连接电脑"
+                                requestedModels -> "正在读取模型列表…"
+                                else -> "轻点加载模型列表"
+                            },
+                            color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                        )
+                        Text("轻点重试 · 由 DSH 提供", color = TextMuted, fontSize = 10.sp, modifier = Modifier.padding(top = 2.dp))
                     }
                 }
             } else {
-                val (provider, modelId, efforts) = pickedModel!!
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("思考强度 · $modelId", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        Text("返回", color = TextMuted, fontSize = 10.sp,
-                            modifier = Modifier.clickable { pickedModel = null })
+                orderedGroups.forEach { group ->
+                    val isCurrentProvider = group.provider == session.provider
+                    val expanded = group.provider == activeProvider
+                    item(key = "provider:${group.provider}") {
+                        ProviderHeaderRow(
+                            title = group.name.ifBlank { group.provider },
+                            count = group.models.size,
+                            currentProvider = isCurrentProvider,
+                            expanded = expanded,
+                            onClick = { openProvider = if (expanded) null else group.provider },
+                        )
                     }
-                }
-                if (efforts.isEmpty()) {
-                    item {
-                        Text("该模型无需设置强度，点按上方模型即可直接切换。", color = TextMuted, fontSize = 11.sp)
-                    }
-                }
-                efforts.forEach { e ->
-                    item {
-                        val current = (session.provider == provider && session.model == modelId && session.effort == e)
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                                .background(if (current) Color(0xFF143A4E) else CardBg)
-                                .border(1.dp, if (current) Accent.copy(alpha = 0.5f) else WatchColors.SurfaceBorder, RoundedCornerShape(16.dp))
-                                .clickable {
-                                    onSetModel(provider, modelId, e)
-                                    pickedModel = null
-                                    showModels = false
+                    if (expanded) {
+                        group.models.forEach { m ->
+                            val key = "${group.provider}::${m.id}"
+                            val selected = group.provider == session.provider && m.id == session.model
+                            val pending = pendingModelKey == key
+                            val showEfforts = m.efforts.isNotEmpty() && ((selected && pendingModelKey == null) || pending)
+                            item(key = "model:$key") {
+                                ModelPickerRow(
+                                    name = m.name.ifBlank { m.id },
+                                    selected = selected,
+                                    pending = pending,
+                                    hasEfforts = m.efforts.isNotEmpty(),
+                                    onClick = {
+                                        if (m.efforts.isEmpty()) {
+                                            pendingModelKey = null
+                                            onSetModel(group.provider, m.id, "")
+                                        } else if (pending) {
+                                            pendingModelKey = null
+                                        } else if (m.efforts.size == 1) {
+                                            pendingModelKey = null
+                                            onSetModel(group.provider, m.id, m.efforts.first())
+                                        } else {
+                                            pendingModelKey = key
+                                        }
+                                    },
+                                )
+                            }
+                            if (showEfforts) {
+                                item(key = "effort:$key") {
+                                    Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, bottom = 2.dp)) {
+                                        Text(
+                                            if (pending) "选择思考强度即切换" else "思考强度",
+                                            color = TextMuted, fontSize = 10.sp,
+                                            modifier = Modifier.padding(start = 4.dp, bottom = 4.dp),
+                                        )
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            m.efforts.chunked(3).forEach { rowEfforts ->
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    rowEfforts.forEach { e ->
+                                                        EffortChip(
+                                                            label = effortLabel(e),
+                                                            selected = selected && session.effort == e,
+                                                            modifier = Modifier.weight(1f),
+                                                        ) {
+                                                            onSetModel(group.provider, m.id, e)
+                                                            pendingModelKey = null
+                                                        }
+                                                    }
+                                                    repeat(3 - rowEfforts.size) { Spacer(Modifier.weight(1f)) }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                effortLabel(e), color = if (current) Accent else TextPrimary,
-                                fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f),
-                            )
-                            if (current) Text("当前", color = Accent, fontSize = 10.sp)
+                            }
                         }
                     }
                 }
             }
+            // Session management
+            item {
+                Text(
+                    "会话管理", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp, bottom = 2.dp),
+                )
+            }
             if (working) {
                 item {
-                    PillButton("停止生成", WatchColors.SurfaceRaised, Modifier.fillMaxWidth().height(44.dp), textColor = Danger) {
+                    PillButton("停止生成", Danger.copy(alpha = 0.18f), Modifier.fillMaxWidth().height(46.dp), textColor = Danger) {
                         onStopSession()
                     }
                 }
             }
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(18.dp))
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                ) {
-                    if (!renaming) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                titleDraft = session.title
-                                renaming = true
-                            },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("重命名会话", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                Text(session.title, color = TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            GlyphIcon("send", Accent, Modifier.size(13.dp), "重命名")
+            if (!renaming) {
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(CardBg)
+                            .border(1.dp, WatchColors.SurfaceBorder.copy(alpha = 0.7f), RoundedCornerShape(18.dp)),
+                    ) {
+                        ActionRow("edit", "重命名", session.title.take(20)) { titleDraft = session.title; renaming = true }
+                        RowDivider()
+                        ActionRow(
+                            if (session.pinned) "down" else "send",
+                            if (session.pinned) "取消置顶" else "置顶到首页",
+                            if (session.pinned) "已置顶" else null,
+                        ) { onSetPinned(!session.pinned) }
+                        RowDivider()
+                        ActionRow(
+                            if (session.archived) "up" else "down",
+                            if (session.archived) "恢复归档" else "归档会话",
+                            if (session.archived) "已归档" else null,
+                        ) { onSetArchived(!session.archived) }
+                        RowDivider()
+                        ActionRow("copy", if (copied) "已复制会话 ID" else "复制会话 ID", null) {
+                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("session_id", session.id))
+                            copied = true
                         }
-                    } else {
-                        Text("新的会话标题", color = TextSecondary, fontSize = 11.sp)
-                        Spacer(Modifier.height(4.dp))
+                        RowDivider()
+                        ActionRow("gear", "连接与配对设置", null) { onOpenGlobalSettings() }
+                    }
+                }
+            } else {
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(CardBg)
+                            .border(1.dp, WatchColors.Accent.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                    ) {
+                        Text("重命名会话", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(6.dp))
                         BasicTextField(
                             value = titleDraft,
                             onValueChange = { titleDraft = it },
-                            modifier = Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xFF0A1824))
-                                .border(1.dp, Accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                                .padding(horizontal = 9.dp, vertical = 7.dp),
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .background(WatchColors.Background)
+                                .border(1.dp, WatchColors.Accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
                             singleLine = true,
-                            textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp),
-                            cursorBrush = SolidColor(Accent),
+                            textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
+                            cursorBrush = SolidColor(WatchColors.Accent),
                         )
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            PillButton("保存", Accent, Modifier.weight(1f).height(38.dp)) {
+                            PillButton("保存", Accent, Modifier.weight(1f).height(42.dp)) {
                                 val t = titleDraft.trim()
                                 if (t.isNotEmpty()) onRename(t)
                                 renaming = false
                             }
-                            PillButton("取消", WatchColors.SurfaceRaised, Modifier.weight(1f).height(38.dp), textColor = TextPrimary) {
+                            PillButton("取消", WatchColors.SurfaceRaised, Modifier.weight(1f).height(42.dp), textColor = TextPrimary) {
                                 renaming = false
                             }
                         }
                     }
                 }
             }
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PillButton(if (session.pinned) "取消置顶" else "置顶", WatchColors.SurfaceRaised, Modifier.weight(1f).height(44.dp), textColor = if (session.pinned) Accent else TextPrimary) {
-                        onSetPinned(!session.pinned)
-                    }
-                    PillButton(if (session.archived) "恢复归档" else "归档", WatchColors.SurfaceRaised, Modifier.weight(1f).height(44.dp), textColor = if (session.archived) Accent else TextPrimary) {
-                        onSetArchived(!session.archived)
-                    }
-                }
-            }
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PillButton(if (copied) "已复制" else "复制会话 ID", WatchColors.SurfaceRaised, Modifier.weight(1f).height(44.dp), textColor = TextPrimary) {
-                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("session_id", session.id))
-                        copied = true
-                    }
-                    PillButton("连接设置", WatchColors.SurfaceRaised, Modifier.weight(1f).height(44.dp), textColor = TextPrimary) {
-                        onOpenGlobalSettings()
-                    }
-                }
-            }
+            item { Spacer(Modifier.height(12.dp)) }
         }
         TimeText(Modifier.align(Alignment.TopCenter))
+    }
+}
+
+@Composable
+private fun TagChip(text: String, tint: Color, background: Color) {
+    Box(
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(background)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        Text(text, color = tint, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+@Composable
+private fun RowDivider() {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(1.dp).background(WatchColors.SurfaceBorder.copy(alpha = 0.45f)))
+}
+
+@Composable
+private fun ProviderHeaderRow(
+    title: String,
+    count: Int,
+    currentProvider: Boolean,
+    expanded: Boolean,
+    onClick: () -> Unit,
+) {
+    val bg by animateColorAsState(
+        if (currentProvider) Color(0xFF102C3C) else CardBg,
+        animationSpec = tween(180), label = "providerBg",
+    )
+    val borderColor by animateColorAsState(
+        if (expanded) WatchColors.Accent.copy(alpha = 0.55f) else WatchColors.SurfaceBorder.copy(alpha = 0.7f),
+        animationSpec = tween(180), label = "providerBorder",
+    )
+    val angle by animateFloatAsState(if (expanded) 180f else 0f, tween(200), label = "providerChevron")
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(16.dp))
+            .background(bg).border(1.dp, borderColor, RoundedCornerShape(16.dp))
+            .clickable { onClick() }.padding(horizontal = 13.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    title, color = if (currentProvider) Accent else TextPrimary,
+                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                if (currentProvider) {
+                    Spacer(Modifier.width(6.dp))
+                    TagChip("当前", Accent, WatchColors.AccentDim)
+                }
+            }
+            Text("$count 个模型", color = TextMuted, fontSize = 10.sp, modifier = Modifier.padding(top = 1.dp))
+        }
+        GlyphIcon("down", if (expanded) Accent else TextMuted, Modifier.size(14.dp).rotate(angle), if (expanded) "收起" else "展开")
+    }
+}
+
+@Composable
+private fun ModelPickerRow(
+    name: String,
+    selected: Boolean,
+    pending: Boolean,
+    hasEfforts: Boolean,
+    onClick: () -> Unit,
+) {
+    val bg by animateColorAsState(
+        when {
+            selected -> Color(0xFF123044)
+            pending -> Color(0xFF122430)
+            else -> CardBg.copy(alpha = 0.72f)
+        },
+        animationSpec = tween(180), label = "modelRowBg",
+    )
+    val borderColor by animateColorAsState(
+        when {
+            selected -> Accent.copy(alpha = 0.65f)
+            pending -> Accent.copy(alpha = 0.45f)
+            else -> WatchColors.SurfaceBorder.copy(alpha = 0.55f)
+        },
+        animationSpec = tween(180), label = "modelRowBorder",
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 8.dp)
+            .clip(RoundedCornerShape(16.dp)).background(bg).border(1.dp, borderColor, RoundedCornerShape(16.dp))
+            .clickable { onClick() }.padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.width(4.dp).height(28.dp).clip(RoundedCornerShape(2.dp))
+                .background(if (selected) Accent else if (pending) Accent.copy(alpha = 0.6f) else Color.Transparent),
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                name, color = if (selected || pending) TextPrimary else TextPrimary.copy(alpha = 0.92f),
+                fontSize = 13.sp, lineHeight = 16.sp,
+                fontWeight = if (selected || pending) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                when {
+                    selected -> "当前使用" + if (hasEfforts) " · 点按调整强度" else ""
+                    pending -> "点选下方思考强度后切换"
+                    hasEfforts -> "可选思考强度"
+                    else -> "无强度选项 · 点按切换"
+                },
+                color = if (selected) Accent else TextMuted, fontSize = 10.sp,
+                modifier = Modifier.padding(top = 1.dp),
+            )
+        }
+        if (selected) {
+            Box(Modifier.size(22.dp).clip(CircleShape).background(Accent), contentAlignment = Alignment.Center) {
+                GlyphIcon("check", Color(0xFF04141C), Modifier.size(12.dp), "当前模型")
+            }
+        } else if (pending) {
+            Box(Modifier.size(22.dp).clip(CircleShape).background(Accent.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                GlyphIcon("down", Accent, Modifier.size(11.dp), null)
+            }
+        }
+    }
+}
+
+@Composable
+private fun EffortChip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (selected) Accent else WatchColors.SurfaceRaised, tween(180), label = "effortBg")
+    val fg by animateColorAsState(if (selected) Color(0xFF04141C) else TextPrimary, tween(180), label = "effortFg")
+    Box(
+        modifier = modifier.height(42.dp).clip(RoundedCornerShape(50)).background(bg)
+            .border(1.dp, if (selected) Color.Transparent else WatchColors.SurfaceBorder, RoundedCornerShape(50))
+            .clickable { onClick() }.padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = fg, fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
+    }
+}
+
+@Composable
+private fun ActionRow(glyph: String, title: String, subtitle: String?, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(26.dp).clip(CircleShape).background(WatchColors.SurfaceRaised),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlyphIcon(glyph, Accent, Modifier.size(13.dp), null)
+        }
+        Spacer(Modifier.width(9.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!subtitle.isNullOrBlank()) {
+                Text(subtitle, color = TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+            }
+        }
+        GlyphIcon("back", TextMuted.copy(alpha = 0.65f), Modifier.size(11.dp).rotate(180f), null)
     }
 }
 
@@ -2303,22 +2502,23 @@ private fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RoundIconButton("back", "返回", onBack, modifier = Modifier.size(38.dp))
+                    RoundIconButton("back", "返回", onBack, modifier = Modifier.size(44.dp))
                     Text(
-                        "设置", color = TextPrimary, fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f),
+                        "设置", color = TextPrimary, fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp,
+                        textAlign = TextAlign.Center, modifier = Modifier.weight(1f),
                     )
                     RoundIconButton(
                         "add", "新建会话", onCreateSession,
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier.size(44.dp),
                         enabled = capabilities.supports("session.create"),
                     )
                 }
             }
+            item { SectionLabel("连接状态") }
             item {
                 Column(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
                         .background(CardBg).border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(20.dp))
                         .padding(horizontal = 14.dp, vertical = 11.dp),
                 ) {
@@ -2359,10 +2559,11 @@ private fun SettingsScreen(
                     PillButton("新会话", WatchColors.SurfaceRaised, Modifier.weight(1f).height(44.dp), textColor = TextPrimary) { onCreateSession() }
                 }
             }
+            item { SectionLabel("连接通道") }
             item {
                 Column(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(18.dp)),
+                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder.copy(alpha = 0.7f), RoundedCornerShape(18.dp)),
                 ) {
                     SettingsRow("公网 · 阿里云 WSS", "wss://39.108.93.52:10020/ws/agent") { onUseEndpoint(AgentStore.DEFAULT_ENDPOINT) }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(WatchColors.SurfaceBorder.copy(alpha = 0.5f)))
@@ -2371,13 +2572,14 @@ private fun SettingsScreen(
                     SettingsRow("本机反向 · ADB", "wss://127.0.0.1:8765/ws/agent") { onUseEndpoint(AgentStore.ADB_ENDPOINT) }
                 }
             }
+            item { SectionLabel("公网配对") }
             item {
                 Column(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(18.dp))
+                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
                         .padding(horizontal = 14.dp, vertical = 11.dp),
                 ) {
-                    Text("公网配对", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text("配对码", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     Text(
                         if (authToken.isNotBlank()) "访问令牌已配置" else "访问令牌未配置 · 输入网关日志里的 6 位配对码",
                         color = if (authToken.isNotBlank()) Green else Amber, fontSize = 10.sp,
@@ -2412,13 +2614,14 @@ private fun SettingsScreen(
                     }
                 }
             }
+            item { SectionLabel("语音通道") }
             item {
                 Column(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(18.dp)),
+                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder.copy(alpha = 0.7f), RoundedCornerShape(18.dp)),
                 ) {
                     Text(
-                        "语音通道 · $voiceEndpoint",
+                        "当前 · $voiceEndpoint",
                         color = TextSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     )
@@ -2431,6 +2634,7 @@ private fun SettingsScreen(
                     }
                 }
             }
+            item { SectionLabel("语音唤醒") }
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth()
@@ -2454,10 +2658,11 @@ private fun SettingsScreen(
                     )
                 }
             }
+            item { SectionLabel("诊断") }
             item {
                 Column(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(18.dp))
+                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
                         .padding(horizontal = 14.dp, vertical = 11.dp),
                 ) {
                     Text("控制面能力", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
@@ -2500,6 +2705,14 @@ private fun SettingsScreen(
 }
 
 @Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text, color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.8.sp, modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 4.dp, bottom = 0.dp),
+    )
+}
+
+@Composable
 private fun SettingsRow(title: String, subtitle: String, onClick: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
@@ -2518,14 +2731,22 @@ private fun PillButton(
     textColor: Color = Color(0xFF061117),
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.94f else 1f, tween(120), label = "pillScale")
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(22.dp))
             .background(color)
-            .clickable(onClick = onClick)
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(text, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }

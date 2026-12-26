@@ -44,7 +44,7 @@ fun watchMetrics(): WatchMetrics {
     fun sz(dp: Float): Float = dp * scale
     val button = max(sz(36f), 36f)
     // Larger, well-inset top buttons: easier to tap and not squeezed against the bezel.
-    val headerButton = max(sz(40f), 40f)
+    val headerButton = max(sz(44f), 44f)
     val radius = min(w, h) / 2f - 4f
     val headerHalf = headerButton + sz(52f) / 2f
     val headerTop = if (round) {

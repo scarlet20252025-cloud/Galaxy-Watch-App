@@ -138,3 +138,5 @@
 | [docs/74-public-network-wss-frp.md](docs/74-public-network-wss-frp.md) | 公网连接：阿里云 ECS + FRP + 自签证书指纹 pin + Bearer 鉴权 + 一次性配对码（WSS 控制面/语音端点） |
 | [docs/75-server-hub-relay.md](docs/75-server-hub-relay.md) | 公网改为 ECS Hub 服务器中转（不再用 FRP）：出站 WSS 桥接、Hub 鉴权/配对、真机语音验收 |
 | [docs/76-echo-gate-calibration.md](docs/76-echo-gate-calibration.md) | 修复语音助手被自己 TTS 回声打断：峰值保持 echoGain、1.25×ref+500 阈值、3 帧触发、真机复测 |
+| [docs/77-ui-redesign-research.md](docs/77-ui-redesign-research.md) | 设计调研：One UI Watch 9 / Apple HIG / M3 Expressive 原则、模型选择器对比、token 与五态 |
+| [docs/78-ui-redesign-obsidian.md](docs/78-ui-redesign-obsidian.md) | 墨海/Glacier 视觉重做、会话设置当前模型 Hero + 模型选择器 + 强度 chips 与截图 |
