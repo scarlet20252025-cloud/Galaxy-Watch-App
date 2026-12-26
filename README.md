@@ -148,3 +148,4 @@
 | [docs/84-ui-redesign-round7.md](docs/84-ui-redesign-round7.md) | 主动横幅移到底部避让语音卡；审批列表/详情加顶部 34dp 渐隐避免 TimeText 覆盖正文 |
 | [docs/85-ui-redesign-round8.md](docs/85-ui-redesign-round8.md) | 最近使用供应商置顶、乐观切换超时延到 8s；手表离线时清理测试会话与待办 |
 | [docs/86-ui-redesign-round9.md](docs/86-ui-redesign-round9.md) | 真机复验：审批详情顶部渐隐、首页三审批、VoiceOrb 墨海配色实拍 |
+| [docs/87-ui-redesign-round10.md](docs/87-ui-redesign-round10.md) | App 图标 launcher 实拍确认；目标完成度自查与主动横幅待办 |
