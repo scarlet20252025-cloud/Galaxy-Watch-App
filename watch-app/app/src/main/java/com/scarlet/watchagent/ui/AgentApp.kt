@@ -1423,9 +1423,10 @@ private fun SessionDetailScreen(
             if (ordered.isEmpty() && !hasLive) {
                 item {
                     Text(
-                        "暂无消息。在下方打字或点麦克风转文字；点顶部「助手」唤起全局语音助手。",
-                        color = TextMuted, fontSize = 12.sp, textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 16.dp),
+                        "暂无消息 · 点输入框或麦克风",
+                        color = TextMuted, fontSize = 11.sp, textAlign = TextAlign.Center,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp),
                     )
                 }
             }
@@ -1499,7 +1500,9 @@ private fun SessionDetailScreen(
         }
         // Persistent model/effort capsule just above the composer: one tap opens
         // the model picker. When approval is pending it becomes an amber approval
-        // capsule instead (only one auxiliary row at a time).
+        // capsule instead (only one auxiliary row at a time). Hidden on an empty
+        // session so it cannot collide with the empty-state hint.
+        if (ordered.isNotEmpty() || hasLive) {
         Row(
             modifier = Modifier.align(Alignment.BottomCenter)
                 .padding(bottom = m.composerHeight + composerExtra + 8.dp)
@@ -1535,6 +1538,7 @@ private fun SessionDetailScreen(
                 )
                 GlyphIcon("down", Accent, Modifier.size(10.dp), "切换模型")
             }
+        }
         }
         Box(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(m.composerHeight + composerExtra + 2.dp)

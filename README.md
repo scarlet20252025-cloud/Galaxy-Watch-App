@@ -142,3 +142,4 @@
 | [docs/78-ui-redesign-obsidian.md](docs/78-ui-redesign-obsidian.md) | 墨海/Glacier 视觉重做、会话设置当前模型 Hero + 模型选择器 + 强度 chips 与截图 |
 | [docs/79-ui-redesign-round2.md](docs/79-ui-redesign-round2.md) | UI 重做第二轮：页面转场、聊天模型胶囊、审批页重做、App 图标、短会话防遮挡 |
 | [docs/80-ui-redesign-round3.md](docs/80-ui-redesign-round3.md) | 设置页瘦身 + 关于与诊断页、模型搜索/乐观切换/触觉、VoiceOrb 换墨海配色 |
+| [docs/81-ui-redesign-round4.md](docs/81-ui-redesign-round4.md) | 空会话防遮挡：隐藏模型胶囊 + 单行空态提示 + padding 编译修复 |
