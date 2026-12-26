@@ -540,9 +540,11 @@ class Gateway:
                     if a != b:
                         break
                     common += 1
-                is_extension = (not last_text) or text.startswith(last_text) or (
-                    len(text) > len(last_text) and common >= max(1, len(last_text) - 1)
-                )
+                # Only a true prefix extension is sent immediately. If the suffix
+                # changed (ASR rewriting the last character while the sentence keeps
+                # growing), it must be stable for two polls too; otherwise the watch
+                # subtitle visibly flickers between competing characters.
+                is_extension = (not last_text) or text.startswith(last_text)
                 should_send = False
                 if is_extension:
                     should_send = True

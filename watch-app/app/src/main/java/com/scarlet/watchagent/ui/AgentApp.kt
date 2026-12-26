@@ -71,6 +71,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -82,11 +84,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.material.MaterialTheme
 import androidx.wear.compose.material.Text
 import androidx.wear.compose.material.TimeText
+import kotlin.math.abs
 import androidx.core.content.ContextCompat
 import com.scarlet.watchagent.data.MockData
 import com.scarlet.watchagent.model.AgentCapabilities
@@ -1262,7 +1266,7 @@ private fun SessionDetailScreen(
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(
                 top = m.headerTop + m.headerButton + 10.dp,
@@ -1339,7 +1343,10 @@ private fun SessionDetailScreen(
                     )
                 }
             }
-            items(count = ordered.size) { index -> MessageBubble(ordered[index]) }
+            items(count = ordered.size, key = { index -> "msg-${ordered[index].id}" }) { index ->
+                val msg = ordered[index]
+                MessageBubble(msg, Modifier.edgeScale(listState, "msg-${msg.id}"))
+            }
             if (hasLive) item { LiveActivityCard(session) }
             item { Spacer(Modifier.height(1.dp)) }
         }
@@ -1625,8 +1632,30 @@ private fun QuickActionChip(
     }
 }
 
+/**
+ * Watch-face-like focus scaling: the message at the viewport center is full
+ * size/brightness; items toward the top/bottom edges shrink to ~0.78x and fade
+ * to ~0.38 alpha. Implemented in graphicsLayer so scrolling only invalidates
+ * layers (no per-frame recomposition of message content).
+ */
 @Composable
-private fun MessageBubble(message: ChatMessage) {
+private fun Modifier.edgeScale(listState: LazyListState, key: Any): Modifier =
+    this.graphicsLayer {
+        val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key } ?: return@graphicsLayer
+        val vp = listState.layoutInfo
+        val center = (vp.viewportStartOffset + vp.viewportEndOffset) / 2f
+        val half = ((vp.viewportEndOffset - vp.viewportStartOffset).coerceAtLeast(1)) / 2f
+        val itemCenter = info.offset + info.size / 2f
+        val t = (1f - abs(itemCenter - center) / half).coerceIn(0f, 1f)
+        val s = 0.78f + 0.22f * (t * t * (3f - 2f * t))
+        scaleX = s
+        scaleY = s
+        alpha = 0.38f + 0.62f * t
+        transformOrigin = TransformOrigin(0.5f, 0.5f)
+    }
+
+@Composable
+private fun MessageBubble(message: ChatMessage, modifier: Modifier = Modifier) {
     val isUser = message.role == MessageRole.USER
     val isSystem = message.role == MessageRole.SYSTEM
     val ctx = LocalContext.current
@@ -1655,36 +1684,38 @@ private fun MessageBubble(message: ChatMessage) {
     }
     val label = if (isUser) "你" else "Agent"
     val timeLabel = if (message.time.isNotBlank()) " · ${message.time}" else ""
+    val accent = if (isUser) Accent else Color(0xFF7FA8C4)
+    // Open, box-free message layout: the round screen itself is the frame.
+    // A tiny role dot replaces the old rectangular bubble background/border so
+    // the text can use the full circular chord; edgeScale (below) shrinks/fades
+    // items toward top & bottom like a watch-face wheel.
     Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
+        modifier = modifier.fillMaxWidth(),
     ) {
-        Text(
-            label + timeLabel,
-            color = if (isUser) TextSecondary else TextMuted,
-            fontSize = 10.sp,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-        )
-        if (message.text.isNotBlank()) {
-            Box(
-                modifier = Modifier
-                    .widthIn(max = 184.dp)
-                    .clip(RoundedCornerShape(if (isUser) 18.dp else 16.dp))
-                    .background(if (isUser) Color(0xFF143A4E) else CardBg)
-                    .border(
-                        1.dp,
-                        if (isUser) Accent.copy(alpha = 0.32f) else WatchColors.SurfaceBorder,
-                        RoundedCornerShape(if (isUser) 18.dp else 16.dp),
-                    )
-                    // DSH Watch-style message action: long-press copies the full
-                    // message text (watch keyboards are missing a reliable select-all).
-                    .pointerInput(message.id, message.text) {
-                        detectTapGestures(onLongPress = { copyMessage() })
-                    }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 200.dp)
+                .pointerInput(message.id, message.text) {
+                    detectTapGestures(onLongPress = { copyMessage() })
+                },
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(4.dp).clip(CircleShape).background(accent))
+                Spacer(Modifier.width(4.dp))
                 Text(
-                    message.text, color = TextPrimary, fontSize = 13.sp, lineHeight = 18.sp,
+                    label + timeLabel,
+                    color = accent,
+                    fontSize = 10.sp,
+                    fontWeight = if (isUser) FontWeight.Medium else FontWeight.Normal,
+                )
+            }
+            if (message.text.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    message.text,
+                    color = if (isUser) Color(0xFFEAF6FF) else TextPrimary,
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
                 )
             }
         }
@@ -1730,7 +1761,7 @@ private fun MessageBubble(message: ChatMessage) {
         }
         if (!isUser && message.text.isBlank()) {
             Box(
-                modifier = Modifier.widthIn(max = 184.dp)
+                modifier = Modifier.widthIn(max = 200.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(CardBg)
                     .border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(16.dp))

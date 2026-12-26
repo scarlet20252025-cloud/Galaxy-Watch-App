@@ -212,6 +212,16 @@ class AgentStore(useMockInitially: Boolean = true) {
     fun upsertMessage(seq: Long, message: ChatMessage) {
         if (seq > lastSeq) lastSeq = seq
         if (message.id.isBlank()) return
+        // When the real DSH user message arrives, drop the matching optimistic
+        // local echo (its id is a client UUID, not dsh-<sid>-<seq>) so the
+        // conversation doesn't show the same user message twice.
+        if (message.id.startsWith("dsh-") && message.role == MessageRole.USER) {
+            val dup = messages.firstOrNull {
+                it.sessionId == message.sessionId && it.role == MessageRole.USER &&
+                    !it.id.startsWith("dsh-") && it.text == message.text
+            }
+            if (dup != null) messages.remove(dup)
+        }
         val index = messages.indexOfFirst { it.id == message.id }
         if (index >= 0) messages[index] = message else messages.add(message)
         val sessionIndex = sessions.indexOfFirst { it.id == message.sessionId }
@@ -226,6 +236,10 @@ class AgentStore(useMockInitially: Boolean = true) {
     /** Optimistic local echo; the server echoes the same message id (client_msg_id). */
     fun addLocalMessage(id: String, sessionId: String, text: String) {
         val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+        // Keep the optimistic message at the bottom of the timeline. The old
+        // seq=0 default sorted before all real DSH messages (seq 3000+), so the
+        // just-sent text appeared above the viewport and looked "not refreshed".
+        val nextSeq = (messages.filter { it.sessionId == sessionId }.maxOfOrNull { it.seq } ?: 0L) + 1
         upsertMessage(
             0L,
             ChatMessage(
@@ -234,6 +248,7 @@ class AgentStore(useMockInitially: Boolean = true) {
                 text = text,
                 time = time,
                 sessionId = sessionId,
+                seq = nextSeq,
             ),
         )
     }

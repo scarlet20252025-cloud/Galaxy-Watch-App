@@ -422,10 +422,13 @@ class VoiceController(
                 "voice.partial" -> {
                     val partial = obj.optString("text").trim()
                     val current = lastTranscript.orEmpty()
-                    // Accept both extensions and server-confirmed corrections. The
-                    // server only sends a suffix correction after it is stable across
-                    // two polls, so this updates cleanly without flicker.
-                    if (partial.isNotEmpty() && partial != current) {
+                    // Accept extensions and server-confirmed same-or-larger corrections.
+                    // Ignore shorter partials during speech: they made the subtitle
+                    // jump backwards; the final voice.transcript is authoritative and
+                    // may correct everything at the end of the turn.
+                    val acceptPartial = partial.isNotEmpty() && partial != current &&
+                        (current.isEmpty() || partial.length >= current.length)
+                    if (acceptPartial) {
                         lastTranscript = partial
                         Log.i(TAG, "voice.partial: $partial")
                         post(
