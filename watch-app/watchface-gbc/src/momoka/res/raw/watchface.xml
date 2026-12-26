@@ -3,218 +3,201 @@
     <Metadata key="CLOCK_TYPE" value="DIGITAL" />
     <Metadata key="PREVIEW_TIME" value="10:25:00" />
 
-    <!-- Custom BitmapFonts for authentic hour vertical gradient + white outline & minute thick white outline -->
     <BitmapFonts>
         <BitmapFont name="gbc_hour_font">
-            <Character name="0" resource="hr_d0" width="46" height="98" />
-            <Character name="1" resource="hr_d1" width="46" height="98" />
-            <Character name="2" resource="hr_d2" width="46" height="98" />
-            <Character name="3" resource="hr_d3" width="46" height="98" />
-            <Character name="4" resource="hr_d4" width="46" height="98" />
-            <Character name="5" resource="hr_d5" width="46" height="98" />
-            <Character name="6" resource="hr_d6" width="46" height="98" />
-            <Character name="7" resource="hr_d7" width="46" height="98" />
-            <Character name="8" resource="hr_d8" width="46" height="98" />
-            <Character name="9" resource="hr_d9" width="46" height="98" />
+            <Character name="0" resource="hr_d0" width="44" height="124" />
+            <Character name="1" resource="hr_d1" width="44" height="124" />
+            <Character name="2" resource="hr_d2" width="44" height="124" />
+            <Character name="3" resource="hr_d3" width="44" height="124" />
+            <Character name="4" resource="hr_d4" width="44" height="124" />
+            <Character name="5" resource="hr_d5" width="44" height="124" />
+            <Character name="6" resource="hr_d6" width="44" height="124" />
+            <Character name="7" resource="hr_d7" width="44" height="124" />
+            <Character name="8" resource="hr_d8" width="44" height="124" />
+            <Character name="9" resource="hr_d9" width="44" height="124" />
         </BitmapFont>
         <BitmapFont name="gbc_min_font">
-            <Character name="0" resource="min_d0" width="46" height="98" />
-            <Character name="1" resource="min_d1" width="46" height="98" />
-            <Character name="2" resource="min_d2" width="46" height="98" />
-            <Character name="3" resource="min_d3" width="46" height="98" />
-            <Character name="4" resource="min_d4" width="46" height="98" />
-            <Character name="5" resource="min_d5" width="46" height="98" />
-            <Character name="6" resource="min_d6" width="46" height="98" />
-            <Character name="7" resource="min_d7" width="46" height="98" />
-            <Character name="8" resource="min_d8" width="46" height="98" />
-            <Character name="9" resource="min_d9" width="46" height="98" />
+            <Character name="0" resource="min_d0" width="44" height="124" />
+            <Character name="1" resource="min_d1" width="44" height="124" />
+            <Character name="2" resource="min_d2" width="44" height="124" />
+            <Character name="3" resource="min_d3" width="44" height="124" />
+            <Character name="4" resource="min_d4" width="44" height="124" />
+            <Character name="5" resource="min_d5" width="44" height="124" />
+            <Character name="6" resource="min_d6" width="44" height="124" />
+            <Character name="7" resource="min_d7" width="44" height="124" />
+            <Character name="8" resource="min_d8" width="44" height="124" />
+            <Character name="9" resource="min_d9" width="44" height="124" />
         </BitmapFont>
     </BitmapFonts>
 
     <Scene backgroundColor="#FF000000">
 
-        <!-- Interactive Full-Color Layer (hidden in Ambient/AOD mode) -->
+        <!-- Interactive Full-Color Watchface (upright 12-o'clock aligned) -->
         <Group x="0" y="0" width="450" height="450" name="interactive_root" alpha="255">
             <Variant mode="AMBIENT" target="alpha" value="0" />
 
-            <!-- Layer 1: Background stripes, geometric accents, GBC typography -->
+            <!-- Layer 1: Background stripes, geometric pattern, sawtooth teeth, GBC typography -->
             <PartImage x="0" y="0" width="450" height="450">
                 <Image resource="bg_layer" />
             </PartImage>
 
-            <!-- Layer 2: Character Illustration + Drop Shadow -->
+            <!-- Layer 2: Character Illustration with Soft Silhouette Drop Shadow -->
             <PartImage x="0" y="0" width="450" height="450">
                 <Image resource="char_layer" />
             </PartImage>
 
-            <!-- Layer 3: Dynamic Stacked Time HH / MM (MM overlaps HH bottom with white outline, in front of character edges) -->
-            <Group x="0" y="0" width="450" height="450" pivotX="0.5" pivotY="0.5" angle="11.5" name="tilted_clock">
-                <PartText x="106" y="42" width="100" height="98">
-                    <Text align="START">
-                        <BitmapFont family="gbc_hour_font" size="98">
-                            <Template><![CDATA[%s]]><Parameter expression="[HOUR_0_23_Z]" /></Template>
-                        </BitmapFont>
-                    </Text>
-                </PartText>
-                <PartText x="60" y="122" width="100" height="98">
-                    <Text align="START">
-                        <BitmapFont family="gbc_min_font" size="98">
-                            <Template><![CDATA[%s]]><Parameter expression="[MINUTE_Z]" /></Template>
-                        </BitmapFont>
-                    </Text>
-                </PartText>
-            </Group>
+            <!-- Layer 3: Dynamic Stacked Clock HH (gradient + white outline) & MM (overlapping HH bottom) -->
+            <PartText x="74" y="44" width="92" height="124">
+                <Text align="START">
+                    <BitmapFont family="gbc_hour_font" size="124">
+                        <Template><![CDATA[%s]]><Parameter expression="[HOUR_0_23_Z]" /></Template>
+                    </BitmapFont>
+                </Text>
+            </PartText>
+            <PartText x="26" y="132" width="92" height="124">
+                <Text align="START">
+                    <BitmapFont family="gbc_min_font" size="124">
+                        <Template><![CDATA[%s]]><Parameter expression="[MINUTE_Z]" /></Template>
+                    </BitmapFont>
+                </Text>
+            </PartText>
 
-            <!-- Layer 4: Foreground UI Chrome (rings, date bar, HR ribbon, tilted music badge, battery frame, STEPS card) -->
+            <!-- Layer 4: Foreground Vector UI Chrome (date bar, HR ribbon, keychain music badge, battery frame, STEPS card, outer rings) -->
             <PartImage x="0" y="0" width="450" height="450">
                 <Image resource="ui_front_layer" />
             </PartImage>
 
-            <!-- Layer 5: Dynamic Status Bindings (tilted +11.5 deg) -->
-            <Group x="0" y="0" width="450" height="450" pivotX="0.5" pivotY="0.5" angle="11.5" name="tilted_dynamic">
+            <!-- Layer 5: Dynamic Date (MM-DD) -->
+            <PartText x="46" y="256" width="92" height="42">
+                <Text align="START">
+                    <Font family="barlow_condensed_bold" size="35" weight="BOLD" color="#FFFFFFFF">
+                        <Template><![CDATA[%s-%s]]><Parameter expression="[MONTH_Z]" /><Parameter expression="[DAY_Z]" /></Template>
+                    </Font>
+                </Text>
+            </PartText>
 
-                <!-- Dynamic Battery Progress Fill inside capsule -->
-                <PartDraw x="132" y="326" width="76" height="30">
-                    <Rectangle x="0" y="0" width="60" height="30">
-                        <Transform target="width" value="([BATTERY_PERCENT] / 100.0) * 76.0" />
-                        <Fill color="#382789DC" />
-                    </Rectangle>
-                </PartDraw>
+            <!-- Layer 7: Dynamic Chinese Weekday (日 一 二 三 四 五 六) -->
+            <Condition>
+                <Expressions>
+                    <Expression name="wd_1">[DAY_OF_WEEK] == 1</Expression>
+                </Expressions>
+                <Compare expression="wd_1">
+                    <PartImage x="43" y="301" width="42" height="42">
+                        <Image resource="wd_1" />
+                    </PartImage>
+                </Compare>
+            </Condition>
+            <Condition>
+                <Expressions>
+                    <Expression name="wd_2">[DAY_OF_WEEK] == 2</Expression>
+                </Expressions>
+                <Compare expression="wd_2">
+                    <PartImage x="43" y="301" width="42" height="42">
+                        <Image resource="wd_2" />
+                    </PartImage>
+                </Compare>
+            </Condition>
+            <Condition>
+                <Expressions>
+                    <Expression name="wd_3">[DAY_OF_WEEK] == 3</Expression>
+                </Expressions>
+                <Compare expression="wd_3">
+                    <PartImage x="43" y="301" width="42" height="42">
+                        <Image resource="wd_3" />
+                    </PartImage>
+                </Compare>
+            </Condition>
+            <Condition>
+                <Expressions>
+                    <Expression name="wd_4">[DAY_OF_WEEK] == 4</Expression>
+                </Expressions>
+                <Compare expression="wd_4">
+                    <PartImage x="43" y="301" width="42" height="42">
+                        <Image resource="wd_4" />
+                    </PartImage>
+                </Compare>
+            </Condition>
+            <Condition>
+                <Expressions>
+                    <Expression name="wd_5">[DAY_OF_WEEK] == 5</Expression>
+                </Expressions>
+                <Compare expression="wd_5">
+                    <PartImage x="43" y="301" width="42" height="42">
+                        <Image resource="wd_5" />
+                    </PartImage>
+                </Compare>
+            </Condition>
+            <Condition>
+                <Expressions>
+                    <Expression name="wd_6">[DAY_OF_WEEK] == 6</Expression>
+                </Expressions>
+                <Compare expression="wd_6">
+                    <PartImage x="43" y="301" width="42" height="42">
+                        <Image resource="wd_6" />
+                    </PartImage>
+                </Compare>
+            </Condition>
+            <Condition>
+                <Expressions>
+                    <Expression name="wd_7">[DAY_OF_WEEK] == 7</Expression>
+                </Expressions>
+                <Compare expression="wd_7">
+                    <PartImage x="43" y="301" width="42" height="42">
+                        <Image resource="wd_7" />
+                    </PartImage>
+                </Compare>
+            </Condition>
 
-                <!-- Dynamic Date (MM-DD) -->
-                <PartText x="79" y="240" width="84" height="38">
-                    <Text align="START">
-                        <Font family="barlow_condensed_bold" size="30" weight="BOLD" color="#FFFFFFFF">
-                            <Template><![CDATA[%s-%s]]><Parameter expression="[MONTH_Z]" /><Parameter expression="[DAY_Z]" /></Template>
-                        </Font>
-                    </Text>
-                </PartText>
+            <!-- Layer 8: Dynamic Battery Percentage -->
+            <PartText x="112" y="354" width="80" height="42">
+                <Text align="CENTER">
+                    <Font family="barlow_condensed_extrabold" size="32" weight="EXTRA_BOLD" color="#FF0E0E0E">
+                        <Template><![CDATA[%s%%]]><Parameter expression="[BATTERY_PERCENT]" /></Template>
+                    </Font>
+                </Text>
+            </PartText>
 
-                <!-- Dynamic Chunky Rounded Chinese Weekday (日 一 二 三 四 五 六) -->
-                <Condition>
-                    <Expressions>
-                        <Expression name="wd_1">[DAY_OF_WEEK] == 1</Expression>
-                    </Expressions>
-                    <Compare expression="wd_1">
-                        <PartImage x="64" y="280" width="38" height="38">
-                            <Image resource="wd_1" />
-                        </PartImage>
-                    </Compare>
-                </Condition>
-                <Condition>
-                    <Expressions>
-                        <Expression name="wd_2">[DAY_OF_WEEK] == 2</Expression>
-                    </Expressions>
-                    <Compare expression="wd_2">
-                        <PartImage x="64" y="280" width="38" height="38">
-                            <Image resource="wd_2" />
-                        </PartImage>
-                    </Compare>
-                </Condition>
-                <Condition>
-                    <Expressions>
-                        <Expression name="wd_3">[DAY_OF_WEEK] == 3</Expression>
-                    </Expressions>
-                    <Compare expression="wd_3">
-                        <PartImage x="64" y="280" width="38" height="38">
-                            <Image resource="wd_3" />
-                        </PartImage>
-                    </Compare>
-                </Condition>
-                <Condition>
-                    <Expressions>
-                        <Expression name="wd_4">[DAY_OF_WEEK] == 4</Expression>
-                    </Expressions>
-                    <Compare expression="wd_4">
-                        <PartImage x="64" y="280" width="38" height="38">
-                            <Image resource="wd_4" />
-                        </PartImage>
-                    </Compare>
-                </Condition>
-                <Condition>
-                    <Expressions>
-                        <Expression name="wd_5">[DAY_OF_WEEK] == 5</Expression>
-                    </Expressions>
-                    <Compare expression="wd_5">
-                        <PartImage x="64" y="280" width="38" height="38">
-                            <Image resource="wd_5" />
-                        </PartImage>
-                    </Compare>
-                </Condition>
-                <Condition>
-                    <Expressions>
-                        <Expression name="wd_6">[DAY_OF_WEEK] == 6</Expression>
-                    </Expressions>
-                    <Compare expression="wd_6">
-                        <PartImage x="64" y="280" width="38" height="38">
-                            <Image resource="wd_6" />
-                        </PartImage>
-                    </Compare>
-                </Condition>
-                <Condition>
-                    <Expressions>
-                        <Expression name="wd_7">[DAY_OF_WEEK] == 7</Expression>
-                    </Expressions>
-                    <Compare expression="wd_7">
-                        <PartImage x="64" y="280" width="38" height="38">
-                            <Image resource="wd_7" />
-                        </PartImage>
-                    </Compare>
-                </Condition>
+            <!-- Layer 9: Dynamic Heart Rate (BPM) -->
+            <PartText x="380" y="110" width="60" height="36">
+                <Text align="START">
+                    <Font family="barlow_condensed_bold" size="27" weight="BOLD" color="#FFFFFFFF">
+                        <Template><![CDATA[%d]]><Parameter expression="round([HEART_RATE])" /></Template>
+                    </Font>
+                </Text>
+            </PartText>
 
-                <!-- Dynamic Battery Percentage -->
-                <PartText x="136" y="322" width="78" height="38">
-                    <Text align="CENTER">
-                        <Font family="barlow_condensed_bold" size="28" weight="BOLD" color="#FF121212">
-                            <Template><![CDATA[%s%%]]><Parameter expression="[BATTERY_PERCENT]" /></Template>
-                        </Font>
-                    </Text>
-                </PartText>
-
-                <!-- Dynamic Heart Rate (BPM) -->
-                <PartText x="364" y="117" width="66" height="38">
-                    <Text align="START">
-                        <Font family="barlow_condensed_bold" size="28" weight="BOLD" color="#FFFFFFFF">
-                            <Template><![CDATA[%d]]><Parameter expression="round([HEART_RATE])" /></Template>
-                        </Font>
-                    </Text>
-                </PartText>
-
-                <!-- Dynamic Step Count -->
-                <PartText x="266" y="331" width="94" height="40">
-                    <Text align="CENTER">
-                        <Font family="barlow_condensed_extrabold" size="31" weight="EXTRA_BOLD" color="#FFFFFFFF">
-                            <Template><![CDATA[%d]]><Parameter expression="[STEP_COUNT]" /></Template>
-                        </Font>
-                    </Text>
-                </PartText>
-            </Group>
+            <!-- Layer 10: Dynamic Step Count -->
+            <PartText x="254" y="372" width="96" height="42">
+                <Text align="CENTER">
+                    <Font family="barlow_condensed_extrabold" size="34" weight="EXTRA_BOLD" color="#FFFFFFFF">
+                        <Template><![CDATA[%d]]><Parameter expression="[STEP_COUNT]" /></Template>
+                    </Font>
+                </Text>
+            </PartText>
         </Group>
 
-        <!-- Ambient / AOD Layer (low-power OLED burn-in safe) -->
+        <!-- Low-Power OLED Ambient / AOD Mode -->
         <Group x="0" y="0" width="450" height="450" name="ambient_root" alpha="0">
             <Variant mode="AMBIENT" target="alpha" value="255" />
-            <Group x="0" y="0" width="450" height="450" pivotX="0.5" pivotY="0.5" angle="11.5">
-                <PartText x="115" y="70" width="220" height="110">
-                    <Text align="CENTER">
-                        <Font family="barlow_condensed_bold" size="96" weight="THIN" color="#FFFFFFFF">
-                            <Template><![CDATA[%s:%s]]><Parameter expression="[HOUR_0_23_Z]" /><Parameter expression="[MINUTE_Z]" /></Template>
-                        </Font>
-                    </Text>
-                </PartText>
-                <PartDraw x="165" y="196" width="120" height="4">
-                    <Rectangle x="0" y="0" width="120" height="4">
-                        <Fill color="#FF2789DC" />
-                    </Rectangle>
-                </PartDraw>
-                <PartText x="135" y="214" width="180" height="40">
-                    <Text align="CENTER">
-                        <Font family="barlow_condensed_bold" size="26" weight="NORMAL" color="#CCFFFFFF">
-                            <Template><![CDATA[%s-%s · MOMOKA]]><Parameter expression="[MONTH_Z]" /><Parameter expression="[DAY_Z]" /></Template>
-                        </Font>
-                    </Text>
-                </PartText>
-            </Group>
+            <PartText x="115" y="118" width="220" height="110">
+                <Text align="CENTER">
+                    <Font family="barlow_condensed_bold" size="96" weight="THIN" color="#FFFFFFFF">
+                        <Template><![CDATA[%s:%s]]><Parameter expression="[HOUR_0_23_Z]" /><Parameter expression="[MINUTE_Z]" /></Template>
+                    </Font>
+                </Text>
+            </PartText>
+            <PartDraw x="165" y="240" width="120" height="3">
+                <Rectangle x="0" y="0" width="120" height="3">
+                    <Fill color="#FF2789DC" />
+                </Rectangle>
+            </PartDraw>
+            <PartText x="135" y="254" width="180" height="36">
+                <Text align="CENTER">
+                    <Font family="barlow_condensed_bold" size="25" weight="NORMAL" color="#CCFFFFFF">
+                        <Template><![CDATA[%s-%s · MOMOKA]]><Parameter expression="[MONTH_Z]" /><Parameter expression="[DAY_Z]" /></Template>
+                    </Font>
+                </Text>
+            </PartText>
         </Group>
     </Scene>
 </WatchFace>
