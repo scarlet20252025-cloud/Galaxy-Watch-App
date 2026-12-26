@@ -975,16 +975,24 @@ async def main():
             log("sherpa TTS prewarmed in %.2fs" % (time.monotonic() - t_warm))
         except Exception as e:
             log("sherpa TTS prewarm failed:", e)
-    server = await asyncio.start_server(make_handler(gateway), args.host, args.port)
-    log("mock gateway listening ws://%s:%d/ws/agent (voice-mode=%s%s%s)" % (
-        args.host,
-        args.port, args.voice_mode,
-        ", voice-agent=standalone" if gateway.voice_agent is not None else "",
-        (", dsh=" + args.dsh_relay + ", reply-timeout=%.1fs" % args.dsh_reply_timeout)
-        if gateway.dsh is not None else ""))
+    hosts = [h.strip() for h in str(args.host).split(",") if h.strip()]
+    servers = []
+    for host in hosts:
+        try:
+            srv = await asyncio.start_server(make_handler(gateway), host, args.port)
+            servers.append(srv)
+            log("mock gateway listening ws://%s:%d/ws/agent (voice-mode=%s%s%s)" % (
+                host,
+                args.port, args.voice_mode,
+                ", voice-agent=standalone" if gateway.voice_agent is not None else "",
+                (", dsh=" + args.dsh_relay + ", reply-timeout=%.1fs" % args.dsh_reply_timeout)
+                if gateway.dsh is not None else ""))
+        except OSError as e:
+            log("mock gateway bind failed on %s:%d: %s" % (host, args.port, e))
+    if not servers:
+        raise RuntimeError("could not bind any gateway address")
     dsh_task = asyncio.create_task(gateway.dsh.run()) if gateway.dsh is not None else None
-    async with server:
-        await server.serve_forever()
+    await asyncio.gather(*(srv.serve_forever() for srv in servers))
 
 
 if __name__ == "__main__":

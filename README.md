@@ -134,3 +134,4 @@
 | [docs/70-battery-investigation-and-mock-data-fix.md](docs/70-battery-investigation-and-mock-data-fix.md) | 耗电核查（80% 亮屏 + 三星表盘 runtime 56% CPU，WatchAgent 1.2%）与断连假审批 MockData 修复 |
 | [docs/71-chat-focus-scaling-and-voice-fixes.md](docs/71-chat-focus-scaling-and-voice-fixes.md) | 本地乐观消息排序修复、partial 防抖、无框对话 + 表盘式边缘缩放布局（截图） |
 | [docs/72-workspace-session-join-fix.md](docs/72-workspace-session-join-fix.md) | 手表新建会话只传 cwd 未进工作区导致 DSH 看不到；改为解析 workspaceId 创建，并恢复「清理磁盘空间」可见会话 |
+| [docs/73-perf-and-bug-audit.md](docs/73-perf-and-bug-audit.md) | 工作区可见性复核、未知工作区 400 拒绝、网关多地址监听、端点自动回退、旧 socket 回调守卫、PSS/CPU/崩溃检查 |

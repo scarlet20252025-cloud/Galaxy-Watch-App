@@ -1078,8 +1078,16 @@ export class RelayServer {
       // never shows it. Resolve the named workspace to its WorkspaceId first.
       const args = { request: {} }
       let workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId.trim() : ''
-      if (workspaceId === '' && typeof body.workspace === 'string' && body.workspace.trim() !== '') {
-        workspaceId = this.resolveWorkspaceId(body.workspace)
+      const requestedWorkspace = typeof body.workspace === 'string' ? body.workspace.trim() : ''
+      if (workspaceId === '' && requestedWorkspace !== '') {
+        workspaceId = this.resolveWorkspaceId(requestedWorkspace)
+      }
+      if (requestedWorkspace !== '' && workspaceId === '') {
+        // Never silently fall back to cwd for an unknown workspace: that creates
+        // a session invisible to the DSH desktop UI (the original bug). Let the
+        // caller know so it can surface an error instead.
+        json(res, 400, { ok: false, error: `找不到工作区: ${requestedWorkspace}` })
+        return
       }
       if (workspaceId !== '') args.request.workspaceId = workspaceId
       else if (typeof body.cwd === 'string' && body.cwd !== '') args.request.cwd = body.cwd

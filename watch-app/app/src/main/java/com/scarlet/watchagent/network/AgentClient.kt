@@ -28,7 +28,7 @@ class AgentClient(
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
-    private var socket: WebSocket? = null
+    @Volatile private var socket: WebSocket? = null
     @Volatile private var watchedSession: String = ""
     private var manuallyClosed = false
     private var attempt = 0
@@ -76,8 +76,15 @@ class AgentClient(
 
     private val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            if (socket !== webSocket) {
+                // A stale socket callback from before reconnect(); never let it
+                // mark the store connected or clear the reconnect counter.
+                webSocket.close(1000, "stale")
+                return
+            }
             attempt = 0
             main.post {
+                if (socket !== webSocket) return@post
                 store.setConnected()
                 store.noteConnected()
                 webSocket.send(AgentProtocol.hello(store.lastSeq))
@@ -90,23 +97,33 @@ class AgentClient(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (socket !== webSocket) return
             val envelope = AgentProtocol.parse(text) ?: return
-            main.post { handle(envelope) }
+            main.post {
+                if (socket === webSocket) handle(envelope)
+            }
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            if (socket !== webSocket) {
+                webSocket.close(1000, null)
+                return
+            }
+            // Keep socket until onClosed so onClosed (with the identity guard)
+            // can clear it and schedule exactly one reconnect.
             stopPing()
-            socket = null
             webSocket.close(1000, null)
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            if (socket !== webSocket) return
             stopPing()
             socket = null
             scheduleReconnect()
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (socket !== webSocket) return
             stopPing()
             socket = null
             Log.w(TAG, "WebSocket failure: ${t.message}")
@@ -204,6 +221,22 @@ class AgentClient(
         if (manuallyClosed) return
         main.post {
             if (reconnect != null) return@post
+            // Robust fallback when the adb reverse tunnel was lost: after two
+            // failed attempts on one known endpoint, alternate to the other
+            // (USB/ADB loopback <-> PC hotspot LAN) instead of retrying forever.
+            if (attempt >= 2) {
+                val current = store.endpoint
+                val next = when (current) {
+                    AgentStore.DEFAULT_ENDPOINT -> AgentStore.LAN_ENDPOINT
+                    AgentStore.LAN_ENDPOINT -> AgentStore.DEFAULT_ENDPOINT
+                    else -> null
+                }
+                if (next != null) {
+                    Log.i(TAG, "endpoint fallback: $current -> $next")
+                    store.updateEndpoint(next)
+                    attempt = 0
+                }
+            }
             store.noteReconnect()
             store.setReconnecting()
             val delay = when (attempt) {
