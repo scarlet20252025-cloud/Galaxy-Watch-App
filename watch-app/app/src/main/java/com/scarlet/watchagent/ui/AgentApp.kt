@@ -813,28 +813,28 @@ fun AgentApp() {
             visible = proactiveNotice != null,
             enter = fadeIn(tween(200)),
             exit = fadeOut(tween(240)),
-            modifier = Modifier.align(Alignment.TopCenter)
-                .padding(top = gm.headerTop + gm.headerButton + 6.dp, start = 24.dp, end = 24.dp),
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .padding(bottom = 20.dp, start = 44.dp, end = 44.dp),
         ) {
             val n = proactiveNotice
             if (n != null) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                        .background(WatchColors.AmberContainer)
-                        .border(1.dp, WatchColors.AmberBorder, RoundedCornerShape(16.dp))
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))
+                        .background(WatchColors.AmberContainer.copy(alpha = 0.97f))
+                        .border(1.dp, WatchColors.AmberBorder, RoundedCornerShape(15.dp))
                         .clickable {
                             screen = n.target
                             if (n.sessionId.isNotBlank()) currentSessionId = n.sessionId
                             proactiveNotice = null
                         }
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(Amber))
-                    Spacer(Modifier.width(6.dp))
+                    Box(Modifier.size(5.dp).clip(CircleShape).background(Amber))
+                    Spacer(Modifier.width(5.dp))
                     Text(
-                        n.text, color = Amber, fontSize = 11.sp, lineHeight = 14.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        n.text, color = Amber, fontSize = 10.sp, lineHeight = 13.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -2001,6 +2001,16 @@ private fun ApprovalsScreen(
                 }
             }
         }
+        Box(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(34.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0f to WatchColors.Background.copy(alpha = 0.92f),
+                        0.65f to WatchColors.Background.copy(alpha = 0.70f),
+                        1f to Color.Transparent,
+                    ),
+                ),
+        )
         TimeText(Modifier.align(Alignment.TopCenter))
     }
 }
@@ -2010,8 +2020,8 @@ private fun ApprovalDetailScreen(
     approval: ApprovalRequest,
     onBack: () -> Unit,
     onDecision: (Boolean) -> Unit,
-) {    val view = LocalView.current
-
+) {
+    val view = LocalView.current
     val listState = rememberScalingLazyListState()
     Box(Modifier.fillMaxSize()) {
         ScalingLazyColumn(
@@ -2078,6 +2088,16 @@ private fun ApprovalDetailScreen(
                 )
             }
         }
+        Box(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(34.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0f to WatchColors.Background.copy(alpha = 0.92f),
+                        0.65f to WatchColors.Background.copy(alpha = 0.70f),
+                        1f to Color.Transparent,
+                    ),
+                ),
+        )
         TimeText(Modifier.align(Alignment.TopCenter))
     }
 }
