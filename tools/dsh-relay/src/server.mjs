@@ -87,6 +87,7 @@ try {
 const relay = new RelayServer({
   link,
   port,
+  dshHome: typeof args['dsh-home'] === 'string' ? args['dsh-home'] : undefined,
   // 令牌落盘：中继重启后手表不必重新配对。
   stateFile: args['state-file'] ?? join(homedir(), '.dsh-watch-relay.json'),
   log,

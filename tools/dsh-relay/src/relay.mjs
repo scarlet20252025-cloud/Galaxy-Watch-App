@@ -11,7 +11,7 @@
  */
 import { createServer } from 'node:http'
 import { createSocket } from 'node:dgram'
-import { networkInterfaces } from 'node:os'
+import { networkInterfaces, homedir } from 'node:os'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
@@ -293,6 +293,7 @@ export class RelayServer {
     this.link = options.link
     this.port = options.port ?? 19390
     this.stateFile = options.stateFile
+    this.dshHome = options.dshHome ?? join(homedir(), '.dsh')
     this.log = options.log ?? (() => {})
     this.pairingCode = newPairingCode()
     this.tokens = new Map()
@@ -840,6 +841,23 @@ export class RelayServer {
     }
   }
 
+  /** Resolve a Workspace display name or path to its DSH WorkspaceId. */
+  resolveWorkspaceId(workspace) {
+    const raw = String(workspace ?? '').trim()
+    if (raw === '') return ''
+    try {
+      const data = JSON.parse(readFileSync(join(this.dshHome, 'storages', 'workspace.json'), 'utf8'))
+      const table = data?.tables?.workspaces ?? {}
+      const rows = Object.entries(table).map(([id, value]) => ({ id, ...(value ?? {}) }))
+      const norm = (value) => String(value ?? '').trim().replaceAll('\\', '/').replace(/\/+$/u, '').toLowerCase()
+      const target = norm(raw)
+      const hit = rows.find((row) => row.id === raw || norm(row.title) === target || norm(row.path) === target)
+      return hit?.id ?? ''
+    } catch {
+      return ''
+    }
+  }
+
   /** Push a lightweight DSH event notification to SSE subscribers (/api/events). */
   emitEvent(name, data) {
     if (this.eventClients.size === 0) return
@@ -1054,9 +1072,17 @@ export class RelayServer {
     if (path === '/api/create' && req.method === 'POST') {
       const body = await readJsonBody(req)
       // session/create 的 descriptor 要求参数名为 request，且必填。
+      // IMPORTANT: workspaceId and cwd are mutually exclusive. Passing only cwd
+      // creates a Session that is NOT joined to any Workspace registration, so
+      // the DSH desktop UI (which lists sessions through the workspace table)
+      // never shows it. Resolve the named workspace to its WorkspaceId first.
       const args = { request: {} }
-      if (typeof body.cwd === 'string' && body.cwd !== '') args.request.cwd = body.cwd
-      if (typeof body.workspaceId === 'string' && body.workspaceId !== '') args.request.workspaceId = body.workspaceId
+      let workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId.trim() : ''
+      if (workspaceId === '' && typeof body.workspace === 'string' && body.workspace.trim() !== '') {
+        workspaceId = this.resolveWorkspaceId(body.workspace)
+      }
+      if (workspaceId !== '') args.request.workspaceId = workspaceId
+      else if (typeof body.cwd === 'string' && body.cwd !== '') args.request.cwd = body.cwd
       const value = await this.link.rpc('session/create', args)
       this.invalidateSessionIndex()
       json(res, 200, { ok: true, sessionId: String(value?.sessionId ?? '') })

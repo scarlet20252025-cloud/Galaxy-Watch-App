@@ -104,11 +104,15 @@ class DshRelayClient:
         ws = str(workspace or "").strip()
         if not ws:
             return self.post("/api/create", {})
+        # Ask the relay to resolve the workspace name/path to its DSH WorkspaceId
+        # and create the Session *inside* that Workspace (joins the workspace
+        # table so the DSH desktop UI sees it). Keep cwd as a fallback for older
+        # relays that don't understand `workspace`.
+        body = {"workspace": ws}
         cwd = self._resolve_workspace_cwd(ws)
         if cwd:
-            return self.post("/api/create", {"cwd": cwd})
-        # Fall back to workspaceId if the relay/DSH accepts it.
-        return self.post("/api/create", {"workspaceId": ws})
+            body["cwd"] = cwd
+        return self.post("/api/create", body)
 
     def set_model(self, sid, provider, model, effort=""):
         body = {"sessionId": sid, "provider": provider, "model": model}
