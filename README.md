@@ -146,3 +146,4 @@
 | [docs/82-ui-redesign-round5.md](docs/82-ui-redesign-round5.md) | 空态单行提示位置确认、模型搜索与乐观切换真机验证（Qwen4-Max/低强度） |
 | [docs/83-ui-redesign-round6.md](docs/83-ui-redesign-round6.md) | 审批列表/审批详情真机巡检（Mock TLS 网关），记录主动横幅与 TimeText 重叠问题 |
 | [docs/84-ui-redesign-round7.md](docs/84-ui-redesign-round7.md) | 主动横幅移到底部避让语音卡；审批列表/详情加顶部 34dp 渐隐避免 TimeText 覆盖正文 |
+| [docs/85-ui-redesign-round8.md](docs/85-ui-redesign-round8.md) | 最近使用供应商置顶、乐观切换超时延到 8s；手表离线时清理测试会话与待办 |

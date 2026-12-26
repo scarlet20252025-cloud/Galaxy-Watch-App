@@ -2125,6 +2125,8 @@ private fun SessionSettingsScreen(
     var pendingModel by remember(session.id) { mutableStateOf<Triple<String, String, String>?>(null) }
     var searching by remember(session.id) { mutableStateOf(false) }
     var modelQuery by remember(session.id) { mutableStateOf("") }
+    val prefs = remember { context.getSharedPreferences("agent_runtime", android.content.Context.MODE_PRIVATE) }
+    var recentProvider by remember(session.id) { mutableStateOf(prefs.getString("recent_model_provider", "") ?: "") }
     var copied by remember { mutableStateOf(false) }
     var renaming by remember(session.id) { mutableStateOf(false) }
     var titleDraft by remember(session.id) { mutableStateOf(session.title) }
@@ -2138,7 +2140,7 @@ private fun SessionSettingsScreen(
     LaunchedEffect(pendingModel) {
         val p = pendingModel
         if (p != null) {
-            delay(4000)
+            delay(8000)
             if (pendingModel == p) pendingModel = null
         }
     }
@@ -2158,9 +2160,10 @@ private fun SessionSettingsScreen(
         ?: effectiveModel.ifBlank { "跟随电脑端默认" }
     val curProviderLabel = currentGroup?.name?.ifBlank { currentGroup.provider } ?: effectiveProvider
     val activeProvider = openProvider ?: effectiveProvider.ifBlank { models.firstOrNull()?.provider ?: "" }
-    val orderedGroups = remember(models, effectiveProvider, modelQuery) {
+    val orderedGroups = remember(models, effectiveProvider, recentProvider, modelQuery) {
         val base = models.sortedWith(
             compareByDescending<com.scarlet.watchagent.model.ModelGroup> { it.provider == effectiveProvider }
+                .thenByDescending { it.provider == recentProvider }
                 .thenBy { it.name.lowercase() },
         )
         if (modelQuery.isBlank()) base
@@ -2354,12 +2357,16 @@ private fun SessionSettingsScreen(
                                         if (m.efforts.isEmpty()) {
                                             pendingModelKey = null
                                             pendingModel = Triple(group.provider, m.id, "")
+                                            recentProvider = group.provider
+                                            prefs.edit().putString("recent_model_provider", group.provider).apply()
                                             onSetModel(group.provider, m.id, "")
                                         } else if (pending) {
                                             pendingModelKey = null
                                         } else if (m.efforts.size == 1) {
                                             pendingModelKey = null
                                             pendingModel = Triple(group.provider, m.id, m.efforts.first())
+                                            recentProvider = group.provider
+                                            prefs.edit().putString("recent_model_provider", group.provider).apply()
                                             onSetModel(group.provider, m.id, m.efforts.first())
                                         } else {
                                             pendingModelKey = key
@@ -2393,6 +2400,8 @@ private fun SessionSettingsScreen(
                                                         ) {
                                                             tick()
                                                             pendingModel = Triple(group.provider, m.id, e)
+                                                            recentProvider = group.provider
+                                                            prefs.edit().putString("recent_model_provider", group.provider).apply()
                                                             onSetModel(group.provider, m.id, e)
                                                             pendingModelKey = null
                                                         }
