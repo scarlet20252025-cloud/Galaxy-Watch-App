@@ -36,6 +36,8 @@ class AgentStore(useMockInitially: Boolean = true) {
         private set
     var endpoint by mutableStateOf(DEFAULT_ENDPOINT)
         private set
+    var authToken by mutableStateOf("")
+        private set
 
     /** Server capabilities from snapshot (AAP-style capability negotiation). */
     var capabilities by mutableStateOf(AgentCapabilities())
@@ -115,6 +117,10 @@ class AgentStore(useMockInitially: Boolean = true) {
 
     fun updateEndpoint(url: String) {
         endpoint = url
+    }
+
+    fun updateAuthToken(token: String) {
+        authToken = token.trim()
     }
 
     fun setConnecting() {
@@ -356,7 +362,8 @@ class AgentStore(useMockInitially: Boolean = true) {
     }
 
     companion object {
-        const val DEFAULT_ENDPOINT = "ws://127.0.0.1:8765/ws/agent"
-        const val LAN_ENDPOINT = "ws://192.168.137.1:8765/ws/agent"
+        const val DEFAULT_ENDPOINT = "wss://39.108.93.52:10020/ws/agent"
+        const val LAN_ENDPOINT = "wss://192.168.137.1:8765/ws/agent"
+        const val ADB_ENDPOINT = "wss://127.0.0.1:8765/ws/agent"
     }
 }

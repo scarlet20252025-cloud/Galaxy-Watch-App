@@ -169,6 +169,13 @@ fun AgentApp() {
     }
     var pendingQuickVoice by remember { mutableStateOf(false) }
     var pendingConversationSession by remember { mutableStateOf<String?>(null) }
+    var pairStatus by remember { mutableStateOf("") }
+    var voiceEndpoint by remember {
+        mutableStateOf(
+            context.getSharedPreferences("agent_runtime", android.content.Context.MODE_PRIVATE)
+                .getString("voice_endpoint", null) ?: "wss://39.108.93.52:10021/ws/voice",
+        )
+    }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             val convSession = pendingConversationSession
@@ -619,6 +626,21 @@ fun AgentApp() {
                 connection = store.connection,
                 statusLine = store.statusLine,
                 endpoint = store.endpoint,
+                authToken = store.authToken,
+                voiceEndpoint = voiceEndpoint,
+                pairStatus = pairStatus,
+                onPair = { code ->
+                    pairStatus = "正在配对…"
+                    client.pair(code) { ok, msg ->
+                        pairStatus = if (ok) "配对成功，正在重连" else "配对失败：$msg"
+                    }
+                },
+                onUseVoiceEndpoint = { url ->
+                    voiceEndpoint = url
+                    context.getSharedPreferences("agent_runtime", android.content.Context.MODE_PRIVATE)
+                        .edit().putString("voice_endpoint", url).apply()
+                    pairStatus = "语音地址已切换"
+                },
                 wakeWordEnabled = wakeWordEnabled,
                 capabilities = store.capabilities,
                 latencyMs = store.latencyMs,
@@ -2245,6 +2267,11 @@ private fun SettingsScreen(
     connection: ConnectionState,
     statusLine: String,
     endpoint: String,
+    authToken: String,
+    voiceEndpoint: String,
+    pairStatus: String,
+    onPair: (String) -> Unit,
+    onUseVoiceEndpoint: (String) -> Unit,
     wakeWordEnabled: Boolean,
     capabilities: AgentCapabilities,
     latencyMs: Long?,
@@ -2261,6 +2288,7 @@ private fun SettingsScreen(
     onToggleWakeWord: (Boolean) -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
+    var pairCode by remember { mutableStateOf("") }
     Box(Modifier.fillMaxSize()) {
         ScalingLazyColumn(
             state = listState,
@@ -2336,9 +2364,71 @@ private fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
                         .background(CardBg).border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(18.dp)),
                 ) {
-                    SettingsRow("本机反向 · ADB", "ws://127.0.0.1:8765/ws/agent") { onUseEndpoint(AgentStore.DEFAULT_ENDPOINT) }
+                    SettingsRow("公网 · 阿里云 WSS", "wss://39.108.93.52:10020/ws/agent") { onUseEndpoint(AgentStore.DEFAULT_ENDPOINT) }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(WatchColors.SurfaceBorder.copy(alpha = 0.5f)))
-                    SettingsRow("PC 热点局域网", "ws://192.168.137.1:8765/ws/agent") { onUseEndpoint(AgentStore.LAN_ENDPOINT) }
+                    SettingsRow("PC 热点局域网", "wss://192.168.137.1:8765/ws/agent") { onUseEndpoint(AgentStore.LAN_ENDPOINT) }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(WatchColors.SurfaceBorder.copy(alpha = 0.5f)))
+                    SettingsRow("本机反向 · ADB", "wss://127.0.0.1:8765/ws/agent") { onUseEndpoint(AgentStore.ADB_ENDPOINT) }
+                }
+            }
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                ) {
+                    Text("公网配对", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        if (authToken.isNotBlank()) "访问令牌已配置" else "访问令牌未配置 · 输入网关日志里的 6 位配对码",
+                        color = if (authToken.isNotBlank()) Green else Amber, fontSize = 10.sp,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        BasicTextField(
+                            value = pairCode,
+                            onValueChange = { v -> pairCode = v.filter { it.isDigit() }.take(6) },
+                            singleLine = true,
+                            textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                .background(WatchColors.SurfaceRaised)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            decorationBox = { inner ->
+                                if (pairCode.isEmpty()) {
+                                    Text("6 位配对码", color = TextMuted, fontSize = 12.sp)
+                                }
+                                inner()
+                            },
+                        )
+                        PillButton("配对", Accent, Modifier.height(36.dp)) {
+                            if (pairCode.length == 6) onPair(pairCode)
+                        }
+                    }
+                    if (pairStatus.isNotBlank()) {
+                        Text(pairStatus, color = TextSecondary, fontSize = 10.sp, modifier = Modifier.padding(top = 5.dp))
+                    }
+                }
+            }
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                        .background(CardBg).border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(18.dp)),
+                ) {
+                    Text(
+                        "语音通道 · $voiceEndpoint",
+                        color = TextSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                    SettingsRow("语音 · 公网", "wss://39.108.93.52:10021/ws/voice") {
+                        onUseVoiceEndpoint("wss://39.108.93.52:10021/ws/voice")
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(WatchColors.SurfaceBorder.copy(alpha = 0.5f)))
+                    SettingsRow("语音 · 局域网", "wss://10.13.24.1:8766/ws/voice") {
+                        onUseVoiceEndpoint("wss://10.13.24.1:8766/ws/voice")
+                    }
                 }
             }
             item {

@@ -14,6 +14,7 @@ import com.scarlet.watchagent.complications.AgentStatusComplicationService
 object AgentRuntime {
     private const val PREFS_NAME = "agent_runtime"
     private const val KEY_ENDPOINT = "endpoint"
+    private const val KEY_AUTH_TOKEN = "auth_token"
 
     // Never seed the live store with MockData: when the gateway is temporarily
     // unreachable the watch used to show "4 会话 · 2 待审批" and put a fake
@@ -30,11 +31,21 @@ object AgentRuntime {
     fun ensureStarted(context: Context? = null) {
         if (context != null && appContext == null) {
             appContext = context.applicationContext
-            val saved = appContext!!.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_ENDPOINT, null)
-            if (!saved.isNullOrBlank()) {
-                store.updateEndpoint(saved)
+            val prefs = appContext!!.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val saved = prefs.getString(KEY_ENDPOINT, null)
+            // Migrate old plaintext endpoints to the TLS public/LAN endpoints.
+            val migrated = when (saved) {
+                "ws://127.0.0.1:8765/ws/agent" -> AgentStore.ADB_ENDPOINT
+                "ws://192.168.137.1:8765/ws/agent" -> AgentStore.LAN_ENDPOINT
+                else -> saved
             }
+            if (!migrated.isNullOrBlank()) {
+                store.updateEndpoint(migrated)
+                if (migrated != saved) {
+                    prefs.edit().putString(KEY_ENDPOINT, migrated).apply()
+                }
+            }
+            store.updateAuthToken(prefs.getString(KEY_AUTH_TOKEN, "") ?: "")
         }
         var shouldConnect = false
         synchronized(this) {
@@ -53,6 +64,13 @@ object AgentRuntime {
         appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             ?.edit()
             ?.putString(KEY_ENDPOINT, url)
+            ?.apply()
+    }
+
+    fun saveAuthToken(token: String) {
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putString(KEY_AUTH_TOKEN, token.trim())
             ?.apply()
     }
 

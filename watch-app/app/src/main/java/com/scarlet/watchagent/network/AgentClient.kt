@@ -5,11 +5,16 @@ import android.os.Looper
 import android.util.Log
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONObject
 
 /**
  * Control-plane WebSocket client.
@@ -21,12 +26,6 @@ class AgentClient(
     private val onEvent: ((String) -> Unit)? = null,
 ) {
     private val main = Handler(Looper.getMainLooper())
-    private val http = OkHttpClient.Builder()
-        // Protocol-level keepalive only; the app-level ping below is for RTT
-        // diagnostics and runs less often to avoid unnecessary radio wakeups.
-        .pingInterval(30, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .build()
 
     @Volatile private var socket: WebSocket? = null
     @Volatile private var watchedSession: String = ""
@@ -66,12 +65,57 @@ class AgentClient(
         if (manuallyClosed) return
         store.setConnecting()
         val request = try {
-            Request.Builder().url(store.endpoint).build()
+            val builder = Request.Builder().url(store.endpoint)
+            if (store.authToken.isNotBlank()) {
+                builder.header("Authorization", "Bearer ${store.authToken}")
+            }
+            builder.build()
         } catch (e: Exception) {
             store.setDisconnected("地址无效")
             return
         }
-        socket = http.newWebSocket(request, listener)
+        socket = PublicNet.clientFor(store.endpoint).newWebSocket(request, listener)
+    }
+
+    /** Exchange a one-time pairing code for a long-lived bearer token, then reconnect. */
+    fun pair(code: String, onResult: (Boolean, String) -> Unit) {
+        val endpoint = store.endpoint
+        val base = when {
+            endpoint.startsWith("wss://") -> "https://" + endpoint.removePrefix("wss://")
+            endpoint.startsWith("ws://") -> "http://" + endpoint.removePrefix("ws://")
+            else -> endpoint
+        }
+        val cut = base.indexOf("/ws/")
+        val origin = (if (cut >= 0) base.substring(0, cut) else base).trimEnd('/')
+        val body = JSONObject().put("code", code.trim()).toString()
+            .toRequestBody("application/json; charset=utf-8".toMediaType())
+        val request = Request.Builder().url("$origin/pair").post(body).build()
+        val http = PublicNet.clientFor("$origin/").newBuilder()
+            .callTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .build()
+        http.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: java.io.IOException) {
+                main.post { onResult(false, e.message ?: "网络错误") }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val text = response.body?.string() ?: ""
+                val obj = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
+                val token = obj.optString("token", "")
+                val ok = response.isSuccessful && token.isNotBlank()
+                main.post {
+                    if (ok) {
+                        store.updateAuthToken(token)
+                        AgentRuntime.saveAuthToken(token)
+                        reconnect()
+                        onResult(true, "配对成功")
+                    } else {
+                        onResult(false, obj.optString("error", "HTTP ${response.code}"))
+                    }
+                }
+            }
+        })
     }
 
     private val listener = object : WebSocketListener() {
@@ -225,13 +269,15 @@ class AgentClient(
             // failed attempts on one known endpoint, alternate to the other
             // (USB/ADB loopback <-> PC hotspot LAN) instead of retrying forever.
             if (attempt >= 2) {
+                val cycle = listOf(
+                    AgentStore.DEFAULT_ENDPOINT,
+                    AgentStore.LAN_ENDPOINT,
+                    AgentStore.ADB_ENDPOINT,
+                )
                 val current = store.endpoint
-                val next = when (current) {
-                    AgentStore.DEFAULT_ENDPOINT -> AgentStore.LAN_ENDPOINT
-                    AgentStore.LAN_ENDPOINT -> AgentStore.DEFAULT_ENDPOINT
-                    else -> null
-                }
-                if (next != null) {
+                val idx = cycle.indexOf(current)
+                if (idx >= 0) {
+                    val next = cycle[(idx + 1) % cycle.size]
                     Log.i(TAG, "endpoint fallback: $current -> $next")
                     store.updateEndpoint(next)
                     attempt = 0
@@ -388,7 +434,6 @@ class AgentClient(
         reconnect = null
         socket?.close(1000, "shutdown")
         socket = null
-        http.dispatcher.cancelAll()
     }
 
     companion object {

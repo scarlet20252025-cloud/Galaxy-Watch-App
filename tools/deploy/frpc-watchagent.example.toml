@@ -1,0 +1,25 @@
+# Copy to a private path (never commit the real token) and fill auth.token
+# with the value from /etc/frp/frps.toml on the Alibaba Cloud ECS.
+serverAddr = "39.108.93.52"
+serverPort = 7000
+loginFailExit = false
+auth.method = "token"
+auth.token = "<FRP_AUTH_TOKEN>"
+transport.tls.enable = true
+transport.heartbeatTimeout = 60
+log.to = "frpc.log"
+log.level = "info"
+
+[[proxies]]
+name = "watchagent-control"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8765
+remotePort = 10020
+
+[[proxies]]
+name = "watchagent-voice"
+type = "tcp"
+localIP = "10.13.24.1"
+localPort = 8766
+remotePort = 10021

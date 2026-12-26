@@ -46,10 +46,6 @@ class VoiceController(
     private val onVoiceAction: ((JSONObject) -> Unit)? = null,
 ) {
     private val main = Handler(Looper.getMainLooper())
-    private val http = OkHttpClient.Builder()
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
-        .build()
 
     private var socket: WebSocket? = null
     private var recordThread: Thread? = null
@@ -119,9 +115,19 @@ class VoiceController(
         // (DSH sessions) stays on the local gateway. Override via prefs if needed.
         val custom = context.getSharedPreferences("agent_runtime", Context.MODE_PRIVATE)
             .getString("voice_endpoint", null)
-        if (!custom.isNullOrBlank()) return custom
+        if (!custom.isNullOrBlank()) {
+            return when (custom) {
+                "ws://10.13.24.1:8766/ws/voice" -> "wss://10.13.24.1:8766/ws/voice"
+                else -> custom
+            }
+        }
         return DEFAULT_VOICE_ENDPOINT
     }
+
+    private fun authToken(): String =
+        context.getSharedPreferences("agent_runtime", Context.MODE_PRIVATE)
+            .getString("auth_token", "") ?: ""
+
 
     fun toggle() {
         if (released) return
@@ -336,13 +342,17 @@ class VoiceController(
     }
 
     private fun openVoiceSocket() {
+        val url = voiceUrl()
         val request = try {
-            Request.Builder().url(voiceUrl()).build()
+            val builder = Request.Builder().url(url)
+            val token = authToken()
+            if (token.isNotBlank()) builder.header("Authorization", "Bearer $token")
+            builder.build()
         } catch (e: Exception) {
             post(VoiceUiState(phase = VoicePhase.ERROR, label = "语音地址无效（点按重试）"))
             return
         }
-        socket = http.newWebSocket(request, listener)
+        socket = com.scarlet.watchagent.network.PublicNet.clientFor(url).newWebSocket(request, listener)
     }
 
     fun stop() {
@@ -1173,15 +1183,11 @@ class VoiceController(
         }
         socket = null
         releaseTrack()
-        try {
-            http.dispatcher.cancelAll()
-        } catch (_: Exception) {
-        }
     }
 
     companion object {
         private const val TAG = "VoiceController"
-        private const val DEFAULT_VOICE_ENDPOINT = "ws://10.13.24.1:8766/ws/voice"
+        private const val DEFAULT_VOICE_ENDPOINT = "wss://39.108.93.52:10021/ws/voice"
         private const val SAMPLE_RATE = 16000
         private const val CHUNK_BYTES = 3200 // 100 ms of 16 kHz mono PCM16
         private const val MIN_VOICE_BYTES = SAMPLE_RATE * 2 * 3 / 10 // ignore < 0.3 s accidental presses

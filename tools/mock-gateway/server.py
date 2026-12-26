@@ -26,8 +26,11 @@ import argparse
 import asyncio
 import base64
 import hashlib
+import hmac
 import json
 import os
+import secrets
+import ssl
 import struct
 import sys
 import time
@@ -92,7 +95,12 @@ class Gateway:
                  dsh_reply_timeout=60.0, dsh_reply_poll=0.3,
                  voice_agent_enabled=False, voice_agent_base_url="",
                  voice_agent_model="", voice_agent_api_key="",
-                 voice_agent_credentials="", sherpa_asr_model=""):
+                 voice_agent_credentials="", sherpa_asr_model="",
+                 auth_token="", pair_code=""):
+        self.auth_token = auth_token or ""
+        self.pair_code = str(pair_code or "")
+        if self.auth_token and not self.pair_code:
+            self.pair_code = "%06d" % secrets.randbelow(1_000_000)
         self.dsh_relay = dsh_relay
         self.dsh = None
         self.dsh_voice = None
@@ -831,6 +839,14 @@ async def read_frame(reader):
 
 
 def make_handler(gateway):
+    async def send_http(writer, status, body_obj):
+        body = json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
+        reason = {200: "OK", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found"}.get(status, "Error")
+        head = (f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\n"
+                f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode("utf-8")
+        writer.write(head + body)
+        await writer.drain()
+
     async def handle(reader, writer):
         peer = writer.get_extra_info("peername")
         try:
@@ -844,14 +860,57 @@ def make_handler(gateway):
             if ":" in line:
                 k, v = line.split(":", 1)
                 headers[k.strip().lower()] = v.strip()
+        request_line = request.decode("latin1").split("\r\n", 1)[0]
+        parts = request_line.split(" ")
+        method = parts[0] if parts else "GET"
+        path = parts[1] if len(parts) > 1 else "/"
+
+        # Pairing: POST /pair {"code":"123456"} -> {"ok":true,"token":"..."}.
+        # The short code is single-use and rotates after every successful pairing;
+        # the long token is required on every WebSocket upgrade when auth is enabled.
+        if path.split("?", 1)[0] == "/pair" and method == "POST":
+            try:
+                length = int(headers.get("content-length", "0") or "0")
+                body = await reader.readexactly(length) if length > 0 else b"{}"
+                obj = json.loads(body.decode("utf-8"))
+            except Exception:
+                await send_http(writer, 400, {"ok": False, "error": "bad json"})
+                writer.close()
+                return
+            code = str(obj.get("code") or "").strip()
+            if not gateway.auth_token:
+                await send_http(writer, 400, {"ok": False, "error": "pairing disabled"})
+            elif code and gateway.pair_code and hmac.compare_digest(code, gateway.pair_code):
+                token = gateway.auth_token
+                gateway.pair_code = "%06d" % secrets.randbelow(1_000_000)
+                log("pairing ok; new pairing code: %s" % gateway.pair_code)
+                await send_http(writer, 200, {"ok": True, "token": token})
+            else:
+                log("pairing failed from", peer)
+                await send_http(writer, 401, {"ok": False, "error": "invalid pairing code"})
+            writer.close()
+            return
+        if path.split("?", 1)[0] == "/health" and method == "GET":
+            await send_http(writer, 200, {"ok": True, "auth": bool(gateway.auth_token)})
+            writer.close()
+            return
+        if gateway.auth_token:
+            supplied = headers.get("authorization", "")
+            expected = "Bearer " + gateway.auth_token
+            if not hmac.compare_digest(supplied, expected):
+                log("unauthorized ws attempt from", peer, "path", path.split('?', 1)[0])
+                await send_http(writer, 401, {"ok": False, "error": "unauthorized"})
+                writer.close()
+                return
         key = headers.get("sec-websocket-key", "")
+        if not key:
+            await send_http(writer, 400, {"ok": False, "error": "not a websocket request"})
+            writer.close()
+            return
         accept = base64.b64encode(hashlib.sha1((key + GUID).encode()).digest()).decode()
         writer.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                       f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode("latin1"))
         await writer.drain()
-        request_line = request.decode("latin1").split("\r\n", 1)[0]
-        parts = request_line.split(" ")
-        path = parts[1] if len(parts) > 1 else "/"
         if path.startswith("/ws/voice"):
             log("voice client connected", peer)
             try:
@@ -930,9 +989,29 @@ async def main():
     ap.add_argument("--voice-agent-api-key", default=os.environ.get("VOICE_AGENT_API_KEY", ""))
     ap.add_argument("--voice-agent-credentials", default="",
                     help="credentials file used to read ALIYUN_DFY_API_KEY when no env/API key is given")
+    ap.add_argument("--tls-cert", default=os.environ.get("WATCH_TLS_CERT", ""),
+                    help="PEM certificate path; enables WSS/TLS on every listener when set with --tls-key")
+    ap.add_argument("--tls-key", default=os.environ.get("WATCH_TLS_KEY", ""))
+    ap.add_argument("--auth-token", default=os.environ.get("WATCH_AUTH_TOKEN", ""))
+    ap.add_argument("--auth-token-file", default=os.environ.get("WATCH_AUTH_TOKEN_FILE", ""))
+    ap.add_argument("--pair-code", default=os.environ.get("WATCH_PAIR_CODE", ""),
+                    help="6-digit one-time pairing code; random when omitted and auth is enabled")
     args = ap.parse_args()
     if args.tts_backend == "qwen" and not args.coopanion_runtime:
         ap.error("--tts-backend qwen requires --coopanion-runtime or COOPANION_TTS_RUNTIME")
+    auth_token = (args.auth_token or "").strip()
+    if not auth_token and args.auth_token_file:
+        try:
+            auth_token = open(args.auth_token_file, encoding="utf-8").read().strip()
+        except Exception as e:
+            log("auth token file read failed:", e)
+    ssl_ctx = None
+    if args.tls_cert or args.tls_key:
+        if not (args.tls_cert and args.tls_key):
+            ap.error("--tls-cert and --tls-key must be given together")
+        ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ssl_ctx.load_cert_chain(args.tls_cert, args.tls_key)
     gateway = Gateway(
         args.voice_mode,
         args.vosk_model,
@@ -957,7 +1036,11 @@ async def main():
         voice_agent_api_key=args.voice_agent_api_key,
         voice_agent_credentials=args.voice_agent_credentials,
         sherpa_asr_model=args.sherpa_asr_model,
+        auth_token=auth_token,
+        pair_code=args.pair_code,
     )
+    if gateway.auth_token:
+        log("auth: token required; pairing code: %s (POST /pair, single-use)" % gateway.pair_code)
     if gateway.dsh is not None:
         try:
             state = await asyncio.to_thread(gateway.dsh.refresh_once, False)
@@ -977,11 +1060,13 @@ async def main():
             log("sherpa TTS prewarm failed:", e)
     hosts = [h.strip() for h in str(args.host).split(",") if h.strip()]
     servers = []
+    scheme = "wss" if ssl_ctx else "ws"
     for host in hosts:
         try:
-            srv = await asyncio.start_server(make_handler(gateway), host, args.port)
+            srv = await asyncio.start_server(make_handler(gateway), host, args.port, ssl=ssl_ctx)
             servers.append(srv)
-            log("mock gateway listening ws://%s:%d/ws/agent (voice-mode=%s%s%s)" % (
+            log("mock gateway listening %s://%s:%d/ws/agent (voice-mode=%s%s%s)" % (
+                scheme,
                 host,
                 args.port, args.voice_mode,
                 ", voice-agent=standalone" if gateway.voice_agent is not None else "",
