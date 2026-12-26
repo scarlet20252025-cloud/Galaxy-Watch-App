@@ -17,4 +17,5 @@ dependencyResolutionManagement {
 rootProject.name = "WatchAgent"
 include(":app")
 include(":watchface")
+include(":watchface-gbc")
 include(":tts-engine")
