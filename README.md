@@ -144,3 +144,4 @@
 | [docs/80-ui-redesign-round3.md](docs/80-ui-redesign-round3.md) | 设置页瘦身 + 关于与诊断页、模型搜索/乐观切换/触觉、VoiceOrb 换墨海配色 |
 | [docs/81-ui-redesign-round4.md](docs/81-ui-redesign-round4.md) | 空会话防遮挡：隐藏模型胶囊 + 单行空态提示 + padding 编译修复 |
 | [docs/82-ui-redesign-round5.md](docs/82-ui-redesign-round5.md) | 空态单行提示位置确认、模型搜索与乐观切换真机验证（Qwen4-Max/低强度） |
+| [docs/83-ui-redesign-round6.md](docs/83-ui-redesign-round6.md) | 审批列表/审批详情真机巡检（Mock TLS 网关），记录主动横幅与 TimeText 重叠问题 |
