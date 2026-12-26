@@ -147,3 +147,4 @@
 | [docs/83-ui-redesign-round6.md](docs/83-ui-redesign-round6.md) | 审批列表/审批详情真机巡检（Mock TLS 网关），记录主动横幅与 TimeText 重叠问题 |
 | [docs/84-ui-redesign-round7.md](docs/84-ui-redesign-round7.md) | 主动横幅移到底部避让语音卡；审批列表/详情加顶部 34dp 渐隐避免 TimeText 覆盖正文 |
 | [docs/85-ui-redesign-round8.md](docs/85-ui-redesign-round8.md) | 最近使用供应商置顶、乐观切换超时延到 8s；手表离线时清理测试会话与待办 |
+| [docs/86-ui-redesign-round9.md](docs/86-ui-redesign-round9.md) | 真机复验：审批详情顶部渐隐、首页三审批、VoiceOrb 墨海配色实拍 |
