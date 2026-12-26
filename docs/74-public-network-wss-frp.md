@@ -88,13 +88,33 @@ transport.tls.enable = true
 - 远端 `run-voice-server.cmd` 已加 `--tls-cert/--tls-key/--auth-token-file`，上传新 `server.py`，
   重启 `WatchVoiceGateway` 成功（日志 `auth: token required ...`、`listening wss://0.0.0.0:8766`）。
 
+## 本机启动命令（WSS 版）
+
+```powershell
+# 1) 控制面网关（TLS + Bearer + 配对码；hosts 同时监听回环与热点）
+python tools/mock-gateway/server.py --host 127.0.0.1,192.168.137.1 --port 8765 `
+  --voice-mode tts --tts-backend none --dsh-relay http://127.0.0.1:19390 `
+  --dsh-token-file C:/Users/63526/.dsh-watch-relay-token --dsh-session-limit 8 `
+  --dsh-poll-seconds 10 --dsh-events `
+  --tls-cert E:/肥鱼不乐园/watch-public/agent-cert.pem `
+  --tls-key E:/肥鱼不乐园/watch-public/agent-key.pem `
+  --auth-token-file E:/肥鱼不乐园/watch-public/auth-token.txt
+
+# 2) FRP 客户端（把控制面 8765 和远端语音 10.13.24.1:8766 映射到 ECS 10020/10021）
+E:/肥鱼不乐园/watch-public/frpc.exe -c E:/肥鱼不乐园/watch-public/frpc.toml
+```
+
+`E:/肥鱼不乐园/watch-public/` 下的 `agent-cert.pem`、`agent-key.pem`、`auth-token.txt`、`frpc.toml`、
+`frpc.exe` 均不进入 Git；`frpc.toml` 的 `auth.token` 必须与 ECS `/etc/frp/frps.toml` 一致。
+
 ## 尚未完成 / 待真机
 
 1. **新 APK 尚未安装到手表**：`app-debug.apk`（含公网 TLS/配对/设置页）已构建成功
-   （`BUILD SUCCESSFUL in 1m 4s`），但 14:22 手表无线调试（`192.168.137.184:46609`）从 PC 不可达
-   （ping 超时、mDNS 无本表广告）；当前手表上仍是旧 APK，旧 `ws://` 会连不上已改为 WSS+auth 的网关。
-   需要手表与 PC 在同一网络并开启无线调试后安装、设置页配对（当前码见 `gateway.log` 最新
-   `pairing code`，写完时是 `530875`，用后轮换）。
+   （`BUILD SUCCESSFUL in 1m 4s`），但手表无线调试端口不可达：mDNS 仍广告旧的 `40247`，用户提供的
+   `46609` 也 `Connection refused`，而 ping `192.168.137.184` 正常（4ms）——说明手表在线但无线调试
+   已在息屏/切换网络后关闭。当前手表上仍是旧 APK，旧 `ws://` 会连不上已改为 WSS+auth 的网关。
+   需要在手表上重新打开「开发者选项 → 无线调试」并给出当前端口，安装后在设置页输入配对码
+   （当前码见 `gateway.log` 最新 `pairing code`，写完时是 `530875`，用后轮换）。
 2. 公网语音完整语音回合（ASR/LLM/TTS 回播）待新 APK 安装后用公网端点做一次真机端到端；
    目前只验证了 HTTPS health/配对/WSS 握手与鉴权。
 3. 长期 frpc 自启动（提权后计划任务）与网关/DSH 中继自启动脚本尚未配置。
