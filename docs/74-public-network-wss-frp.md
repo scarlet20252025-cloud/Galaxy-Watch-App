@@ -107,14 +107,30 @@ E:/肥鱼不乐园/watch-public/frpc.exe -c E:/肥鱼不乐园/watch-public/frpc
 `E:/肥鱼不乐园/watch-public/` 下的 `agent-cert.pem`、`agent-key.pem`、`auth-token.txt`、`frpc.toml`、
 `frpc.exe` 均不进入 Git；`frpc.toml` 的 `auth.token` 必须与 ECS `/etc/frp/frps.toml` 一致。
 
-## 尚未完成 / 待真机
+## 真机验收（2026-12-26 14:38–14:41，公网路径）
 
-1. **新 APK 尚未安装到手表**：`app-debug.apk`（含公网 TLS/配对/设置页）已构建成功
-   （`BUILD SUCCESSFUL in 1m 4s`），但手表无线调试端口不可达：mDNS 仍广告旧的 `40247`，用户提供的
-   `46609` 也 `Connection refused`，而 ping `192.168.137.184` 正常（4ms）——说明手表在线但无线调试
-   已在息屏/切换网络后关闭。当前手表上仍是旧 APK，旧 `ws://` 会连不上已改为 WSS+auth 的网关。
-   需要在手表上重新打开「开发者选项 → 无线调试」并给出当前端口，安装后在设置页输入配对码
-   （当前码见 `gateway.log` 最新 `pairing code`，写完时是 `530875`，用后轮换）。
-2. 公网语音完整语音回合（ASR/LLM/TTS 回播）待新 APK 安装后用公网端点做一次真机端到端；
-   目前只验证了 HTTPS health/配对/WSS 握手与鉴权。
-3. 长期 frpc 自启动（提权后计划任务）与网关/DSH 中继自启动脚本尚未配置。
+- 用户给出新无线调试端口 `43603`，安装 `app-debug.apk` 成功；`run-as` 写入临时
+  `agent_runtime.xml`（`endpoint=wss://39.108.93.52:10020/ws/agent`、`auth_token=…`、
+  `voice_endpoint=wss://39.108.93.52:10021/ws/voice`）后启动。
+- 公网控制面：首页/设置显示 `已连接 · 已连接网关`、`wss://39.108.93.52:10020/ws/agent`；
+  网关日志 `hello from watchagent last_seq 0`、`watch.session -> session-ca7f9427-…`、`models.request`。
+  （首次启动因屏幕/后台切换未连上，唤醒并前置 Activity 后稳定连接；FGS `AgentConnectionService` 正常。）
+- 公网语音完整回合：设置页触发「说句话」→ 手表 `voice ws open`（公网 10021）→
+  `voice.partial: 现在。` → `现在几点了？` → 远端 `VoiceAgent timing ... agent=0.83s` →
+  `voice standalone reply sent ... tts=sherpa pcm_bytes=82212` → 手表 `voice.reply received ... 现在是下午两点四十一分。`
+  → `AudioTrack ready` 播放；远端日志 `voice client connected`、`voice.start`（带 context）均经公网 WSS + Bearer 鉴权成功。
+- 语音结束后仍有正常的 `voice ws failure ... phase=IDLE ... EOFException` 日志（phase=IDLE 不弹错误 UI，纯日志噪声）。
+- 手表已装新 APK；令牌通过 ADB 临时写入偏好，设置页「公网配对」输入配对码的点击路径尚未真机点测
+  （配对接口已从 PC 经公网验证 200/token）。
+
+## 尚未完成 / 后续
+
+1. **一次性配对码不会要求频繁配对**：只有首次/新设备/令牌被清除或更换时才需要配对码；配对成功后
+   长效 token 存在手表 `agent_runtime` 偏好中，后续重连、网关重启都继续用 token。网关重启会重新打印
+   新的 6 位配对码（只影响尚未配对的新设备），不改 `auth-token.txt` 则已配对设备不受影响。
+   当前网关最新配对码仍是 `530875`（PC 测试用过 970328 后轮换；`530875` 尚未被使用）。
+2. frpc 当前在后台运行，但登录自启动任务因权限被拒（Access denied），**电脑重启后需手动运行**
+   `E:/肥鱼不乐园/watch-public/frpc.exe -c E:/肥鱼不乐园/watch-public/frpc.toml`；
+   网关/DSH 中继（约 19390）也需按需重启（中继依赖当前 DSH GUI 端口）。
+3. 公网长时稳定性、断网重连、令牌轮换、设置页配对按钮点击与多设备场景尚未做压力测试；
+   网关的 Bearer token 与证书私钥在 `E:/肥鱼不乐园/watch-public/`，不要提交仓库。
