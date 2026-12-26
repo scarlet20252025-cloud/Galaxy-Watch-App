@@ -84,3 +84,29 @@ Asleep/Dozing + OFF，全部 `status=3` 放电、未充电。
   并把采样延长到 ≥ 1 小时。
 - GMS 主体是旧文档中“必须保留”的连接/通知组件，尚未停用；可先尝试只禁用其遥测类 gms_scheduler 任务。
 
+## 重要修正：前段 27.5 mA 被“每分钟 ADB 轮询”污染
+
+01:57 用户给出新端口 35935 后手表恢复可达，补抓到终点 batterystats（`batterystats-end-0157.txt`）：
+
+- 01:22:37 → 01:57:50（35.2 分钟）：
+  - `Discharge` 227 → 236 mAh（+9.0 mAh），`Screen off discharge` 87.5 → 95.7 mAh（+8.2 mAh）；
+  - 同一窗口内 UID u0a150（GMS）仅 +0.1 mAh，UID u0a188（WatchAgent）仅 +0.6 mAh；
+  - 各类别增量：cpu +1.0、wakelock +2.1、bluetooth +0.6、wifi +0.19、screen +0.4 mAh，大部分放电未被 App 归因。
+- **采样轮询在 01:42:06 中断后，到 01:57:50 手表完全无人触碰的 15.7 分钟内，
+  Charge counter 只从 48564 降到 47996 µAh（-0.568 mAh，约 2.2 mA）**；
+  而每分钟 `adb shell` 轮询期间（01:25–01:42）counter 台阶式下降约 4 mAh/次，平均 ~27 mA。
+- 这说明前段“27.5 mA”主要来自 **每分钟通过 Wi-Fi ADB 轮询本身**（频繁唤醒 Wi-Fi/CPU，阻止深度休眠），
+  而不是手表待机的真实底电流；历史 5.06 mA 基线是没有高频轮询测的。
+- 电量档位在 01:57:50–01:59:13（用户亮屏、开启无线调试）从 16%→15%、counter 47996→44872，
+  这是亮屏操作造成，符合预期。
+
+## 正式静置段（01:59:22 起，不再轮询）
+
+- 起点（01:59:22，屏幕已 OFF/Dozing，未充电）：电量 **15%**，Charge counter **44872 µAh**，
+  `batterystats-start-0200.txt`：Discharge 239 mAh、Screen off discharge 95.7 mAh、
+  UID u0a188 85.0 mAh、UID u0a150 23.3 mAh；`AgentConnectionService` 仍 `isForeground=true`，
+  端点 `wss://39.108.93.52:10020/ws/agent`，真实网关/Hub 已恢复。
+- 计划：不触碰手表、不轮询、不充电，静置约 60 分钟；到点时由用户唤醒并告知新的无线调试端口，
+  抓终点 `dumpsys battery` + `dumpsys batterystats --charged`，与 01:59 快照相减计算真实待机耗电。
+- 若需操作 GMS，等这一段基线结束后再做（先停遥测类 gms_scheduler 任务，保留 GMS 主体）。
+
