@@ -585,7 +585,7 @@ fun AgentApp() {
         val prevWorking = lastWorkingIds
         if (prevPending != null && pending > prevPending && pending > 0 &&
             screen !is Screen.Approvals && screen !is Screen.ApprovalDetail) {
-            proactiveNotice = ProactiveNotice("$pending 项审批等待处理 · 点此查看", Screen.Approvals)
+            proactiveNotice = ProactiveNotice("$pending 项审批 · 点此查看", Screen.Approvals)
             proactiveSeq += 1
         }
         if (prevWorking != null) {

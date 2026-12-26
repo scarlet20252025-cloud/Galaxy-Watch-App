@@ -149,3 +149,4 @@
 | [docs/85-ui-redesign-round8.md](docs/85-ui-redesign-round8.md) | 最近使用供应商置顶、乐观切换超时延到 8s；手表离线时清理测试会话与待办 |
 | [docs/86-ui-redesign-round9.md](docs/86-ui-redesign-round9.md) | 真机复验：审批详情顶部渐隐、首页三审批、VoiceOrb 墨海配色实拍 |
 | [docs/87-ui-redesign-round10.md](docs/87-ui-redesign-round10.md) | App 图标 launcher 实拍确认；目标完成度自查与主动横幅待办 |
+| [docs/88-ui-redesign-final.md](docs/88-ui-redesign-final.md) | 收尾：底部主动横幅实拍、缩短文案、最终状态与目标完成度 |
