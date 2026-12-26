@@ -10,6 +10,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
@@ -17,6 +19,33 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.unit.Dp
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.wear.compose.material.Icon
+import androidx.wear.compose.material.TimeText
+import androidx.wear.compose.material.TimeTextDefaults
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -33,83 +62,127 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Full-bleed ocean backdrop in the spirit of DSH Watch's DialBackdrop:
- * deep navy wash, a quiet central area for text, bezel minute ticks with gold
- * quarter marks, faint whale-tail arcs and slow wave lines. Static and cheap
- * to draw (no bitmaps, no per-frame animation).
+ * Liquid-Chrome backdrop: brushed silver wash with holographic blobs peeking
+ * from the corners, kept away from the central text column. Static and cheap
+ * (no bitmaps, no animation).
  */
 @Composable
-fun DeepSeaBackground(modifier: Modifier = Modifier) {
+fun LiquidChromeBackground(modifier: Modifier = Modifier) {
     Canvas(modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
-        // Obsidian wash: near-black OLED base, slightly lifted centre.
         drawRect(
-            Brush.verticalGradient(
-                0f to Color(0xFF05070A),
-                0.45f to Color(0xFF0B1118),
-                1f to Color(0xFF040609),
+            Brush.linearGradient(
+                0f to Color(0xFFF7F7FA),
+                0.42f to Color(0xFFE7E7EE),
+                1f to Color(0xFFC4C4CF),
+                start = Offset(0f, 0f),
+                end = Offset(w, h),
             ),
         )
-        // One restrained glacier glow — the single atmospheric accent.
-        val glow = Offset(w * 0.78f, h * 0.12f)
+        // Holographic liquid blobs — corners only, so ink type stays readable.
         drawCircle(
             Brush.radialGradient(
-                colors = listOf(Color(0x3367C7F5), Color(0x121E6E96), Color.Transparent),
-                center = glow,
-                radius = w * 0.70f,
+                listOf(Color(0x997B61FF), Color(0x55FF6FD8), Color(0x002FE6D6)),
+                center = Offset(w * 0.90f, h * 0.08f),
+                radius = w * 0.60f,
             ),
-            radius = w * 0.70f,
-            center = glow,
+            radius = w * 0.60f,
+            center = Offset(w * 0.90f, h * 0.08f),
         )
-        // Faint bottom-left warmth keeps the lower half from feeling flat.
         drawCircle(
             Brush.radialGradient(
-                colors = listOf(Color(0x1A3AA7B8), Color.Transparent),
-                center = Offset(w * 0.16f, h * 0.94f),
-                radius = w * 0.42f,
+                listOf(Color(0x882FE6D6), Color(0x337B61FF), Color(0x00FFFFFF)),
+                center = Offset(w * 0.08f, h * 0.94f),
+                radius = w * 0.58f,
             ),
-            radius = w * 0.42f,
-            center = Offset(w * 0.16f, h * 0.94f),
+            radius = w * 0.58f,
+            center = Offset(w * 0.08f, h * 0.94f),
         )
-        // Calm central pool for text and cards.
         drawCircle(
             Brush.radialGradient(
-                colors = listOf(Color(0x240D1A28), Color(0x00050608)),
-                center = Offset(w * 0.5f, h * 0.52f),
-                radius = w * 0.46f,
+                listOf(Color(0x55FFC24B), Color(0x00FFC24B)),
+                center = Offset(w * 0.50f, h * 0.00f),
+                radius = w * 0.34f,
             ),
-            radius = w * 0.46f,
-            center = Offset(w * 0.5f, h * 0.52f),
+            radius = w * 0.34f,
+            center = Offset(w * 0.50f, h * 0.00f),
         )
-        // Hairline bezel ring + sparse ticks (dial cue, much quieter than before).
-        val radius = min(w, h) * 0.5f
+        // Brushed-metal highlight streaks.
+        drawLine(
+            color = Color(0x66FFFFFF),
+            start = Offset(w * 0.10f, h * 0.74f),
+            end = Offset(w * 0.94f, h * 0.30f),
+            strokeWidth = w * 0.040f,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = Color(0x33FFFFFF),
+            start = Offset(w * 0.20f, h * 0.88f),
+            end = Offset(w * 0.98f, h * 0.44f),
+            strokeWidth = w * 0.013f,
+            cap = StrokeCap.Round,
+        )
+        // Fine rim to keep the round silhouette crisp on OLED.
         drawCircle(
-            color = Color(0x1A7DD3FC),
-            radius = radius * 0.955f,
+            color = Color(0x220C0C10),
+            radius = min(w, h) * 0.492f,
             center = Offset(w * 0.5f, h * 0.5f),
-            style = Stroke(width = 1.dp.toPx()),
+            style = Stroke(width = 1.5f * density),
         )
-        for (tick in 0 until 60) {
-            if (tick % 5 != 0) continue
-            val quarter = tick % 15 == 0
-            val angle = tick * Math.PI / 30.0
-            val x = sin(angle).toFloat()
-            val y = -cos(angle).toFloat()
-            val rim = radius * 0.955f
-            val len = radius * if (quarter) 0.030f else 0.018f
-            drawLine(
-                color = if (quarter) Color(0x55F7C56B) else Color(0x337DD3FC),
-                start = Offset(w * 0.5f + x * rim, h * 0.5f + y * rim),
-                end = Offset(w * 0.5f + x * (rim - len), h * 0.5f + y * (rim - len)),
-                strokeWidth = 1.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
-        }
     }
 }
 
-/** Circular glass glyph button matching DSH Watch's top bar. */
+/** Ink-black hard shadow (2dp right, 3dp down) used by the Liquid-Chrome cards. */
+fun Modifier.hardShadow(radius: Dp, dx: Dp = 2.dp, dy: Dp = 3.dp): Modifier =
+    this.drawBehind {
+        drawRoundRect(
+            color = WatchColors.Ink,
+            topLeft = Offset(dx.toPx(), dy.toPx()),
+            size = size,
+            cornerRadius = CornerRadius(radius.toPx(), radius.toPx()),
+        )
+    }
+
+/** Time text tuned for the bright silver canvas: ink colour, no dark plate. */
+@Composable
+fun WatchTimeText(modifier: Modifier = Modifier) {
+    TimeText(
+        modifier = modifier,
+        timeTextStyle = TimeTextDefaults.timeTextStyle(
+            background = Color.Transparent,
+            color = WatchColors.TextPrimary,
+        ),
+    )
+}
+
+/**
+ * Silver fade under the status time. Scrolling screens use it so cards sliding
+ * beneath the clock read as defocused rather than colliding with the digits.
+ * Draw it before [WatchTimeText] and after the scrolling content.
+ */
+@Composable
+fun TopFadeScrim(
+    modifier: Modifier = Modifier,
+    height: Dp = 46.dp,
+    topAlpha: Float = 0.97f,
+    midAlpha: Float = 0.80f,
+) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(height)
+            .background(
+                Brush.verticalGradient(
+                    0f to WatchColors.Background.copy(alpha = topAlpha),
+                    0.55f to WatchColors.Background.copy(alpha = midAlpha),
+                    1f to Color.Transparent,
+                ),
+            ),
+    )
+}
+
+/** Ink-outlined round button on the silver canvas. */
 @Composable
 fun RoundIconButton(
     glyph: String,
@@ -129,9 +202,16 @@ fun RoundIconButton(
                 scaleX = scale
                 scaleY = scale
             }
+            .drawBehind {
+                drawCircle(
+                    color = WatchColors.Ink,
+                    radius = size.minDimension / 2f,
+                    center = Offset(size.width / 2f + 1.6.dp.toPx(), size.height / 2f + 2.2.dp.toPx()),
+                )
+            }
             .clip(CircleShape)
-            .background(WatchColors.SurfaceRaised.copy(alpha = 0.92f))
-            .border(1.dp, WatchColors.SurfaceBorder.copy(alpha = 0.85f), CircleShape)
+            .background(if (enabled) WatchColors.Surface else WatchColors.SurfaceRaised)
+            .border(2.dp, WatchColors.Ink, CircleShape)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -144,9 +224,47 @@ fun RoundIconButton(
     }
 }
 
-/** Hand-drawn line glyphs (no icon-library dependency): menu, add, refresh, gear, back, send, stop, mic. */
+/**
+ * Icon dispatch backed by Material Icons (Rounded). Keeps the historical
+ * string names used across the screens so call sites stay compact.
+ */
 @Composable
 fun GlyphIcon(
+    name: String,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null,
+) {
+    val icon: ImageVector = when (name) {
+        "menu" -> Icons.Rounded.Menu
+        "add" -> Icons.Rounded.Add
+        "back" -> Icons.Rounded.ArrowBack
+        "forward", "chevron_right" -> Icons.Rounded.ChevronRight
+        "refresh" -> Icons.Rounded.Refresh
+        "gear" -> Icons.Rounded.Settings
+        "send" -> Icons.Rounded.Send
+        "orb" -> Icons.Rounded.AutoAwesome
+        "down" -> Icons.Rounded.ExpandMore
+        "up" -> Icons.Rounded.ExpandLess
+        "stop" -> Icons.Rounded.Stop
+        "mic" -> Icons.Rounded.Mic
+        "check" -> Icons.Rounded.Check
+        "model" -> Icons.Rounded.Memory
+        "copy" -> Icons.Rounded.ContentCopy
+        "edit" -> Icons.Rounded.Edit
+        "close" -> Icons.Rounded.Close
+        "pin" -> Icons.Rounded.PushPin
+        "pin_off" -> Icons.Rounded.PushPin
+        "archive" -> Icons.Rounded.Archive
+        "unarchive" -> Icons.Rounded.Unarchive
+        else -> Icons.Rounded.Close
+    }
+    Icon(imageVector = icon, contentDescription = contentDescription, modifier = modifier, tint = tint)
+}
+
+/** Legacy hand-drawn glyphs kept as reference; no longer referenced by the UI. */
+@Composable
+private fun HandDrawnGlyphIcon(
     name: String,
     tint: Color,
     modifier: Modifier = Modifier,
@@ -276,7 +394,7 @@ fun MicGlyph(modifier: Modifier = Modifier, tint: Color = WatchColors.TextPrimar
     GlyphIcon("mic", tint, modifier)
 }
 
-/** Circular glass mic button used in the composer. */
+/** Outlined round mic button used in the composer. */
 @Composable
 fun RoundMicButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     val interaction = remember { MutableInteractionSource() }
@@ -290,8 +408,8 @@ fun RoundMicButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
                 scaleY = scale
             }
             .clip(CircleShape)
-            .background(WatchColors.SurfaceRaised.copy(alpha = 0.95f))
-            .border(1.dp, WatchColors.Accent.copy(alpha = 0.35f), CircleShape)
+            .background(WatchColors.Surface)
+            .border(2.dp, WatchColors.Ink, CircleShape)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

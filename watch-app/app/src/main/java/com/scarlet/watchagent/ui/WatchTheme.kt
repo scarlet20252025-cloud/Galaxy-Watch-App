@@ -5,43 +5,59 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 /**
- * Deep-sea design tokens tuned for a 480x480 round OLED (225.9dp wide @ 340dpi).
- * Contrast: primary text ~15:1, secondary ~8.5:1, muted ~5.2:1 on Surface.
+ * "Liquid Chrome" tokens — brushed-silver canvas, ink-black type and 2dp ink
+ * outlines, holographic (violet / cyan / pink) accents for state and decoration.
+ * Ink on silver is ~16:1, so the bold type stays readable on the round OLED.
  */
 internal object WatchColors {
-    // "Obsidian / Glacier" — pitch-black OLED canvas, layered graphite surfaces,
-    // one crisp icy-blue action accent, warm amber reserved for approvals.
-    val Background = Color(0xFF05070A)
-    val BackgroundEnd = Color(0xFF0B1118)
+    val Background = Color(0xFFEDEDF2)
+    val BackgroundEnd = Color(0xFFC9C9D3)
 
-    val Surface = Color(0xFF11161D)
-    val SurfaceRaised = Color(0xFF1A222D)
-    val SurfaceBorder = Color(0xFF2A3542)
+    val Surface = Color(0xFFF7F7FA)
+    val SurfaceRaised = Color(0xFFDDDDE6)
+    val SurfaceBorder = Color(0xFF0C0C10)
 
-    val Accent = Color(0xFF7DD3FC)
-    val AccentStrong = Color(0xFF38BDF8)
-    val AccentDim = Color(0xFF0E3247)
-    val Green = Color(0xFF4FE0B5)
-    val Amber = Color(0xFFF7C56B)
-    val AmberContainer = Color(0xFF2B2112)
-    val AmberBorder = Color(0xFF6C5220)
-    val Danger = Color(0xFFFF8580)
+    val Ink = Color(0xFF0C0C10)
+    val Accent = Ink
+    val AccentStrong = Ink
+    val AccentDim = Color(0xFFE2DBFF)
 
-    val TextPrimary = Color(0xFFF6FAFD)
-    val TextSecondary = Color(0xFFBECAD6)
-    val TextMuted = Color(0xFF8D9CAB)
-    val SystemBubble = Color(0xFF18212C)
+    val Green = Color(0xFF0B7A68)
+    val Amber = Color(0xFF8A4F00)
+    val AmberContainer = Color(0xFFFFE7A8)
+    val AmberBorder = Color(0xFF0C0C10)
+    val Danger = Color(0xFFB81D2C)
 
-    fun backgroundBrush(): Brush = Brush.verticalGradient(
-        listOf(Color(0xFF05070A), Color(0xFF0B1118), Color(0xFF05070A)),
+    val TextPrimary = Color(0xFF0C0C10)
+    val TextSecondary = Color(0xFF37373F)
+    val TextMuted = Color(0xFF65656E)
+    val SystemBubble = Color(0xFFE2E2EA)
+
+    // Holographic trio — Y2K liquid-metal accents.
+    val HoloViolet = Color(0xFF7B61FF)
+    val HoloCyan = Color(0xFF2FE6D6)
+    val HoloPink = Color(0xFFFF6FD8)
+    val HoloAmber = Color(0xFFFFC24B)
+
+    val holoBrush: Brush = Brush.linearGradient(
+        listOf(HoloViolet, HoloCyan, HoloPink, HoloViolet),
+    )
+
+    /** Pale holo fill that keeps ink text readable on top (~8:1+). */
+    val holoSoftBrush: Brush = Brush.linearGradient(
+        listOf(Color(0xFFC9BCFF), Color(0xFFA9F4EA), Color(0xFFFFBFEF)),
+    )
+
+    fun backgroundBrush(): Brush = Brush.linearGradient(
+        listOf(Color(0xFFF3F3F7), Color(0xFFE4E4EB), Color(0xFFC8C8D2)),
     )
 }
 
-/** Type scale for small round screens (Wear OS guidance: body >= 12sp, labels >= 10sp). */
+/** Type scale for small round screens. */
 internal object WatchType {
-    val screenTitle = 20.dp
-    val title = 15.dp
-    val body = 13.dp
-    val caption = 11.dp
-    val micro = 10.dp
+    val screenTitle = 24.dp
+    val title = 17.dp
+    val body = 14.dp
+    val caption = 12.dp
+    val micro = 11.dp
 }
