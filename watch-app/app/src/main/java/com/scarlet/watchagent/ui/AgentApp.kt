@@ -12,6 +12,10 @@ import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -603,7 +607,15 @@ fun AgentApp() {
     MaterialTheme {
         Box(Modifier.fillMaxSize()) {
         DeepSeaBackground(Modifier.matchParentSize())
-        when (val current = screen) {
+        AnimatedContent(
+            targetState = screen,
+            transitionSpec = {
+                (fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 28 }) togetherWith
+                    (fadeOut(tween(120)) + slideOutVertically(tween(160)) { -it / 36 })
+            },
+            label = "screenContent",
+        ) { target ->
+        when (val current = target) {
             Screen.Home -> HomeScreen(
                 sessions = sessions,
                 approvals = approvals,
@@ -774,6 +786,7 @@ fun AgentApp() {
                     )
                 }
             }
+        }
         }
         // Proactive assistant notice (approval waiting / session finished).
         AnimatedVisibility(
@@ -1254,6 +1267,15 @@ private fun SessionDetailScreen(
     val scope = rememberCoroutineScope()
     val m = watchMetrics()
     val ordered = remember(messages) { messages.sortedBy { it.seq } }
+    val modelShort = when {
+        session.model.isBlank() -> "默认模型"
+        session.model.contains("flash", true) -> "Flash"
+        session.model.contains("qwen", true) -> "Qwen"
+        session.model.contains("claude", true) -> "Claude"
+        session.model.contains("deepseek", true) -> "DeepSeek"
+        else -> session.model.take(14)
+    }
+    val effortShort = if (session.effort.isNotBlank()) " · ${effortLabel(session.effort)}" else ""
     val working = session.state == RunState.WORKING || session.state == RunState.WAITING_APPROVAL
     val canStop = capabilities.supports("session.cancel")
     val hasOlder = session.hasMore && session.beforeSeq > 0L
@@ -1273,23 +1295,22 @@ private fun SessionDetailScreen(
             follow = true
             withFrameNanos { }
             val count = listState.layoutInfo.totalItemsCount
-            if (count > 1) runCatching { listState.scrollToItem(count - 1) }
+            if (count > 1 && ordered.isNotEmpty()) runCatching { listState.scrollToItem(count - 1) }
         }
     }
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(session.id) {
         snapshotFlow { listState.layoutInfo.totalItemsCount }.collect { count ->
-            // Never scroll a title-only/empty conversation: scrollToItem(0)
-            // ignores the top contentPadding and drags the title under the
-            // floating header buttons.
-            if (count > 1 && follow) runCatching { listState.scrollToItem(count - 1) }
+            // Never scroll a title-only / live-card-only conversation: scrollToItem
+            // ignores the top contentPadding and drags content under the header.
+            if (count > 1 && ordered.isNotEmpty() && follow) runCatching { listState.scrollToItem(count - 1) }
         }
     }
     LaunchedEffect(dragged) {
         if (dragged) follow = false else { withFrameNanos { }; follow = isAtBottom }
     }
     LaunchedEffect(ordered.size, ordered.lastOrNull()?.id, session.steps.size, session.activity) {
-        if (follow) {
+        if (follow && ordered.isNotEmpty()) {
             withFrameNanos { }
             val count = listState.layoutInfo.totalItemsCount
             if (count > 1) runCatching { listState.scrollToItem(count - 1) }
@@ -1315,7 +1336,7 @@ private fun SessionDetailScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(
                 top = m.headerTop + m.headerButton + 10.dp,
-                bottom = m.composerHeight + composerExtra + 10.dp,
+                bottom = m.composerHeight + composerExtra + 44.dp,
             ),
         ) {
             item {
@@ -1423,7 +1444,7 @@ private fun SessionDetailScreen(
                 .height(28.dp)
                 .widthIn(min = 58.dp, max = 72.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xE612384A))
+                .background(Color(0xF0122736))
                 .border(1.dp, Accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
                 .clickable(onClick = onOpenAssistant)
                 .padding(horizontal = 8.dp),
@@ -1436,7 +1457,7 @@ private fun SessionDetailScreen(
         }
         if (!follow && !isAtBottom) {
             Row(
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = m.composerHeight + composerExtra + 1.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = m.composerHeight + composerExtra + 44.dp),
                 horizontalArrangement = Arrangement.Center,
             ) {
                 Box(
@@ -1454,6 +1475,45 @@ private fun SessionDetailScreen(
                 ) {
                     Text("↓ 回到最新消息", color = Accent, fontSize = 10.sp)
                 }
+            }
+        }
+        // Persistent model/effort capsule just above the composer: one tap opens
+        // the model picker. When approval is pending it becomes an amber approval
+        // capsule instead (only one auxiliary row at a time).
+        Row(
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .padding(bottom = m.composerHeight + composerExtra + 8.dp)
+                .height(34.dp)
+                .widthIn(max = 172.dp)
+                .clip(RoundedCornerShape(17.dp))
+                .background(if (pendingApprovals > 0) WatchColors.AmberContainer else WatchColors.AccentDim.copy(alpha = 0.92f))
+                .border(
+                    1.dp,
+                    if (pendingApprovals > 0) WatchColors.AmberBorder else Accent.copy(alpha = 0.36f),
+                    RoundedCornerShape(17.dp),
+                )
+                .clickable { if (pendingApprovals > 0) onOpenApprovals() else onOpenSettings() }
+                .padding(horizontal = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (pendingApprovals > 0) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(Amber))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "待审批 · $pendingApprovals 项", color = Amber, fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                GlyphIcon("back", Amber, Modifier.size(10.dp).rotate(180f), "查看审批")
+            } else {
+                GlyphIcon("model", Accent, Modifier.size(12.dp), null)
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    "模型 · $modelShort$effortShort", color = Accent, fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                GlyphIcon("down", Accent, Modifier.size(10.dp), "切换模型")
             }
         }
         Box(
@@ -1522,7 +1582,7 @@ private fun SessionDetailScreen(
                 .width(m.composerWidth)
                 .animateContentSize(animationSpec = tween(220, easing = FastOutSlowInEasing))
                 .clip(composerShape)
-                .background(Color(0xEE102535))
+                .background(WatchColors.SurfaceRaised.copy(alpha = 0.97f))
                 .border(1.dp, composerBorder, composerShape),
         ) {
             Column(Modifier.fillMaxWidth()) {
@@ -1545,13 +1605,13 @@ private fun SessionDetailScreen(
                     ),
                     singleLine = false,
                     maxLines = 4,
-                    textStyle = TextStyle(color = TextPrimary, fontSize = 13.5.sp, lineHeight = 18.sp),
+                    textStyle = TextStyle(color = TextPrimary, fontSize = 14.5.sp, lineHeight = 19.sp),
                     cursorBrush = SolidColor(Accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (liveText.isEmpty()) {
-                                Text(if (conversationListening) "语音输入…" else "发消息…", color = TextMuted, fontSize = 12.5.sp)
+                                Text(if (conversationListening) "语音输入…" else "发消息…", color = TextMuted, fontSize = 13.5.sp)
                             }
                             inner()
                         }
@@ -1721,7 +1781,7 @@ private fun MessageBubble(message: ChatMessage, modifier: Modifier = Modifier) {
     if (isSystem) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Text(
-                message.text, color = TextMuted, fontSize = 11.sp, textAlign = TextAlign.Center,
+                message.text, color = TextSecondary, fontSize = 12.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
             )
         }
@@ -1750,7 +1810,7 @@ private fun MessageBubble(message: ChatMessage, modifier: Modifier = Modifier) {
                 Text(
                     label + timeLabel,
                     color = accent,
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     fontWeight = if (isUser) FontWeight.Medium else FontWeight.Normal,
                 )
             }
@@ -1758,9 +1818,9 @@ private fun MessageBubble(message: ChatMessage, modifier: Modifier = Modifier) {
                 Spacer(Modifier.height(2.dp))
                 Text(
                     message.text,
-                    color = if (isUser) Color(0xFFEAF6FF) else TextPrimary,
-                    fontSize = 14.sp,
-                    lineHeight = 19.sp,
+                    color = if (isUser) TextPrimary else TextPrimary,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
                 )
             }
         }
@@ -1843,65 +1903,77 @@ private fun ApprovalsScreen(
     onOpen: (String) -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
-    Box(Modifier.fillMaxSize().background(WatchColors.backgroundBrush())) {
+    Box(Modifier.fillMaxSize()) {
         ScalingLazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            contentPadding = PaddingValues(top = 28.dp, bottom = 26.dp, start = 10.dp, end = 10.dp),
+            autoCentering = null,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(top = 0.dp, bottom = 36.dp, start = 20.dp, end = 20.dp),
         ) {
+            item { Spacer(Modifier.height(22.dp)) }
             item {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onBack)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("← 返回", color = Accent, fontSize = 12.sp)
-                    Text("${approvals.size} 待审批", color = Amber, fontSize = 11.sp)
+                    RoundIconButton("back", "返回", onBack, modifier = Modifier.size(44.dp))
+                    Text(
+                        "审批", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.2).sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f),
+                    )
+                    Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                        if (approvals.isNotEmpty()) {
+                            Text("${approvals.size}", color = Amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
             if (approvals.isEmpty()) {
                 item {
-                    Text(
-                        "目前没有待审批请求。\n后台收到新请求后会在这里出现。",
-                        color = TextSecondary,
-                        fontSize = 12.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(20.dp),
-                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(top = 26.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        GlyphIcon("orb", TextMuted, Modifier.size(34.dp), null)
+                        Spacer(Modifier.height(8.dp))
+                        Text("没有待审批", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "后台收到请求后会出现在这里", color = TextMuted, fontSize = 11.sp,
+                            textAlign = TextAlign.Center, modifier = Modifier.padding(top = 3.dp),
+                        )
+                    }
                 }
             }
             items(count = approvals.size) { index ->
                 val approval = approvals[index]
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
                         .background(CardBg)
-                        .border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(18.dp))
+                        .border(1.dp, WatchColors.AmberBorder.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
                         .clickable { onOpen(approval.id) }
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                        .padding(horizontal = 13.dp, vertical = 10.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(approval.tool, color = Amber, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(Amber))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            approval.tool.ifBlank { "工具" }, color = Amber, fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
                         Text(approval.requestedAt, color = TextMuted, fontSize = 10.sp)
                     }
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        approval.summary,
-                        color = TextPrimary,
-                        fontSize = 13.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                        approval.summary, color = TextPrimary, fontSize = 14.sp, lineHeight = 18.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.height(2.dp))
-                    Text("点开查看详情并决定", color = TextSecondary, fontSize = 10.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("查看详情并决定", color = Accent, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                        GlyphIcon("back", Accent, Modifier.size(10.dp).rotate(180f), null)
+                    }
                 }
             }
         }
@@ -1916,63 +1988,68 @@ private fun ApprovalDetailScreen(
     onDecision: (Boolean) -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
-    Box(Modifier.fillMaxSize().background(WatchColors.backgroundBrush())) {
+    Box(Modifier.fillMaxSize()) {
         ScalingLazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            contentPadding = PaddingValues(top = 28.dp, bottom = 26.dp, start = 10.dp, end = 10.dp),
+            autoCentering = null,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(top = 0.dp, bottom = 36.dp, start = 20.dp, end = 20.dp),
         ) {
+            item { Spacer(Modifier.height(22.dp)) }
             item {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onBack)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("← 返回", color = Accent, fontSize = 12.sp)
-                    Text(approval.tool, color = Amber, fontSize = 11.sp)
+                    RoundIconButton("back", "返回", onBack, modifier = Modifier.size(44.dp))
+                    Text(
+                        "需要确认", color = Amber, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center, modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.size(44.dp))
+                }
+            }
+            item {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                    Text(
+                        approval.tool.ifBlank { "工具请求" }, color = Amber, fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        approval.summary, color = TextPrimary, fontSize = 16.sp, lineHeight = 21.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(CardBg)
+                        .border(1.dp, WatchColors.SurfaceBorder.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text("详情", color = TextMuted, fontSize = 10.sp, letterSpacing = 0.6.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(approval.detail, color = TextSecondary, fontSize = 12.sp, lineHeight = 17.sp)
+                }
+            }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillButton(
+                        "允许一次", Amber, Modifier.fillMaxWidth().height(52.dp),
+                        textColor = Color(0xFF1F1400),
+                    ) { onDecision(true) }
+                    PillButton(
+                        "拒绝", WatchColors.SurfaceRaised, Modifier.fillMaxWidth().height(48.dp),
+                        textColor = Danger,
+                    ) { onDecision(false) }
                 }
             }
             item {
                 Text(
-                    approval.summary,
-                    color = TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                )
-            }
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(CardBg)
-                        .border(1.dp, WatchColors.SurfaceBorder, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                ) {
-                    Text(approval.detail, color = TextSecondary, fontSize = 12.sp)
-                }
-            }
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PillButton("允许一次", Green, Modifier.weight(1f)) { onDecision(true) }
-                    PillButton("拒绝", Danger, Modifier.weight(1f)) { onDecision(false) }
-                }
-            }
-            item {
-                Text(
-                    "只影响本次请求；不提供「总是允许」。",
-                    color = TextMuted,
-                    fontSize = 10.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    "只影响本次请求 · 不提供“总是允许”", color = TextMuted, fontSize = 10.sp,
+                    textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                 )
             }
         }

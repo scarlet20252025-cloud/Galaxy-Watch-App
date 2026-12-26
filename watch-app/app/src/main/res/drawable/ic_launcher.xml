@@ -4,10 +4,27 @@
     android:height="48dp"
     android:viewportWidth="48"
     android:viewportHeight="48">
+    <!-- Obsidian / Glacier WatchAgent icon: quiet orbit + bright core -->
     <path
-        android:fillColor="#FF1E88E5"
-        android:pathData="M24,4A20,20 0,1 0,24 44A20,20 0,1 0,24 4z" />
+        android:fillColor="#FF05070A"
+        android:pathData="M24,2A22,22 0 1 0,24 46A22,22 0 1 0,24 2z" />
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M24,12A12,12 0,1 0,24 36A12,12 0,1 0,24 12zM24,16A8,8 0,1 1,24 32A8,8 0,1 1,24 16z" />
+        android:fillColor="#FF0C1620"
+        android:pathData="M24,7A17,17 0 1 0,24 41A17,17 0 1 0,24 7z" />
+    <path
+        android:pathData="M24,10A14,14 0 1 0,24 38A14,14 0 1 0,24 10z"
+        android:strokeColor="#667DD3FC"
+        android:strokeWidth="1.2" />
+    <path
+        android:pathData="M15,24A9,9 0 1 0,33 24A9,9 0 1 0,15 24z"
+        android:fillColor="#1F12384A" />
+    <path
+        android:fillColor="#FF7DD3FC"
+        android:pathData="M24,19A5,5 0 1 0,24 29A5,5 0 1 0,24 19z" />
+    <path
+        android:fillColor="#FF4FE0B5"
+        android:pathData="M33.5,13.5A2,2 0 1 0,33.5 17.5A2,2 0 1 0,33.5 13.5z" />
+    <path
+        android:fillColor="#FFF7C56B"
+        android:pathData="M13,31A1.4,1.4 0 1 0,13 33.8A1.4,1.4 0 1 0,13 31z" />
 </vector>
