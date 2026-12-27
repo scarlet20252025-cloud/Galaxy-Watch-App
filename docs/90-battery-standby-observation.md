@@ -173,3 +173,11 @@ CPU 29.6 mAh 是大头（GBC/动态表盘、亮屏时长、常亮/抬腕唤醒�
 里 79.2 mAh 是它在前台时归属的屏幕耗电，不是 App 自身后台消耗（其自身 CPU+音频+网络约 5–6 mAh/26h）。
 因此：**不优化 WatchAgent 的待机耗电；不折腾 GMS/Wear 连接；想省电优先从亮屏时长/表盘/亮度入手。**
 
+传感器归属（01:59→12:17 窗口，全局 sensors +1.24 mAh）：
+- UID u0a150 = `com.google.android.gms`（Play 服务）：**+1.03 mAh（约 83%）**
+- UID u0a51（近期任务/系统界面相关）：+0.10 mAh；UID u0a56（wearable.sysui）：+0.10 mAh
+- `com.samsung.android.wear.shealth`（三星健康，u0a102）该窗口总耗电仅 +0.025 mAh，没有可观的传感器消耗
+  （只有 `steplevel` 唤醒锁 60ms×4 次）。即使没有连接三星手机，Wear OS/GMS 仍会让传感器工作；
+  给三星健康开权限只会启用更多传感器采集，不会省电。传感器整体占待机放电约 4%（~0.12 mA），
+  不值得为此折腾权限或停服务。
+
