@@ -100,3 +100,24 @@
   `edgeScale` 由 0.78–1.0/alpha 0.38–1.0 收敛为 0.92–1.0/alpha 0.72–1.0；
   消息间距 8→5dp；底部 contentPadding 由 `composerHeight+44dp` 减为 `+8dp`。
 - 这一轮结果见 `docs/data/liquid-detail-final.png`（整屏阅读、透明顶栏按钮）。
+
+
+## 7. 第三轮：应用封面、顶部透明与底部裁切（2026-12-27 16:2x）
+
+用户反馈：WatchAgent 的软件封面（启动图标/封面）也要按液银章重做；顶部时间不要用一条框把底下的内容挡住，
+应直接透明地显示滚动内容；透明图层遮挡仍未解决——下面的透明输入框会盖住上面的不透明消息框。
+
+- **应用封面**：重写 `watch-app/app/src/main/res/drawable/ic_launcher.xml`（48dp，minSdk 34）。
+  拉丝银渐变圆形底（`#FBFBFF → #D7D7E4 → #A7A9BE`）+ 墨黑 2.6dp 外圈与右下硬阴影；
+  裁剪在圆内的是紫/青/粉三团液态虹彩；中央黑色对话框 + 三颗白点。启动器、complication、
+  Tile 预览共用这一个矢量图标。验证：`docs/data/liquid-icon-20261227.png`。
+- **顶部时间透明**：Home / Approvals / ApprovalDetail / SessionSettings / Settings / Diagnostics
+  去掉 `ScalingLazyColumn` 外层 `padding(top = 26.dp)` 的裁剪带，把 26dp 移进
+  `contentPadding.top`——首屏内容仍从时间下方开始，但滚动后内容可以从无底板的时间文字下方直接穿过；
+  删除未使用的 `TopFadeScrim` 渐隐条组件。验证：`docs/data/liquid-home-transparent-top-20261227.png`。
+- **底部不再互相遮挡**：SessionDetail 的 `LazyColumn` 不再全高延伸到输入条后面，改用
+  `padding(bottom = composerHeight + composerExtra + (有待审批 ? 44dp : 2dp))` 在输入条/待审批胶囊上方裁切，
+  `contentPadding.bottom` 改为 6dp。那样半透明输入条不会再压在上面的不透明消息气泡上；
+  顶部仍保持通栏，内容从透明时间的下方滚过。验证：`docs/data/liquid-detail-clipped-20261227.png`。
+- 构建：`gradle assembleDebug` → `BUILD SUCCESSFUL in 1m 6s`；`adb -P 5041 -s 192.168.137.184:36225 install -r` → `Success`；
+  真机 SM-L310 启动器与 WatchAgent 会话页核对通过。随后续航复测因本轮 UI 操作重新计时。

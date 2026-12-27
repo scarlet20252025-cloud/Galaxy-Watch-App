@@ -902,10 +902,10 @@ private fun HomeScreen(
     Box(Modifier.fillMaxSize()) {
         ScalingLazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().padding(top = 26.dp),
+            modifier = Modifier.fillMaxSize(),
             autoCentering = null,
             verticalArrangement = Arrangement.spacedBy(6.dp),
-            contentPadding = PaddingValues(top = 0.dp, bottom = 34.dp, start = 20.dp, end = 20.dp),
+            contentPadding = PaddingValues(top = 26.dp, bottom = 34.dp, start = 20.dp, end = 20.dp),
         ) {
             item {
                 Column(
@@ -1355,18 +1355,22 @@ private fun SessionDetailScreen(
         session.activity.isNotBlank() -> session.activity
         else -> session.state.label
     }
-    // Full-height reading pane: content scrolls under the small, nearly
-    // transparent top controls and composer instead of being clipped into a
-    // narrow middle window. Content padding still keeps the first/last items
-    // clear of the controls at either end.
+    // The list is clipped above the bottom controls instead of scrolling behind
+    // them: a translucent composer must never sit on top of an opaque bubble.
+    // The top stays full-bleed so content scrolls transparently under the clock
+    // and the small glass controls.
+    val bottomOverlay = m.composerHeight + composerExtra +
+        if (pendingApprovals > 0) 44.dp else 2.dp
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+            modifier = Modifier.fillMaxSize()
+                .padding(horizontal = 8.dp)
+                .padding(bottom = bottomOverlay),
             verticalArrangement = Arrangement.spacedBy(5.dp),
             contentPadding = PaddingValues(
                 top = m.headerTop + m.headerButton + 6.dp,
-                bottom = m.composerHeight + composerExtra + 8.dp,
+                bottom = 6.dp,
             ),
         ) {
             item {
@@ -1894,10 +1898,10 @@ private fun ApprovalsScreen(
     Box(Modifier.fillMaxSize()) {
         ScalingLazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().padding(top = 26.dp),
+            modifier = Modifier.fillMaxSize(),
             autoCentering = null,
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(top = 0.dp, bottom = 36.dp, start = 20.dp, end = 20.dp),
+            contentPadding = PaddingValues(top = 26.dp, bottom = 36.dp, start = 20.dp, end = 20.dp),
         ) {
             item {
                 Row(
@@ -1980,10 +1984,10 @@ private fun ApprovalDetailScreen(
     Box(Modifier.fillMaxSize()) {
         ScalingLazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().padding(top = 26.dp),
+            modifier = Modifier.fillMaxSize(),
             autoCentering = null,
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(top = 0.dp, bottom = 36.dp, start = 20.dp, end = 20.dp),
+            contentPadding = PaddingValues(top = 26.dp, bottom = 36.dp, start = 20.dp, end = 20.dp),
         ) {
             item {
                 Row(
@@ -2136,10 +2140,10 @@ private fun SessionSettingsScreen(
     Box(Modifier.fillMaxSize()) {
         ScalingLazyColumn(
             state = stateList,
-            modifier = Modifier.fillMaxSize().padding(top = 26.dp),
+            modifier = Modifier.fillMaxSize(),
             autoCentering = null,
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(top = 0.dp, bottom = 42.dp, start = 20.dp, end = 20.dp),
+            contentPadding = PaddingValues(top = 26.dp, bottom = 42.dp, start = 20.dp, end = 20.dp),
         ) {
             item {
                 Row(
@@ -2654,10 +2658,10 @@ private fun SettingsScreen(
     Box(Modifier.fillMaxSize()) {
         ScalingLazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().padding(top = 26.dp),
+            modifier = Modifier.fillMaxSize(),
             autoCentering = null,
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(top = 0.dp, bottom = 34.dp, start = 20.dp, end = 20.dp),
+            contentPadding = PaddingValues(top = 26.dp, bottom = 34.dp, start = 20.dp, end = 20.dp),
         ) {
             item { Spacer(Modifier.height(4.dp)) }
             item {
@@ -2880,10 +2884,10 @@ private fun DiagnosticsScreen(
     Box(Modifier.fillMaxSize()) {
         ScalingLazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().padding(top = 26.dp),
+            modifier = Modifier.fillMaxSize(),
             autoCentering = null,
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(top = 0.dp, bottom = 38.dp, start = 20.dp, end = 20.dp),
+            contentPadding = PaddingValues(top = 26.dp, bottom = 38.dp, start = 20.dp, end = 20.dp),
         ) {
             item {
                 Row(

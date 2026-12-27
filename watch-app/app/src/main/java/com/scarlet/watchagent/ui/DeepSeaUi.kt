@@ -156,32 +156,6 @@ fun WatchTimeText(modifier: Modifier = Modifier) {
     )
 }
 
-/**
- * Silver fade under the status time. Scrolling screens use it so cards sliding
- * beneath the clock read as defocused rather than colliding with the digits.
- * Draw it before [WatchTimeText] and after the scrolling content.
- */
-@Composable
-fun TopFadeScrim(
-    modifier: Modifier = Modifier,
-    height: Dp = 46.dp,
-    topAlpha: Float = 0.97f,
-    midAlpha: Float = 0.80f,
-) {
-    Box(
-        modifier
-            .fillMaxWidth()
-            .height(height)
-            .background(
-                Brush.verticalGradient(
-                    0f to WatchColors.Background.copy(alpha = topAlpha),
-                    0.55f to WatchColors.Background.copy(alpha = midAlpha),
-                    1f to Color.Transparent,
-                ),
-            ),
-    )
-}
-
 /** Ink-outlined round button on the silver canvas. */
 @Composable
 fun RoundIconButton(
