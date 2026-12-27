@@ -1,0 +1,199 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<WatchFace width="480" height="480">
+    <Metadata key="CLOCK_TYPE" value="DIGITAL" />
+    <Metadata key="PREVIEW_TIME" value="10:09:00" />
+
+    <BitmapFonts>
+        <BitmapFont name="time_dark">
+            <Character name="0" resource="td_0" width="30" height="38" />
+            <Character name="1" resource="td_1" width="30" height="38" />
+            <Character name="2" resource="td_2" width="30" height="38" />
+            <Character name="3" resource="td_3" width="30" height="38" />
+            <Character name="4" resource="td_4" width="30" height="38" />
+            <Character name="5" resource="td_5" width="30" height="38" />
+            <Character name="6" resource="td_6" width="30" height="38" />
+            <Character name="7" resource="td_7" width="30" height="38" />
+            <Character name="8" resource="td_8" width="30" height="38" />
+            <Character name="9" resource="td_9" width="30" height="38" />
+        </BitmapFont>
+        <BitmapFont name="time_light">
+            <Character name="0" resource="tl_0" width="32" height="40" />
+            <Character name="1" resource="tl_1" width="32" height="40" />
+            <Character name="2" resource="tl_2" width="32" height="40" />
+            <Character name="3" resource="tl_3" width="32" height="40" />
+            <Character name="4" resource="tl_4" width="32" height="40" />
+            <Character name="5" resource="tl_5" width="32" height="40" />
+            <Character name="6" resource="tl_6" width="32" height="40" />
+            <Character name="7" resource="tl_7" width="32" height="40" />
+            <Character name="8" resource="tl_8" width="32" height="40" />
+            <Character name="9" resource="tl_9" width="32" height="40" />
+            <Character name=":" resource="tl_colon" width="14" height="40" />
+        </BitmapFont>
+        <BitmapFont name="date_small">
+            <Character name="0" resource="ds_0" width="12" height="26" />
+            <Character name="1" resource="ds_1" width="12" height="26" />
+            <Character name="2" resource="ds_2" width="12" height="26" />
+            <Character name="3" resource="ds_3" width="12" height="26" />
+            <Character name="4" resource="ds_4" width="12" height="26" />
+            <Character name="5" resource="ds_5" width="12" height="26" />
+            <Character name="6" resource="ds_6" width="12" height="26" />
+            <Character name="7" resource="ds_7" width="12" height="26" />
+            <Character name="8" resource="ds_8" width="12" height="26" />
+            <Character name="9" resource="ds_9" width="12" height="26" />
+            <Character name="-" resource="ds_dash" width="12" height="26" />
+        </BitmapFont>
+        <BitmapFont name="step_light">
+            <Character name="0" resource="ss_0" width="12" height="26" />
+            <Character name="1" resource="ss_1" width="12" height="26" />
+            <Character name="2" resource="ss_2" width="12" height="26" />
+            <Character name="3" resource="ss_3" width="12" height="26" />
+            <Character name="4" resource="ss_4" width="12" height="26" />
+            <Character name="5" resource="ss_5" width="12" height="26" />
+            <Character name="6" resource="ss_6" width="12" height="26" />
+            <Character name="7" resource="ss_7" width="12" height="26" />
+            <Character name="8" resource="ss_8" width="12" height="26" />
+            <Character name="9" resource="ss_9" width="12" height="26" />
+        </BitmapFont>
+        <BitmapFont name="med_light">
+            <Character name="0" resource="ml_0" width="16" height="26" />
+            <Character name="1" resource="ml_1" width="16" height="26" />
+            <Character name="2" resource="ml_2" width="16" height="26" />
+            <Character name="3" resource="ml_3" width="16" height="26" />
+            <Character name="4" resource="ml_4" width="16" height="26" />
+            <Character name="5" resource="ml_5" width="16" height="26" />
+            <Character name="6" resource="ml_6" width="16" height="26" />
+            <Character name="7" resource="ml_7" width="16" height="26" />
+            <Character name="8" resource="ml_8" width="16" height="26" />
+            <Character name="9" resource="ml_9" width="16" height="26" />
+            <Character name="%" resource="ml_pct" width="16" height="26" />
+        </BitmapFont>
+        <BitmapFont name="med_dark">
+            <Character name="0" resource="md_0" width="16" height="26" />
+            <Character name="1" resource="md_1" width="16" height="26" />
+            <Character name="2" resource="md_2" width="16" height="26" />
+            <Character name="3" resource="md_3" width="16" height="26" />
+            <Character name="4" resource="md_4" width="16" height="26" />
+            <Character name="5" resource="md_5" width="16" height="26" />
+            <Character name="6" resource="md_6" width="16" height="26" />
+            <Character name="7" resource="md_7" width="16" height="26" />
+            <Character name="8" resource="md_8" width="16" height="26" />
+            <Character name="9" resource="md_9" width="16" height="26" />
+            <Character name="%" resource="md_pct" width="16" height="26" />
+        </BitmapFont>
+        <BitmapFont name="weekday_font">
+            <Character name="1" resource="wc_1" width="36" height="38" />
+            <Character name="2" resource="wc_2" width="36" height="38" />
+            <Character name="3" resource="wc_3" width="36" height="38" />
+            <Character name="4" resource="wc_4" width="36" height="38" />
+            <Character name="5" resource="wc_5" width="36" height="38" />
+            <Character name="6" resource="wc_6" width="36" height="38" />
+            <Character name="7" resource="wc_7" width="36" height="38" />
+        </BitmapFont>
+    </BitmapFonts>
+
+    <Scene backgroundColor="#FF000000">
+
+        <Group x="0" y="0" width="480" height="480" name="interactive_root" alpha="255">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+
+            <PartImage x="0" y="0" width="480" height="480">
+                <Image resource="bg" />
+            </PartImage>
+
+            <PartText x="70" y="214" width="30" height="38">
+                <Text align="START">
+                    <BitmapFont family="time_dark" size="38">
+                        <Template><![CDATA[%d]]><Parameter expression="floor([HOUR_0_23]/10)" /></Template>
+                    </BitmapFont>
+                </Text>
+            </PartText>
+            <PartText x="168" y="214" width="30" height="38">
+                <Text align="START">
+                    <BitmapFont family="time_dark" size="38">
+                        <Template><![CDATA[%d]]><Parameter expression="[HOUR_0_23]%10" /></Template>
+                    </BitmapFont>
+                </Text>
+            </PartText>
+            <PartText x="294" y="210" width="30" height="38">
+                <Text align="START">
+                    <BitmapFont family="time_dark" size="38">
+                        <Template><![CDATA[%d]]><Parameter expression="floor([MINUTE]/10)" /></Template>
+                    </BitmapFont>
+                </Text>
+            </PartText>
+            <PartText x="383" y="214" width="30" height="38">
+                <Text align="START">
+                    <BitmapFont family="time_dark" size="38">
+                        <Template><![CDATA[%d]]><Parameter expression="[MINUTE]%10" /></Template>
+                    </BitmapFont>
+                </Text>
+            </PartText>
+
+            <PartText x="73" y="363" width="60" height="26" angle="13" pivotX="0.5" pivotY="0.5">
+                <Text align="START">
+                    <BitmapFont family="date_small" size="26">
+                        <Template><![CDATA[%s-%s]]><Parameter expression="[MONTH_Z]" /><Parameter expression="[DAY_Z]" /></Template>
+                    </BitmapFont>
+                </Text>
+            </PartText>
+
+            <PartText x="137" y="369" width="36" height="38" angle="8" pivotX="0.5" pivotY="0.5">
+                <Text align="START">
+                    <BitmapFont family="weekday_font" size="38">
+                        <Template><![CDATA[%d]]><Parameter expression="[DAY_OF_WEEK]" /></Template>
+                    </BitmapFont>
+                </Text>
+            </PartText>
+
+            <PartText x="345" y="59" width="60" height="26">
+                <Text align="START">
+                    <BitmapFont family="med_light" size="26">
+                        <Template><![CDATA[%d]]><Parameter expression="round([HEART_RATE])" /></Template>
+                    </BitmapFont>
+                </Text>
+            </PartText>
+
+            <PartText x="221" y="391" width="60" height="26">
+                <Text align="START">
+                    <BitmapFont family="med_dark" size="26">
+                        <Template><![CDATA[%s%%]]><Parameter expression="[BATTERY_PERCENT]" /></Template>
+                    </BitmapFont>
+                </Text>
+            </PartText>
+
+            <PartText x="362" y="363" width="60" height="26" angle="-12" pivotX="0.5" pivotY="0.5">
+                <Text align="START">
+                    <BitmapFont family="step_light" size="26">
+                        <Template><![CDATA[%d]]><Parameter expression="[STEP_COUNT]" /></Template>
+                    </BitmapFont>
+                </Text>
+            </PartText>
+        </Group>
+
+        <Group x="0" y="0" width="480" height="480" name="ambient_root" alpha="0">
+            <Variant mode="AMBIENT" target="alpha" value="255" />
+
+            <PartText x="160" y="150" width="160" height="40">
+                <Text align="CENTER">
+                    <BitmapFont family="time_light" size="40">
+                        <Template><![CDATA[%s:%s]]><Parameter expression="[HOUR_0_23_Z]" /><Parameter expression="[MINUTE_Z]" /></Template>
+                    </BitmapFont>
+                </Text>
+            </PartText>
+
+            <PartDraw x="180" y="206" width="120" height="3">
+                <Rectangle x="0" y="0" width="120" height="3">
+                    <Fill color="#FFF29A2E" />
+                </Rectangle>
+            </PartDraw>
+
+            <PartText x="150" y="222" width="180" height="26">
+                <Text align="CENTER">
+                    <BitmapFont family="date_small" size="26">
+                        <Template><![CDATA[%s-%s]]><Parameter expression="[MONTH_Z]" /><Parameter expression="[DAY_Z]" /></Template>
+                    </BitmapFont>
+                </Text>
+            </PartText>
+        </Group>
+    </Scene>
+</WatchFace>
