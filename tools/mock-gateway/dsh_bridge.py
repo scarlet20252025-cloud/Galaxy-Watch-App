@@ -191,6 +191,76 @@ def _collapse(text, limit):
     return " ".join((text or "").split())[:limit]
 
 
+def select_sessions_with_workspaces(raw_list, created_blank, created_ids, limit):
+    """Pick the sessions shown on the watch.
+
+    Keep newly created blank sessions pinned first, then make sure every
+    workspace gets its newest representative (preferring a non-blank session
+    when one exists), and finally fill remaining slots with the newest
+    non-blank sessions. Without the per-workspace step a quiet workspace such
+    as 闲聊 or 作业 falls outside the top-N newest list and disappears.
+    """
+    limit = max(1, int(limit))
+    selected = []
+    seen = set()
+
+    def add(row):
+        sid = str(row.get("id") or "")
+        if sid == "" or sid in seen:
+            return
+        seen.add(sid)
+        selected.append(row)
+
+    for row in created_blank:
+        if len(selected) >= limit:
+            break
+        add(row)
+
+    representatives = {}
+    for row in raw_list:
+        if row.get("subagent") or not row.get("id"):
+            continue
+        sid = str(row.get("id"))
+        if sid in created_ids:
+            continue
+        key = str(row.get("project") or row.get("projectPath") or "")
+        current = representatives.get(key)
+        if current is None or (current.get("blank") and not row.get("blank")):
+            representatives[key] = row
+
+    for row in representatives.values():
+        if len(selected) >= limit:
+            break
+        add(row)
+
+    for row in raw_list:
+        if len(selected) >= limit:
+            break
+        if row.get("subagent") or row.get("blank") or not row.get("id"):
+            continue
+        if str(row.get("id")) in created_ids:
+            continue
+        add(row)
+
+    # Keep the relay's running/newest-first order for everything except the
+    # freshly created blank sessions, which stay pinned at the top.
+    selected_ids = {str(row.get("id") or "") for row in selected}
+    ordered = []
+    ordered_ids = set()
+
+    def append_ordered(row):
+        sid = str(row.get("id") or "")
+        if sid in selected_ids and sid not in ordered_ids:
+            ordered_ids.add(sid)
+            ordered.append(row)
+
+    for row in created_blank:
+        append_ordered(row)
+    for row in raw_list:
+        append_ordered(row)
+    return ordered
+
+
 class DshBridge:
     def __init__(self, gateway, base_url, token="", token_file="", session_limit=8, poll_seconds=3.0,
                  code="", log=print, use_events=False):
@@ -326,12 +396,7 @@ class DshBridge:
             # Non-blank now: normal visible ordering takes over.
         self._created_sessions = keep_created[:5]
         created_ids = set(self._created_sessions)
-        visible = created_blank + [
-            s for s in raw_list
-            if not s.get("subagent") and not s.get("blank") and s.get("id")
-            and str(s.get("id")) not in created_ids
-        ]
-        selected = visible[: self.session_limit]
+        selected = select_sessions_with_workspaces(raw_list, created_blank, created_ids, self.session_limit)
         sids = [s["id"] for s in selected]
 
         details = {}
