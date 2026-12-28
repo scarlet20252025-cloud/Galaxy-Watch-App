@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -27,12 +29,34 @@ class AgentConnectionService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private var lastText: String = ""
     private val refreshNotification = Runnable { refreshNotificationText() }
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val connectionHeartbeat = object : Runnable {
+        override fun run() {
+            try {
+                AgentRuntime.client.wakeOrReconnect()
+            } catch (_: Exception) {
+            }
+            main.postDelayed(this, 30_000L)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         createChannel()
         startAsForeground()
         AgentRuntime.ensureStarted(applicationContext)
+        try {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    AgentRuntime.client.wakeOrReconnect()
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        } catch (_: Exception) {
+        }
+        main.postDelayed(connectionHeartbeat, 30_000L)
         AgentRuntime.store.onNotificationSummary = {
             // Coalesce bursts of snapshot/delta updates into one notification
             // refresh; notification updates are relatively expensive on Wear OS.
@@ -47,7 +71,13 @@ class AgentConnectionService : Service() {
             AgentRuntime.store.onNotificationSummary = null
         }
         main.removeCallbacks(refreshNotification)
+        main.removeCallbacks(connectionHeartbeat)
         main.removeCallbacksAndMessages(null)
+        try {
+            networkCallback?.let { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) }
+        } catch (_: Exception) {
+        }
+        networkCallback = null
         super.onDestroy()
     }
 
@@ -72,6 +102,7 @@ class AgentConnectionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         AgentRuntime.ensureStarted(applicationContext)
+        AgentRuntime.client.wakeOrReconnect()
         return START_STICKY
     }
 

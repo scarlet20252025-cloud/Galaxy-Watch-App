@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import com.scarlet.watchagent.service.AgentConnectionService
 import com.scarlet.watchagent.service.WakeWordService
 import com.scarlet.watchagent.ui.AgentApp
+import com.scarlet.watchagent.network.AgentRuntime
 import com.scarlet.watchagent.voice.LocalTts
 import com.scarlet.watchagent.voice.VoiceRuntime
 
@@ -91,6 +92,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Coming back to the foreground is a reliable moment to retry a dropped link.
+        try {
+            AgentRuntime.ensureStarted(applicationContext)
+            AgentRuntime.client.wakeOrReconnect()
+        } catch (_: Exception) {
+        }
         // Android 14+ only allows starting a microphone FGS while an Activity is
         // visible. If the user left wake word enabled, restore it on foreground;
         // otherwise make sure a previously-enabled KWS service is stopped.

@@ -30,6 +30,8 @@ class AgentClient(
     @Volatile private var socket: WebSocket? = null
     @Volatile private var watchedSession: String = ""
     private var manuallyClosed = false
+    @Volatile private var userWantsConnection = false
+    @Volatile private var lastServerAt: Long = 0L
     private var attempt = 0
     private var reconnect: Runnable? = null
     private var pingRunnable: Runnable? = null
@@ -55,9 +57,49 @@ class AgentClient(
         pingRunnable = null
     }
 
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!manuallyClosed && userWantsConnection) {
+                val ws = socket
+                if (ws != null) {
+                    if (store.connection == ConnectionState.CONNECTED &&
+                        lastServerAt > 0L &&
+                        System.currentTimeMillis() - lastServerAt > 120_000L
+                    ) {
+                        Log.i(TAG, "connection stale (>120s), forcing reconnect")
+                        reconnect()
+                    }
+                } else if (reconnect == null) {
+                    scheduleReconnect()
+                }
+            }
+            main.postDelayed(this, 15_000L)
+        }
+    }
+
+    init {
+        main.postDelayed(watchdog, 15_000L)
+    }
+
+    /** Called when the UI resumes, the service restarts, or the network comes back. */
+    fun wakeOrReconnect() {
+        if (manuallyClosed || !userWantsConnection) return
+        main.post {
+            if (manuallyClosed || !userWantsConnection) return@post
+            if (socket != null) return@post
+            reconnect?.let { main.removeCallbacks(it) }
+            reconnect = null
+            attempt = 0
+            Log.i(TAG, "wakeOrReconnect: immediate reconnect")
+            open()
+        }
+    }
+
     fun connect() {
         manuallyClosed = false
+        userWantsConnection = true
         attempt = 0
+        lastServerAt = 0L
         main.post { open() }
     }
 
@@ -127,6 +169,7 @@ class AgentClient(
                 return
             }
             attempt = 0
+            lastServerAt = System.currentTimeMillis()
             main.post {
                 if (socket !== webSocket) return@post
                 store.setConnected()
@@ -142,6 +185,7 @@ class AgentClient(
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             if (socket !== webSocket) return
+            lastServerAt = System.currentTimeMillis()
             val envelope = AgentProtocol.parse(text) ?: return
             main.post {
                 if (socket === webSocket) handle(envelope)
@@ -407,6 +451,7 @@ class AgentClient(
 
     fun disconnect() {
         manuallyClosed = true
+        userWantsConnection = false
         stopPing()
         reconnect?.let { main.removeCallbacks(it) }
         reconnect = null
@@ -417,6 +462,8 @@ class AgentClient(
 
     fun reconnect() {
         manuallyClosed = true
+        userWantsConnection = true
+        lastServerAt = 0L
         stopPing()
         reconnect?.let { main.removeCallbacks(it) }
         reconnect = null
@@ -429,6 +476,7 @@ class AgentClient(
 
     fun shutdown() {
         manuallyClosed = true
+        userWantsConnection = false
         stopPing()
         reconnect?.let { main.removeCallbacks(it) }
         reconnect = null
