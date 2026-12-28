@@ -52,9 +52,12 @@ class VoiceOrbView @JvmOverloads constructor(
     private var label: String = ""
     private var transcript: String = ""
     private var replyText: String = ""
-    private var lastShownText: String = ""
-    private var highlightStart: Int = 0
-    private var highlightAtNanos: Long = 0L
+    private enum class CaptionKind { NONE, REPLY, TRANSCRIPT }
+    private var captionKind: CaptionKind = CaptionKind.NONE
+    private var captionPages: List<List<String>> = emptyList()
+    private var captionLayoutKey: String = ""
+    private var replyPage: Int = 0
+    private var pendingPageTap: Runnable? = null
     private var cancelListener: (() -> Unit)? = null
 
     fun setOnCancelListener(listener: () -> Unit) {
@@ -77,11 +80,25 @@ class VoiceOrbView @JvmOverloads constructor(
                     dx * dx + dy * dy <= doubleTapSlop * doubleTapSlop
                 ) {
                     lastTapUpAt = 0L
+                    cancelPendingPageTap()
                     cancelListener?.invoke()
                 } else {
                     lastTapUpAt = now
                     lastTapX = event.x
                     lastTapY = event.y
+                    if (captionKind == CaptionKind.REPLY && captionPages.size > 1) {
+                        val delta = if (event.x > width * 0.5f) 1 else -1
+                        cancelPendingPageTap()
+                        val action = Runnable {
+                            pendingPageTap = null
+                            if (captionPages.size > 1) {
+                                replyPage = (replyPage + delta).coerceIn(0, captionPages.size - 1)
+                                postInvalidateOnAnimation()
+                            }
+                        }
+                        pendingPageTap = action
+                        postDelayed(action, 300L)
+                    }
                 }
             }
         }
@@ -163,32 +180,24 @@ class VoiceOrbView @JvmOverloads constructor(
 
         val rawTranscript = state.transcript?.trim().orEmpty()
         val rawReply = state.reply?.trim().orEmpty()
+        val wasPlaying = phase == VoicePhase.PLAYING
+        val previousReply = replyText
         when (state.phase) {
             VoicePhase.ACKNOWLEDGING -> {
                 transcript = ""
                 replyText = ""
-            }
-            VoicePhase.PLAYING -> {
-                transcript = ""
-                replyText = rawReply
+                cancelPendingPageTap()
             }
             else -> {
                 transcript = rawTranscript
-                replyText = if (rawTranscript.isEmpty()) rawReply else ""
+                replyText = rawReply
             }
         }
-
-        val shownText = activeSubtitle()
-        if (shownText != lastShownText) {
-            var common = 0
-            while (common < lastShownText.length && common < shownText.length &&
-                lastShownText[common] == shownText[common]
-            ) {
-                common++
-            }
-            highlightStart = common
-            highlightAtNanos = System.nanoTime()
-            lastShownText = shownText
+        if ((state.phase == VoicePhase.PLAYING && !wasPlaying) ||
+            (rawReply.isNotEmpty() && rawReply != previousReply)
+        ) {
+            replyPage = 0
+            cancelPendingPageTap()
         }
 
         val now = System.nanoTime()
@@ -212,6 +221,7 @@ class VoiceOrbView @JvmOverloads constructor(
     }
 
     fun startDismiss() {
+        cancelPendingPageTap()
         if (!dismissing) {
             dismissing = true
             postInvalidateOnAnimation()
@@ -226,16 +236,24 @@ class VoiceOrbView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        cancelPendingPageTap()
         lastFrameNanos = 0L
     }
 
-    private fun activeSubtitle(): String = when {
-        transcript.isNotEmpty() &&
-            (phase == VoicePhase.RECORDING || phase == VoicePhase.CONNECTING || phase == VoicePhase.WAITING) -> transcript
-        replyText.isNotEmpty() &&
-            (phase == VoicePhase.PLAYING || phase == VoicePhase.CONNECTING ||
-                phase == VoicePhase.RECORDING || phase == VoicePhase.WAITING) -> replyText
-        else -> ""
+    private fun activeCaption(): Pair<CaptionKind, String> = when (phase) {
+        VoicePhase.ACKNOWLEDGING -> CaptionKind.NONE to ""
+        VoicePhase.PLAYING -> when {
+            replyText.isNotEmpty() -> CaptionKind.REPLY to replyText
+            transcript.isNotEmpty() -> CaptionKind.TRANSCRIPT to transcript
+            else -> CaptionKind.NONE to ""
+        }
+        VoicePhase.RECORDING, VoicePhase.CONNECTING, VoicePhase.WAITING ->
+            if (transcript.isNotEmpty()) CaptionKind.TRANSCRIPT to transcript else CaptionKind.NONE to ""
+        else -> when {
+            transcript.isNotEmpty() -> CaptionKind.TRANSCRIPT to transcript
+            replyText.isNotEmpty() -> CaptionKind.REPLY to replyText
+            else -> CaptionKind.NONE to ""
+        }
     }
 
     private fun labelFor(p: VoicePhase, raw: String): String = when (p) {
@@ -323,8 +341,8 @@ class VoiceOrbView @JvmOverloads constructor(
         }
         lastFrameNanos = now
 
-        val subtitle = activeSubtitle()
-        val hasSubtitle = subtitle.isNotEmpty()
+        val (activeKind, activeText) = activeCaption()
+        val hasSubtitle = activeKind != CaptionKind.NONE && activeText.isNotEmpty()
         val targetPalette = paletteFor(phase)
 
         // Advance simulation & springs
@@ -382,19 +400,34 @@ class VoiceOrbView @JvmOverloads constructor(
             drawStatusCapsule(canvas, cx, pillCenterY, targetPalette.accentColor)
         }
 
-        // Layer 5: Circular-safe live subtitle (never clipped by round watch bezel, never ellipsized)
+        // Layer 5: Stable caption. Fixed geometry, left-aligned lines, paged
+        // replies and tail-paged transcripts; never auto-shrinks or re-centers
+        // text while words arrive, so the caption cannot "jump".
         if (hasSubtitle) {
-            val bandTop = max(pillCenterY + 18f * density, h * 0.585f)
-            val bandBottom = h * 0.91f
-            drawCircularSafeSubtitle(
-                canvas = canvas,
-                text = subtitle,
-                w = w,
-                h = h,
-                top = bandTop,
-                bottom = bandBottom,
-                accentColor = targetPalette.accentColor,
-            )
+            val bandTop = h * 0.625f
+            val bandBottom = h * 0.92f
+            val layoutKey = activeKind.name + "|" + activeText.length + "|" +
+                activeText.hashCode() + "|" + w.toInt() + "|" + h.toInt()
+            if (layoutKey != captionLayoutKey) {
+                captionLayoutKey = layoutKey
+                captionPages = paginateCircular(activeText, bandTop, bandBottom, w, h, subtitlePaint)
+                if (captionPages.isEmpty()) captionPages = listOf(listOf(""))
+                replyPage = replyPage.coerceIn(0, (captionPages.size - 1).coerceAtLeast(0))
+            }
+            captionKind = activeKind
+            val shownPage = if (activeKind == CaptionKind.REPLY) {
+                replyPage.coerceIn(0, (captionPages.size - 1).coerceAtLeast(0))
+            } else {
+                (captionPages.size - 1).coerceAtLeast(0)
+            }
+            drawCaptionPage(canvas, captionPages.getOrElse(shownPage) { emptyList() }, bandTop, w, h)
+            if (captionPages.size > 1) {
+                drawPageIndicator(canvas, shownPage, captionPages.size, w, h, targetPalette.accentColor)
+            }
+        } else {
+            captionKind = CaptionKind.NONE
+            captionPages = emptyList()
+            captionLayoutKey = ""
         }
 
         if (isAttachedToWindow && (phase != VoicePhase.IDLE || dismissing)) {
@@ -559,154 +592,125 @@ class VoiceOrbView @JvmOverloads constructor(
         canvas.drawText(label, startX + indicatorW + gap, baseline, labelPaint)
     }
 
-    /**
-     * Draws all of [text] in the lower circular area, adapting each line's max width to the
-     * circular chord of the 480x480 round watch display so lines are never clipped by the bezel.
-     * Auto-scales from 13sp down to 7.5sp without truncation or ellipsis.
-     */
-    private fun drawCircularSafeSubtitle(
-        canvas: Canvas,
-        text: String,
-        w: Float,
-        h: Float,
-        top: Float,
-        bottom: Float,
-        accentColor: Int,
-    ) {
-        val availHeight = bottom - top
-        if (availHeight <= 0f) return
-
-        val cx = w * 0.5f
-        val cyScreen = h * 0.5f
-        val safeRadius = min(w, h) * 0.5f - 18f * density
-
-        fun chordWidthAt(y: Float): Float {
-            val dy = y - cyScreen
-            val sq = safeRadius * safeRadius - dy * dy
-            if (sq <= 0f) return w * 0.35f
-            return (2f * sqrt(sq)).coerceIn(w * 0.35f, w * 0.84f)
-        }
-
-        // Fixed 12sp while the subtitle fits in the available lines (4 lines on
-        // 480x480). This eliminates the jarring font-size jumps between partial
-        // updates; only genuinely long replies are shrunk to fit without truncation.
-        var lines: List<WrappedLine>? = null
-        var sizeSp = 12f
-        val minSizeSp = 7.5f
-        subtitlePaint.textSize = sizeSp * density
-        val fixedLineHeight = subtitlePaint.textSize * 1.26f
-        val fixedCandidate = wrapLinesCircular(text, top, fixedLineHeight, ::chordWidthAt, subtitlePaint)
-        if (fixedCandidate.size * fixedLineHeight <= availHeight) {
-            lines = fixedCandidate
-        } else {
-            sizeSp = 11.5f
-            while (sizeSp >= minSizeSp) {
-                subtitlePaint.textSize = sizeSp * density
-                val lineHeight = subtitlePaint.textSize * 1.26f
-                val candidate = wrapLinesCircular(text, top, lineHeight, ::chordWidthAt, subtitlePaint)
-                if (candidate.size * lineHeight <= availHeight) {
-                    lines = candidate
-                    break
-                }
-                sizeSp -= 0.5f
-            }
-            if (lines == null) {
-                subtitlePaint.textSize = minSizeSp * density
-                val lineHeight = subtitlePaint.textSize * 1.24f
-                lines = wrapLinesCircular(text, top, lineHeight, ::chordWidthAt, subtitlePaint)
-            }
-        }
-        if (lines.isEmpty()) return
-
-        val naturalLH = subtitlePaint.textSize * 1.26f
-        val lineHeight = if (lines.size * naturalLH > availHeight) {
-            (availHeight / lines.size).coerceAtLeast(subtitlePaint.textSize * 0.85f)
-        } else {
-            naturalLH
-        }
-
-        // Smoothly blend newly arrived / self-corrected suffix from phase accent -> crisp white
-        // over 480ms (full opacity throughout, zero flicker).
-        val elapsed = if (highlightAtNanos == 0L) Long.MAX_VALUE else System.nanoTime() - highlightAtNanos
-        val highlightBlend = if (highlightStart >= 0 && elapsed < 480_000_000L) {
-            val f = (1f - elapsed / 480_000_000f).coerceIn(0f, 1f)
-            f * f // ease-out color settle
-        } else {
-            0f
-        }
-
-        val baseColor = Color.parseColor("#F6FAFD")
-        val hiColor = blendColor(baseColor, accentColor, highlightBlend)
-
-        var baseline = top + subtitlePaint.textSize
-        for (line in lines) {
-            val lineWidth = subtitlePaint.measureText(line.text)
-            val startX = cx - lineWidth * 0.5f
-            val lineStart = line.start
-            val lineEnd = lineStart + line.text.length
-
-            if (highlightBlend > 0.01f && highlightStart < lineEnd) {
-                if (highlightStart <= lineStart) {
-                    subtitlePaint.color = hiColor
-                    canvas.drawText(line.text, startX, baseline, subtitlePaint)
-                } else {
-                    val split = (highlightStart - lineStart).coerceIn(0, line.text.length)
-                    val prefix = line.text.substring(0, split)
-                    val suffix = line.text.substring(split)
-                    subtitlePaint.color = baseColor
-                    canvas.drawText(prefix, startX, baseline, subtitlePaint)
-                    subtitlePaint.color = hiColor
-                    canvas.drawText(suffix, startX + subtitlePaint.measureText(prefix), baseline, subtitlePaint)
-                }
-            } else {
-                subtitlePaint.color = baseColor
-                canvas.drawText(line.text, startX, baseline, subtitlePaint)
-            }
-            baseline += lineHeight
-        }
+    private fun cancelPendingPageTap() {
+        pendingPageTap?.let { removeCallbacks(it) }
+        pendingPageTap = null
     }
 
-    private data class WrappedLine(val text: String, val start: Int)
+    private fun chordWidthAt(y: Float, w: Float, h: Float): Float {
+        val safeRadius = min(w, h) * 0.5f - 12f * density
+        val dy = y - h * 0.5f
+        val sq = safeRadius * safeRadius - dy * dy
+        if (sq <= 0f) return w * 0.30f
+        return (2f * sqrt(sq)).coerceIn(w * 0.28f, w * 0.90f)
+    }
 
-    private fun wrapLinesCircular(
+    /**
+     * Wrap text into pages of fixed-height lines using the circular chord width
+     * for each slot. A new page starts at slot 0, so every page uses the same
+     * geometry; line breaks inside a page never depend on previous pages.
+     */
+    private fun paginateCircular(
         text: String,
         top: Float,
-        lineHeight: Float,
-        chordWidthAt: (Float) -> Float,
+        bottom: Float,
+        w: Float,
+        h: Float,
         paint: Paint,
-    ): List<WrappedLine> {
-        val lines = ArrayList<WrappedLine>()
-        val line = StringBuilder()
-        var lineStart = 0
+    ): List<List<String>> {
+        val lineHeight = paint.textSize * 1.30f
+        val maxLines = ((bottom - top) / lineHeight).toInt().coerceAtLeast(1)
+        val result = ArrayList<List<String>>()
+        var page = ArrayList<String>()
+        var line = StringBuilder()
+        var slot = 0
+        val sidePad = 4f * density
+        fun maxWidth(): Float {
+            val cy = top + (slot + 0.5f) * lineHeight
+            return (chordWidthAt(cy, w, h) - sidePad * 2f).coerceAtLeast(paint.textSize * 2.2f)
+        }
+        fun flushLine() {
+            page.add(line.toString())
+            line = StringBuilder()
+            slot++
+            if (slot >= maxLines) {
+                result.add(page)
+                page = ArrayList()
+                slot = 0
+            }
+        }
+        if (text.isBlank()) return listOf(listOf(""))
         val noStart = "。，、？！；：）》」』】”’,.!?;:"
         var i = 0
         while (i < text.length) {
             val ch = text[i]
             if (ch == '\n') {
-                if (line.isNotEmpty()) lines.add(WrappedLine(line.toString(), lineStart))
-                line.setLength(0)
+                flushLine()
                 i++
-                lineStart = i
                 continue
             }
-            val lineY = top + (lines.size + 0.5f) * lineHeight
-            val maxWidth = chordWidthAt(lineY)
             line.append(ch)
-            if (line.length > 1 && paint.measureText(line.toString()) > maxWidth) {
+            if (line.length > 1 && paint.measureText(line.toString()) > maxWidth()) {
                 if (ch in noStart) {
                     i++
                     continue
                 }
-                line.setLength(line.length - 1)
-                lines.add(WrappedLine(line.toString(), lineStart))
-                lineStart = i
-                line.setLength(0)
+                line.deleteCharAt(line.length - 1)
+                flushLine()
+                line.append(ch)
+                i++
                 continue
             }
             i++
         }
-        if (line.isNotEmpty()) lines.add(WrappedLine(line.toString(), lineStart))
-        return lines
+        if (line.isNotEmpty() || page.isNotEmpty()) {
+            if (line.isNotEmpty() || page.isEmpty()) page.add(line.toString())
+        }
+        if (page.isNotEmpty()) result.add(page)
+        return if (result.isEmpty()) listOf(listOf("")) else result
+    }
+
+    private fun drawCaptionPage(canvas: Canvas, lines: List<String>, top: Float, w: Float, h: Float) {
+        val lineHeight = subtitlePaint.textSize * 1.30f
+        val fm = subtitlePaint.fontMetrics
+        val sidePad = 4f * density
+        val cx = w * 0.5f
+        subtitlePaint.color = Color.parseColor("#F6FAFD")
+        for (slot in lines.indices) {
+            val lineY = top + slot * lineHeight
+            val cy = lineY + lineHeight * 0.5f
+            val chord = chordWidthAt(cy, w, h)
+            val maxW = (chord - sidePad * 2f).coerceAtLeast(subtitlePaint.textSize * 2.2f)
+            val x = cx - maxW * 0.5f
+            val baseline = lineY + (lineHeight - (fm.descent - fm.ascent)) * 0.5f - fm.ascent
+            canvas.drawText(lines[slot], x, baseline, subtitlePaint)
+        }
+    }
+
+    private fun drawPageIndicator(
+        canvas: Canvas,
+        pageIndex: Int,
+        pageCount: Int,
+        w: Float,
+        h: Float,
+        accentColor: Int,
+    ) {
+        val y = h * 0.935f
+        val cx = w * 0.5f
+        if (pageCount <= 7) {
+            val dotGap = 5f * density
+            val radius = 1.6f * density
+            val startX = cx - (pageCount - 1) * dotGap * 0.5f
+            uiPaint.style = Paint.Style.FILL
+            for (i in 0 until pageCount) {
+                uiPaint.color = if (i == pageIndex) accentColor else Color.argb(110, 255, 255, 255)
+                canvas.drawCircle(startX + i * dotGap, y, if (i == pageIndex) radius * 1.25f else radius, uiPaint)
+            }
+        } else {
+            labelPaint.textAlign = Paint.Align.CENTER
+            canvas.drawText("${pageIndex + 1}/$pageCount", cx, y + 3f * density, labelPaint)
+            labelPaint.textAlign = Paint.Align.LEFT
+        }
     }
 
     /** Clean multi-layer Canvas fallback if RuntimeShader is ever unavailable. */

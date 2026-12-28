@@ -286,6 +286,101 @@ class DshBridge:
         # only change one session; without this cache every event re-fetched
         # details for all 8 visible sessions via the relay.
         self._detail_cache = {}
+        # Per-session recent message history accumulated from DSH's latest
+        # batches (DSH only returns the newest batch, not the whole history).
+        # Keep enough messages so leaving/re-entering a watch chat never drops
+        # the user's sent message or recent replies.
+        self.history_target = 30
+        self.history_max = 60
+        self._msg_cache = {}
+        self._history_cursor = {}
+        self._history_preload_done = set()
+
+    @staticmethod
+    def _msg_key(msg):
+        seq = msg.get("seq")
+        if seq is not None:
+            return "seq:%s" % seq
+        return "raw:%s:%s:%s" % (
+            msg.get("role"), msg.get("time"), hash(str(msg.get("text") or "")))
+
+    def _merge_messages(self, sid, msgs):
+        cache = self._msg_cache.setdefault(sid, {})
+        for m in msgs or []:
+            if isinstance(m, dict):
+                cache[self._msg_key(m)] = m
+        def sort_key(item):
+            try:
+                return int(item[1].get("seq") or 0)
+            except Exception:
+                return 0
+        ordered = sorted(cache.items(), key=sort_key)
+        overflow = len(ordered) - self.history_max
+        if overflow > 0:
+            for k, _ in ordered[:overflow]:
+                cache.pop(k, None)
+            ordered = ordered[overflow:]
+        return [m for _, m in ordered]
+
+    def _ordered_messages(self, sid):
+        cache = self._msg_cache.get(sid) or {}
+        def sort_key(item):
+            try:
+                return int(item[1].get("seq") or 0)
+            except Exception:
+                return 0
+        return [m for _, m in sorted(cache.items(), key=sort_key)]
+
+    def ensure_history(self, sid, target=None, max_pages=32):
+        """Hydrate a session's message cache from relay history pages.
+
+        DSH's latest-batch response often contains only one message (e.g. an
+        empty assistant placeholder). Older pages are requested through=beforeSeq
+        until target messages are cached or no older page exists. Returns True
+        when new messages were added.
+        """
+        target = int(target or self.history_target)
+        before_count = len(self._msg_cache.get(sid, {}))
+        detail = None
+        cached = self._detail_cache.get(sid)
+        if cached is not None:
+            detail = cached[1]
+        if detail is None:
+            detail = self._fetch_session(sid)
+        if detail:
+            self._merge_messages(sid, detail.get("messages") or [])
+        if sid in self._history_cursor:
+            has_more, before = self._history_cursor[sid]
+        else:
+            has_more = bool((detail or {}).get("hasMore"))
+            before = int((detail or {}).get("beforeSeq") or 0)
+        pages = 0
+        while (has_more and before > 0 and pages < max_pages and
+               len(self._msg_cache.get(sid, {})) < target):
+            try:
+                older = self.client.get_session(sid, through=before)
+            except Exception as e:
+                self.log("DSH history preload failed for", sid, ":", e)
+                break
+            pages += 1
+            om = older.get("messages") or []
+            self._merge_messages(sid, om)
+            nb = int(older.get("beforeSeq") or 0)
+            hm = bool(older.get("hasMore"))
+            if nb <= 0 or nb >= before:
+                has_more = hm and nb > 0 and nb < before
+                if nb > 0:
+                    before = nb
+                break
+            before = nb
+            has_more = hm
+        self._history_cursor[sid] = (has_more, before)
+        self._history_preload_done.add(sid)
+        after_count = len(self._msg_cache.get(sid, {}))
+        if after_count != before_count:
+            self.log("DSH history hydrated:", sid[:18], "messages=%d pages=%d" % (after_count, pages))
+            return True
+        return False
 
     def _fetch_session(self, sid):
         try:
@@ -367,7 +462,10 @@ class DshBridge:
         except Exception as e:
             self.log("DSH history fetch failed for", sid, before_seq, ":", e)
             return {"session_id": sid, "messages": [], "has_more": False, "before_seq": int(before_seq or 0)}
-        mapped = [self._map_message(sid, m, i) for i, m in enumerate(detail.get("messages") or [])]
+        raw = detail.get("messages") or []
+        self._merge_messages(sid, raw)
+        self._history_cursor[sid] = (bool(detail.get("hasMore")), int(detail.get("beforeSeq") or 0))
+        mapped = [self._map_message(sid, m, i) for i, m in enumerate(raw)]
         return {
             "session_id": sid,
             "messages": mapped,
@@ -427,6 +525,11 @@ class DshBridge:
         for sid in list(self._detail_cache):
             if sid not in selected_ids:
                 self._detail_cache.pop(sid, None)
+        for sid in list(self._msg_cache):
+            if sid not in selected_ids:
+                self._msg_cache.pop(sid, None)
+                self._history_cursor.pop(sid, None)
+                self._history_preload_done.discard(sid)
 
         try:
             flag_state = self.client.get_session_state() or {}
@@ -465,8 +568,9 @@ class DshBridge:
             sid = s["id"]
             detail = details.get(sid) or {}
             msgs_raw = detail.get("messages") or []
+            merged_msgs = self._merge_messages(sid, msgs_raw)
             last_preview = ""
-            for msg in msgs_raw[-40:]:
+            for msg in merged_msgs:
                 text = msg.get("text") or ""
                 if text.strip():
                     last_preview = _collapse(text, 110)
@@ -534,8 +638,8 @@ class DshBridge:
                     str(s.get("model") or "").strip() or "点击查看会话"),
                 "updated_at": _fmt_time(s.get("updatedAt")),
                 "pending_approvals": pending,
-                "has_more": bool(detail.get("hasMore")),
-                "before_seq": int(detail.get("beforeSeq") or 0),
+                "has_more": (self._history_cursor.get(sid) or (bool(detail.get("hasMore")), 0))[0],
+                "before_seq": (self._history_cursor.get(sid) or (False, int(detail.get("beforeSeq") or 0)))[1],
                 "model": str(s.get("model") or detail.get("model") or ""),
                 "provider": str(s.get("provider") or detail.get("provider") or ""),
                 "effort": str(s.get("effort") or detail.get("effort") or ""),

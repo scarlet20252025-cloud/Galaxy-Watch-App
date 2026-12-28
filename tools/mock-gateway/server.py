@@ -124,6 +124,11 @@ class Gateway:
         self.sessions = [] if dsh_relay else make_sessions()
         self.approvals = [] if dsh_relay else make_approvals()
         self.messages = [] if dsh_relay else make_messages()
+        # Optimistic user echoes awaiting the matching DSH history entry. They
+        # are merged into snapshots and message.upsert immediately so a sent
+        # message never disappears while DSH is still processing/queueing it.
+        self.pending_echoes = []
+        self._history_hydrating = set()
         self.seq = 1
         self.clients = set()
         self.watch_targets = {}
@@ -200,7 +205,26 @@ class Gateway:
         approval.requested/resolved for approval diffs."""
         sessions = state.get("sessions") or []
         approvals = state.get("approvals") or []
-        messages = state.get("messages") or []
+        dsh_messages = state.get("messages") or []
+        # Drop echoes once DSH history contains the same user message; expire
+        # stale ones so a failed prompt cannot stay forever. Merge the rest into
+        # the exposed message list so snapshots keep the sent record.
+        now_ms = int(time.time() * 1000)
+        dsh_user_keys = set()
+        for m in dsh_messages:
+            if str(m.get("role") or "").lower() in ("user", "human"):
+                dsh_user_keys.add((str(m.get("session_id") or ""), str(m.get("text") or "").strip()))
+        kept = []
+        for e in self.pending_echoes:
+            if now_ms - int(e.get("_created") or 0) > 15 * 60 * 1000:
+                continue
+            if (str(e.get("session_id") or ""), str(e.get("text") or "").strip()) in dsh_user_keys:
+                continue
+            kept.append(e)
+        self.pending_echoes = kept
+        messages = list(dsh_messages) + [
+            {k: v for k, v in e.items() if not k.startswith("_")} for e in kept
+        ]
         self.sessions = sessions
         self.approvals = approvals
         self.messages = messages
@@ -270,6 +294,27 @@ class Gateway:
             log("DSH incremental: session_delta=%d message_upsert=%d approvals=%d" % (delta_count, msg_count, approval_count))
         self._dsh_prev = new
 
+    async def _preload_watch_history(self, client, sid):
+        """Hydrate older messages for the session the watch just opened.
+
+        DSH's latest-batch response can be a single placeholder; walking
+        through older pages into the bridge cache makes re-entering a chat
+        show the user's sent messages and recent replies again.
+        """
+        try:
+            changed = await asyncio.to_thread(self.dsh.ensure_history, sid, 30)
+            if changed:
+                await self.dsh.async_refresh()
+                if client in self.clients:
+                    try:
+                        await self.send(client, self.snapshot())
+                    except Exception:
+                        pass
+        except Exception as e:
+            log("watch history preload failed:", e)
+        finally:
+            self._history_hydrating.discard(sid)
+
     async def handle_text(self, client, text):
         try:
             obj = json.loads(text)
@@ -333,6 +378,9 @@ class Gateway:
             # Entering a session: deliver one full snapshot so its messages are
             # guaranteed present; subsequent changes are incremental upserts.
             await self.send(client, self.snapshot())
+            if sid and self.dsh is not None and sid not in self._history_hydrating:
+                self._history_hydrating.add(sid)
+                asyncio.create_task(self._preload_watch_history(client, sid))
         elif typ == "ping":
             await self.send(client, {
                 "v": 1, "type": "pong", "ts": obj.get("ts", 0),
@@ -446,6 +494,45 @@ class Gateway:
                     mode = str(payload.get("mode") or "queue")
                     await asyncio.to_thread(self.dsh.send_prompt, sid, text, mode)
                     log("dsh prompt sent:", sid, repr(text)[:160], "mode=", mode)
+                    # Optimistic user echo: DSH may take a while to add the user
+                    # message to its projections (especially on a busy turn).
+                    # Expose it right away so leaving/re-entering the watch chat
+                    # still shows what was sent; dedupe by text when DSH catches up.
+                    clean_text = str(text or "")
+                    if clean_text.strip():
+                        existing = next((e for e in self.pending_echoes if e.get("id") == cid), None)
+                        if existing is None:
+                            max_seq = 0
+                            for m in self.messages:
+                                if str(m.get("session_id") or "") == sid:
+                                    try:
+                                        max_seq = max(max_seq, int(m.get("seq") or 0))
+                                    except Exception:
+                                        pass
+                            echo = {
+                                "id": cid, "session_id": sid, "role": "user",
+                                "text": clean_text, "thinking": "", "tools": [],
+                                "time": time.strftime("%H:%M"), "seq": max_seq + 1,
+                            }
+                            self.pending_echoes.append({**echo, "_created": int(time.time() * 1000)})
+                            self.messages.append(echo)
+                            if self._dsh_prev is not None:
+                                self._dsh_prev.setdefault("messages", {})[cid] = echo
+                            s_echo = self.session(sid)
+                            if s_echo is not None:
+                                s_echo["preview"] = clean_text.replace("\n", " ")[:64]
+                                s_echo["updated_at"] = time.strftime("%H:%M")
+                            self.seq += 1
+                            for c in list(self.clients):
+                                if self.watch_targets.get(c) != sid:
+                                    continue
+                                try:
+                                    await self.send(c, {"v": 1, "type": "message.upsert", "seq": self.seq,
+                                                        "payload": {"message": echo}})
+                                except Exception:
+                                    self.clients.discard(c)
+                                    self.watch_targets.pop(c, None)
+                            log("optimistic user echo:", sid, cid[:8], repr(clean_text)[:80])
                     await self.dsh.async_refresh()
                 except Exception as e:
                     log("dsh prompt failed:", e)

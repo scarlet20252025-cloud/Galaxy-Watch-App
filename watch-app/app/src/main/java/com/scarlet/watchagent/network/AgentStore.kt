@@ -23,6 +23,17 @@ enum class ConnectionState(val label: String) {
     RECONNECTING("重连中"),
 }
 
+/** A locally sent message that DSH has not yet echoed back. Persisted across app restarts. */
+data class PendingEcho(
+    val id: String,
+    val sessionId: String,
+    val text: String,
+    val time: String,
+    val at: Long,
+)
+
+private const val LOCAL_ECHO_TTL_MS = 15 * 60 * 1000L
+
 class AgentStore(useMockInitially: Boolean = true) {
     val sessions = mutableStateListOf<AgentSession>()
     val approvals = mutableStateListOf<ApprovalRequest>()
@@ -197,14 +208,17 @@ class AgentStore(useMockInitially: Boolean = true) {
         // Keep optimistic local echoes across authoritative snapshots until
         // either the matching real DSH user message appears or they expire.
         val nowMs = System.currentTimeMillis()
-        localEchoAt.entries.removeAll { nowMs - it.value > 120_000L }
+        val echoCountBefore = localEchoIds.size
+        localEchoAt.entries.removeAll { nowMs - it.value > LOCAL_ECHO_TTL_MS }
         localEchoIds.keys.removeAll { it !in localEchoAt }
         val snapshotUserTexts = newMessages
             .filter { it.role == MessageRole.USER }
-            .mapTo(HashSet()) { it.sessionId to it.text }
-        val settled = localEchoIds.filterValues { (sid, text) -> (sid to text) in snapshotUserTexts }.keys
+            .mapTo(HashSet()) { it.sessionId to it.text.trim() }
+        val settled = localEchoIds.filterValues { (sid, text) -> (sid to text.trim()) in snapshotUserTexts }.keys
         localEchoIds.keys.removeAll(settled)
         localEchoAt.keys.removeAll(settled)
+        localEchoTimes.keys.removeAll { it !in localEchoIds }
+        if (localEchoIds.size != echoCountBefore) notifyLocalEchoesChanged()
         // History pages and still-unsettled local echoes survive the reset.
         val preserved = messages.filter { it.id in historyIds || it.id in localEchoIds }
         val preservedBySession = preserved.groupBy { it.sessionId }
@@ -236,12 +250,14 @@ class AgentStore(useMockInitially: Boolean = true) {
         if (message.id.startsWith("dsh-") && message.role == MessageRole.USER) {
             val dup = messages.firstOrNull {
                 it.sessionId == message.sessionId && it.role == MessageRole.USER &&
-                    !it.id.startsWith("dsh-") && it.text == message.text
+                    !it.id.startsWith("dsh-") && it.text.trim() == message.text.trim()
             }
             if (dup != null) {
                 messages.remove(dup)
                 localEchoIds.remove(dup.id)
                 localEchoAt.remove(dup.id)
+                localEchoTimes.remove(dup.id)
+                notifyLocalEchoesChanged()
             }
         }
         val index = messages.indexOfFirst { it.id == message.id }
@@ -258,12 +274,62 @@ class AgentStore(useMockInitially: Boolean = true) {
     /** Optimistic local echoes: id -> (sessionId, text), and id -> created-at ms. */
     private val localEchoIds = HashMap<String, Pair<String, String>>()
     private val localEchoAt = HashMap<String, Long>()
+    private var localEchoTimes = HashMap<String, String>()
+
+    /** Persistence hook for [PendingEcho] entries (set by AgentRuntime). */
+    var onLocalEchoesChanged: (() -> Unit)? = null
+
+    private fun notifyLocalEchoesChanged() {
+        onLocalEchoesChanged?.invoke()
+    }
+
+    fun exportLocalEchoes(): List<PendingEcho> =
+        localEchoIds.mapNotNull { (id, pair) ->
+            val at = localEchoAt[id] ?: return@mapNotNull null
+            PendingEcho(id, pair.first, pair.second, localEchoTimes[id] ?: "", at)
+        }
+
+    /** Restore persisted pending echoes on process start (called once by AgentRuntime). */
+    fun restoreLocalEchoes(items: List<PendingEcho>) {
+        val now = System.currentTimeMillis()
+        var changed = false
+        for (item in items) {
+            if (item.id.isBlank() || item.sessionId.isBlank() || item.text.isBlank()) continue
+            if (now - item.at > LOCAL_ECHO_TTL_MS) continue
+            localEchoIds[item.id] = item.sessionId to item.text
+            localEchoAt[item.id] = item.at
+            localEchoTimes[item.id] = item.time.ifBlank {
+                SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(item.at))
+            }
+            if (messages.none { it.id == item.id }) {
+                val nextSeq = (messages.filter { it.sessionId == item.sessionId }.maxOfOrNull { it.seq } ?: 0L) + 1
+                messages.add(
+                    ChatMessage(
+                        id = item.id,
+                        role = MessageRole.USER,
+                        text = item.text,
+                        time = localEchoTimes[item.id] ?: "",
+                        sessionId = item.sessionId,
+                        seq = nextSeq,
+                    ),
+                )
+            }
+            changed = true
+        }
+        if (changed) notifyLocalEchoesChanged()
+    }
 
     /** Optimistic local echo; the server echoes the same message id (client_msg_id). */
-    fun addLocalMessage(id: String, sessionId: String, text: String) {
+    fun addLocalMessage(
+        id: String,
+        sessionId: String,
+        text: String,
+        time: String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date()),
+        at: Long = System.currentTimeMillis(),
+    ) {
         localEchoIds[id] = sessionId to text
-        localEchoAt[id] = System.currentTimeMillis()
-        val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+        localEchoAt[id] = at
+        localEchoTimes[id] = time
         // Keep the optimistic message at the bottom of the timeline. The old
         // seq=0 default sorted before all real DSH messages (seq 3000+), so the
         // just-sent text appeared above the viewport and looked "not refreshed".
@@ -279,6 +345,7 @@ class AgentStore(useMockInitially: Boolean = true) {
                 seq = nextSeq,
             ),
         )
+        notifyLocalEchoesChanged()
     }
 
     fun messagesFor(sessionId: String): List<ChatMessage> = messages.filter { it.sessionId == sessionId }

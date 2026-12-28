@@ -118,9 +118,44 @@ def http_get(url, timeout=3.0, unverified=False, headers=None):
         return r.status, r.read(4096)
 
 
+_cached_dsh_port = None
+
+
+def _probe_dsh(port, timeout=1.2):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=timeout) as r:
+            status, body = r.status, r.read(4096)
+    except urllib.error.HTTPError as e:
+        try:
+            status, body = e.code, e.read(4096)
+        except Exception:
+            return False
+    except Exception:
+        return False
+    return bool(any(m in body for m in DSH_MARKERS) or (status in (200, 401, 403) and b"dsh" in body.lower()))
+
+
+def _relay_dsh_port_hint():
+    """Port the currently running relay points at (survives keeper restarts)."""
+    for pid in listening_pids().get(RELAY_PORT, set()):
+        cmd = pid_cmdline(pid)
+        if "dsh-relay" in cmd or "server.mjs" in cmd:
+            m = re.search(r"--dsh-port\s+(\d+)", cmd)
+            if m:
+                return int(m.group(1))
+    return None
+
+
 def find_dsh_port():
-    """Return the current DSH Web port (verifies by probing the HTTP root)."""
-    cand = []
+    """Return the current DSH Web port.
+
+    DSH's GUI port changes on every restart. While DSH is busy executing a turn
+    its HTTP root can take longer than a short timeout, so the port is also
+    accepted when it is still owned by a running DeepSeek Harness process or is
+    the port the already-running relay points at.
+    """
+    global _cached_dsh_port
+    dsh_ports = set()
     for p in psutil.process_iter(["pid", "name"]):
         try:
             name = (p.info.get("name") or "").lower()
@@ -128,35 +163,37 @@ def find_dsh_port():
                 continue
             for c in psutil.Process(p.info["pid"]).net_connections(kind="tcp"):
                 if c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port > 1024:
-                    cand.append(c.laddr.port)
+                    dsh_ports.add(c.laddr.port)
         except Exception:
             continue
-    # fallback: all localhost listeners on typical DSH GUI range
-    try:
-        for c in psutil.net_connections(kind="tcp"):
-            if c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.ip in ("127.0.0.1", "0.0.0.0"):
-                if 1024 < c.laddr.port < 65536:
-                    cand.append(c.laddr.port)
-    except Exception:
-        pass
-    seen = set()
-    for port in cand:
-        if port in seen:
-            continue
-        seen.add(port)
-        if port in (RELAY_PORT, GATEWAY_PORT):
-            continue
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=0.8) as r:
-                status, body = r.status, r.read(4096)
-        except urllib.error.HTTPError as e:
-            try:
-                status, body = e.code, e.read(4096)
-            except Exception:
-                continue
-        except Exception:
-            continue
-        if any(m in body for m in DSH_MARKERS) or (status in (200, 401, 403) and b"dsh" in body.lower()):
+    listening = listening_pids()
+    relay_hint = _relay_dsh_port_hint()
+    ordered = []
+    for port in (_cached_dsh_port, relay_hint):
+        if port and port not in ordered:
+            ordered.append(port)
+    for port in sorted(dsh_ports):
+        if port not in ordered:
+            ordered.append(port)
+    for port in listening:
+        if port not in ordered and port not in (RELAY_PORT, GATEWAY_PORT) and 1024 < port < 65536:
+            ordered.append(port)
+    # Fast path first: HTTP root identifies the DSH GUI reliably.
+    for port in ordered[:12]:
+        if _probe_dsh(port, timeout=1.5):
+            _cached_dsh_port = port
+            return port
+    # Busy DSH: keep a port that is definitely still DSH's (cached, relay's, or
+    # one of the DSH process listeners) instead of flapping and restarting the
+    # relay/gateway against a dead port.
+    for port in (_cached_dsh_port, relay_hint):
+        if port and port in listening and (port in dsh_ports or _probe_dsh(port, timeout=2.5)):
+            _cached_dsh_port = port
+            return port
+    # Last resort: probe all remaining listeners (the old fallback path).
+    for port in ordered[12:]:
+        if _probe_dsh(port, timeout=1.5):
+            _cached_dsh_port = port
             return port
     return None
 
@@ -182,6 +219,15 @@ def relay_ok(port_expected):
     return False
 
 
+def wait_port(port, timeout=8.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if port in listening_pids():
+            return True
+        time.sleep(0.4)
+    return False
+
+
 def start_relay(dsh_port):
     rotate(RELAY_LOG)
     with open(RELAY_LOG, "ab") as lf:
@@ -191,6 +237,7 @@ def start_relay(dsh_port):
            "--dsh-port", str(dsh_port), "--state-file", STATE_FILE]
     subprocess.Popen(cmd, cwd=PROJECT, stdin=subprocess.DEVNULL, stdout=open(RELAY_LOG, "ab"),
                      stderr=subprocess.STDOUT, creationflags=CREATE_NO_WINDOW, close_fds=True)
+    wait_port(RELAY_PORT)
     log(f"relay started for DSH port {dsh_port}")
 
 
@@ -230,6 +277,7 @@ def start_gateway():
            "--hub-url", "wss://39.108.93.52:10020", "--hub-channel", "agent"]
     subprocess.Popen(cmd, cwd=PROJECT, stdin=subprocess.DEVNULL, stdout=open(GATEWAY_LOG, "ab"),
                      stderr=subprocess.STDOUT, creationflags=CREATE_NO_WINDOW, env=env, close_fds=True)
+    wait_port(GATEWAY_PORT)
     log("gateway started (hub bridge -> agent channel)")
 
 

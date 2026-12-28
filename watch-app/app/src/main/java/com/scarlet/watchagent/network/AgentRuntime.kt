@@ -5,6 +5,8 @@ import android.content.Context
 import androidx.wear.watchface.complications.datasource.ComplicationDataSourceUpdateRequester
 import com.scarlet.watchagent.complications.AgentPendingComplicationService
 import com.scarlet.watchagent.complications.AgentStatusComplicationService
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Process-wide runtime shared by the UI and complication data sources.
@@ -15,6 +17,7 @@ object AgentRuntime {
     private const val PREFS_NAME = "agent_runtime"
     private const val KEY_ENDPOINT = "endpoint"
     private const val KEY_AUTH_TOKEN = "auth_token"
+    private const val KEY_LOCAL_ECHOES = "local_echoes_v1"
 
     // Never seed the live store with MockData: when the gateway is temporarily
     // unreachable the watch used to show "4 会话 · 2 待审批" and put a fake
@@ -27,6 +30,50 @@ object AgentRuntime {
 
     @Volatile
     private var appContext: Context? = null
+
+    @Volatile
+    private var echoesRestored = false
+
+    private fun saveLocalEchoes() {
+        val ctx = appContext ?: return
+        val arr = JSONArray()
+        for (e in store.exportLocalEchoes()) {
+            arr.put(
+                JSONObject()
+                    .put("id", e.id)
+                    .put("session", e.sessionId)
+                    .put("text", e.text)
+                    .put("time", e.time)
+                    .put("at", e.at),
+            )
+        }
+        try {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putString(KEY_LOCAL_ECHOES, arr.toString()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun restoreLocalEchoes(ctx: Context) {
+        if (echoesRestored) return
+        echoesRestored = true
+        val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_LOCAL_ECHOES, null) ?: return
+        try {
+            val arr = JSONArray(raw)
+            val items = ArrayList<PendingEcho>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id")
+                val session = o.optString("session")
+                val text = o.optString("text")
+                if (id.isBlank() || session.isBlank() || text.isBlank()) continue
+                items.add(PendingEcho(id, session, text, o.optString("time"), o.optLong("at", 0L)))
+            }
+            store.restoreLocalEchoes(items)
+        } catch (_: Exception) {
+        }
+    }
 
     fun ensureStarted(context: Context? = null) {
         if (context != null && appContext == null) {
@@ -46,6 +93,8 @@ object AgentRuntime {
                 }
             }
             store.updateAuthToken(prefs.getString(KEY_AUTH_TOKEN, "") ?: "")
+            store.onLocalEchoesChanged = { saveLocalEchoes() }
+            restoreLocalEchoes(appContext!!)
         }
         var shouldConnect = false
         synchronized(this) {

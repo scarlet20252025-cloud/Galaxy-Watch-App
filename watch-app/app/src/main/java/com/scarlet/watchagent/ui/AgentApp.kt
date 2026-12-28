@@ -35,7 +35,9 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -1279,6 +1281,8 @@ private fun SessionDetailScreen(
     onQuickPrompt: (String) -> Unit,
 ) {
     var draft by remember { mutableStateOf("") }
+    var readerMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    BackHandler(enabled = readerMessage != null) { readerMessage = null }
     val conversationListening = voiceState.conversation && (
         voiceState.phase == VoicePhase.CONNECTING ||
             voiceState.phase == VoicePhase.RECORDING ||
@@ -1346,15 +1350,6 @@ private fun SessionDetailScreen(
             if (count > 1) runCatching { listState.scrollToItem(count - 1) }
         }
     }
-    val shortStatus = when {
-        !connected -> "未连接"
-        session.activity.startsWith("正在执行") -> "执行中"
-        session.activity.startsWith("深度求索") -> "思考中"
-        session.activity.startsWith("正在回复") -> "回复中"
-        session.activity.startsWith("正在处理") -> "处理中"
-        session.activity.isNotBlank() -> session.activity
-        else -> session.state.label
-    }
     // The list is clipped above the bottom controls instead of scrolling behind
     // them: a translucent composer must never sit on top of an opaque bubble.
     // The top stays full-bleed so content scrolls transparently under the clock
@@ -1365,59 +1360,12 @@ private fun SessionDetailScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize()
-                .padding(horizontal = 8.dp)
+                .padding(top = m.headerTop + m.headerButton + 2.dp)
+                .padding(horizontal = 6.dp)
                 .padding(bottom = bottomOverlay),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-            contentPadding = PaddingValues(
-                top = m.headerTop + m.headerButton + 6.dp,
-                bottom = 6.dp,
-            ),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(bottom = 4.dp),
         ) {
-            item {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
-                    Text(
-                        session.title, color = TextPrimary, fontSize = 18.sp, lineHeight = 23.sp,
-                        fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(6.dp).clip(CircleShape)
-                                .background(if (connected) stateColor(session.state) else TextMuted),
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            shortStatus,
-                            color = if (connected) stateColor(session.state) else TextMuted,
-                            fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                        val modelShort = session.model.substringAfterLast('/').substringBefore('-')
-                        if (modelShort.isNotBlank()) {
-                            Text(" · $modelShort", color = TextMuted, fontSize = 11.sp, maxLines = 1)
-                        }
-                        if (session.pinned) Text(" · 置顶", color = Accent, fontSize = 11.sp)
-                    }
-                }
-            }
-            if (pendingApprovals > 0) {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp)).background(WatchColors.AmberContainer)
-                            .border(2.dp, WatchColors.AmberBorder, RoundedCornerShape(14.dp))
-                            .clickable(onClick = onOpenApprovals).padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(Amber))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "$pendingApprovals 项审批待处理", color = Amber, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        GlyphIcon("chevron_right", Amber, Modifier.size(16.dp), "查看")
-                    }
-                }
-            }
             if (hasOlder) {
                 item {
                     Box(
@@ -1446,7 +1394,10 @@ private fun SessionDetailScreen(
             }
             items(count = ordered.size, key = { index -> "msg-${ordered[index].id}" }) { index ->
                 val msg = ordered[index]
-                MessageBubble(msg, Modifier.edgeScale(listState, "msg-${msg.id}"))
+                MessageBubble(msg, onOpenReader = {
+                    Log.i("WatchAgent", "open reader: ${msg.id} len=${msg.text.length}")
+                    readerMessage = msg
+                })
             }
             if (hasLive) item { LiveActivityCard(session) }
             item { Spacer(Modifier.height(1.dp)) }
@@ -1636,7 +1587,34 @@ private fun SessionDetailScreen(
                 }
             }
         }
+        readerMessage?.let { msg ->
+            MessageReaderOverlay(
+                message = msg,
+                m = m,
+                onClose = { readerMessage = null },
+            )
+        }
         WatchTimeText(Modifier.align(Alignment.TopCenter))
+    }
+}
+
+@Composable
+private fun MessageReaderOverlay(
+    message: ChatMessage,
+    m: WatchMetrics,
+    onClose: () -> Unit,
+) {
+    Box(Modifier.fillMaxSize().background(WatchColors.Background)) {
+        AndroidView(
+            factory = { ctx -> CircularReaderView(ctx, message.text) },
+            modifier = Modifier.fillMaxSize(),
+        )
+        RoundIconButton(
+            "back", "返回会话", onClose,
+            modifier = Modifier.align(Alignment.TopStart)
+                .padding(start = m.headerInset, top = m.headerTop)
+                .size(m.headerButton),
+        )
     }
 }
 
@@ -1652,7 +1630,7 @@ private fun LiveActivityCard(session: AgentSession) {
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
             .background(WatchColors.Surface)
             .border(2.dp, WatchColors.Ink, RoundedCornerShape(18.dp))
-            .padding(horizontal = 11.dp, vertical = 7.dp),
+            .padding(horizontal = 9.dp, vertical = 5.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().clickable(enabled = steps.isNotEmpty()) { stepsExpanded = !stepsExpanded },
@@ -1665,16 +1643,16 @@ private fun LiveActivityCard(session: AgentSession) {
             Spacer(Modifier.width(6.dp))
             Text(
                 activity, color = if (session.state == RunState.WORKING) Accent else TextSecondary,
-                fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             if (steps.isNotEmpty()) {
-                Text("${steps.size} 步 ${if (stepsExpanded) "▴" else "▾"}", color = TextSecondary, fontSize = 11.sp)
+                Text("${steps.size} 步 ${if (stepsExpanded) "▴" else "▾"}", color = TextSecondary, fontSize = 10.sp)
             }
         }
-        if (steps.isNotEmpty()) {
-            Spacer(Modifier.height(3.dp))
-            val shown = if (stepsExpanded) steps.takeLast(4) else steps.takeLast(1)
+        if (steps.isNotEmpty() && stepsExpanded) {
+            Spacer(Modifier.height(2.dp))
+            val shown = steps.takeLast(3)
             shown.forEachIndexed { idx, st ->
                 val running = st.status == "running" || st.status == "pending" || st.status == "in_progress"
                 val failed = st.isError || st.status == "error"
@@ -1756,8 +1734,13 @@ private fun Modifier.edgeScale(listState: LazyListState, key: Any): Modifier =
         transformOrigin = TransformOrigin(0.5f, 0.5f)
     }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageBubble(message: ChatMessage, modifier: Modifier = Modifier) {
+private fun MessageBubble(
+    message: ChatMessage,
+    modifier: Modifier = Modifier,
+    onOpenReader: () -> Unit = {},
+) {
     val isUser = message.role == MessageRole.USER
     val isSystem = message.role == MessageRole.SYSTEM
     val ctx = LocalContext.current
@@ -1784,25 +1767,32 @@ private fun MessageBubble(message: ChatMessage, modifier: Modifier = Modifier) {
         }
         return
     }
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(15.dp)
     val fill: Brush = if (isUser) {
         Brush.linearGradient(
             listOf(Color(0xB8C9BCFF), Color(0xB8A9F4EA), Color(0xB8FFBFEF)),
         )
     } else {
-        SolidColor(Color(0xFFF7F7FA).copy(alpha = 0.72f))
+        SolidColor(Color(0xFFF7F7FA).copy(alpha = 0.84f))
     }
     val bubbleModifier = Modifier
-        .widthIn(max = 206.dp)
+        .then(if (isUser) Modifier.widthIn(max = 214.dp) else Modifier.fillMaxWidth())
         .clip(shape)
         .background(fill)
-        .border(2.dp, WatchColors.Ink, shape)
-        .pointerInput(message.id, message.text) {
-            detectTapGestures(onLongPress = { copyMessage() })
-        }
-        .padding(horizontal = 10.dp, vertical = 6.dp)
+        .border(1.5.dp, WatchColors.Ink.copy(alpha = 0.86f), shape)
+        .padding(horizontal = 8.dp, vertical = 5.dp)
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = {
+                    if (message.text.isNotBlank()) {
+                        Log.i("WatchAgent", "bubble clicked: ${message.id} len=${message.text.length}")
+                        onOpenReader()
+                    }
+                },
+                onLongClick = { copyMessage() },
+            ),
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
     ) {
         if (message.text.isNotBlank()) {
@@ -1810,10 +1800,21 @@ private fun MessageBubble(message: ChatMessage, modifier: Modifier = Modifier) {
                 message.text,
                 color = TextPrimary,
                 fontSize = 15.sp,
-                lineHeight = 19.sp,
+                lineHeight = 20.sp,
                 fontWeight = if (isUser) FontWeight.Medium else FontWeight.Normal,
                 modifier = bubbleModifier,
             )
+            if (message.text.length > 90) {
+                Text(
+                    "点开 · 全屏阅读",
+                    color = Accent,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .padding(start = 4.dp, top = 2.dp)
+                        .clickable(onClick = onOpenReader),
+                )
+            }
         }
         if (!isUser && hasMeta) {
             val summary = buildString {

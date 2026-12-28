@@ -69,8 +69,8 @@ fun watchMetrics(): WatchMetrics {
     val headerInset = max(circleInset, insetForBand(headerTop, headerTop + headerButton) - sz(10f))
     // Dynamic multi-line composer: collapsed height is the minimum (one line of
     // text + a compact button row); it stretches upward as text wraps to 4 lines.
-    val composerPad = sz(6f)
-    val composerFieldMin = sz(21f)
+    val composerPad = sz(4f)
+    val composerFieldMin = sz(20f)
     // Collapsed composer is a single slim row (text + inline mic/send buttons);
     // it only grows upward when the text actually wraps (adaptive layout).
     val composerCollapsedH = composerPad * 2f + composerFieldMin
