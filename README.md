@@ -152,4 +152,4 @@
 | [docs/88-ui-redesign-final.md](docs/88-ui-redesign-final.md) | 收尾：底部主动横幅实拍、缩短文案、最终状态与目标完成度 |
 | [docs/89-ui-liquid-chrome.md](docs/89-ui-liquid-chrome.md) | 液银章主题落地：Material Icons、半透明消息气泡、去模型胶囊、列表 26dp 裁切、顺序转场，真机 DSH 工作区验证 |
 | [docs/90-battery-standby-observation.md](docs/90-battery-standby-observation.md) | 找回原续航计划：拔电后 ≥1 小时熄屏待机耗电采样（batterystats + charge counter），采样进行中 |
-| [docs/91-watchface-onair.md](docs/91-watchface-onair.md) | ON AIR 像素电台 WFF v2 表盘：C2 弧形仪表版、清晰动态字体、动态时间/日期/星期/心率/电量/步数与 AOD |
+| [docs/91-watchface-onair.md](docs/91-watchface-onair.md) | ON AIR 像素电台 WFF v2 表盘：v19 完美像素化生图背景（2px/24色）、弧形控制台、大横电池+动态电量/充电闪烁、独立举牌少女、心率/日期/星期/步数与 AOD |
