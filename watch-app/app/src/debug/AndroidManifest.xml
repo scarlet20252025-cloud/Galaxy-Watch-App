@@ -5,5 +5,9 @@
             android:name="com.scarlet.watchagent.debug.VoicePreviewActivity"
             android:exported="true"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <activity
+            android:name="com.scarlet.watchagent.debug.MarkdownPreviewActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
     </application>
 </manifest>

@@ -35,7 +35,9 @@ class CircularReaderView(
         textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 9f, resources.displayMetrics)
         textAlign = Paint.Align.CENTER
     }
-    private val sourceText = text.replace("\r\n", "\n").trim()
+    // Clean Markdown into watch-friendly plain text before pagination: no raw
+    // **, #, backticks, link syntax, table pipes or fenced code markers.
+    private val sourceText = MarkdownFormat.toPlainText(text)
     private var pages: List<List<String>> = listOf(listOf(sourceText))
     private var pageIndex = 0
     private var laidOut = false
@@ -160,14 +162,20 @@ class CircularReaderView(
             canvas.drawText(lines[slot], x, baseline, textPaint)
         }
         if (pageCount > 1) {
-            // Small dots above the bottom bezel; also acts as a page hint.
-            val dotY = h - 8.5f * density
-            val gap = 7f * density
-            val startX = cx - (pageCount - 1) * gap * 0.5f
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            for (i in 0 until pageCount) {
-                paint.color = if (i == pageIndex) Color.parseColor("#0C0C10") else Color.parseColor("#8A8A95")
-                canvas.drawCircle(startX + i * gap, dotY, if (i == pageIndex) 2.1f * density else 1.5f * density, paint)
+            if (pageCount <= 7) {
+                // Small dots above the bottom bezel; also acts as a page hint.
+                val dotY = h - 8.5f * density
+                val gap = 7f * density
+                val startX = cx - (pageCount - 1) * gap * 0.5f
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                for (i in 0 until pageCount) {
+                    paint.color = if (i == pageIndex) Color.parseColor("#0C0C10") else Color.parseColor("#8A8A95")
+                    canvas.drawCircle(startX + i * gap, dotY, if (i == pageIndex) 2.1f * density else 1.5f * density, paint)
+                }
+            } else {
+                // Long messages can produce many pages; text is compact and
+                // cannot overflow the curved bottom of the display.
+                canvas.drawText("${pageIndex + 1} / $pageCount", cx, h - 8f * density, indicatorPaint)
             }
         }
     }

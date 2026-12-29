@@ -155,3 +155,4 @@
 | [docs/91-watchface-onair.md](docs/91-watchface-onair.md) | ON AIR 像素电台 WFF v2 表盘：v19 完美像素化生图背景（2px/24色）、弧形控制台、大横电池+动态电量/充电闪烁、独立举牌少女、心率/日期/星期/步数与 AOD |
 | [docs/92-watchagent-keeper-and-reconnect.md](docs/92-watchagent-keeper-and-reconnect.md) | WatchAgent 断连根治：常驻守护自动发现 DSH 端口并拉起 relay/gateway；手表端看门狗/网络回调/前台恢复立即重连 |
 | [docs/93-watchagent-message-sync-reading.md](docs/93-watchagent-message-sync-reading.md) | 消息同步与阅读重做：DSH 历史预加载/缓存、本地乐观消息持久化、会话全宽气泡与圆形分页全屏阅读器、语音字幕固定几何分页防跳字 |
+| [docs/94-watchagent-markdown-compat.md](docs/94-watchagent-markdown-compat.md) | 会话 Markdown 兼容显示：去原始 #/**/反引号/表格竖线，标题/粗体/列表/引用/代码块/表格转手表可读富文本与纯文本，阅读器修复超多页页码溢出 |

@@ -1236,8 +1236,9 @@ private fun SessionRow(session: AgentSession, onClick: () -> Unit) {
             }
         }
         Spacer(Modifier.height(4.dp))
+        val previewText = remember(session.preview) { MarkdownFormat.toPreview(session.preview) }
         Text(
-            session.preview.ifBlank { "点击查看会话" },
+            previewText.ifBlank { "点击查看会话" },
             color = TextSecondary,
             fontSize = 13.sp,
             lineHeight = 17.sp,
@@ -1759,14 +1760,16 @@ private fun MessageBubble(
         }
     }
     if (isSystem) {
+        val renderedSystem = remember(message.id, message.text) { MarkdownFormat.toAnnotated(message.text) }
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Text(
-                message.text, color = TextSecondary, fontSize = 12.sp, textAlign = TextAlign.Center,
+                renderedSystem, color = TextSecondary, fontSize = 12.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
             )
         }
         return
     }
+    val renderedText = remember(message.id, message.text) { MarkdownFormat.toAnnotated(message.text) }
     val shape = RoundedCornerShape(15.dp)
     val fill: Brush = if (isUser) {
         Brush.linearGradient(
@@ -1797,14 +1800,14 @@ private fun MessageBubble(
     ) {
         if (message.text.isNotBlank()) {
             Text(
-                message.text,
+                renderedText,
                 color = TextPrimary,
                 fontSize = 15.sp,
                 lineHeight = 20.sp,
                 fontWeight = if (isUser) FontWeight.Medium else FontWeight.Normal,
                 modifier = bubbleModifier,
             )
-            if (message.text.length > 90) {
+            if (renderedText.text.length > 90) {
                 Text(
                     "点开 · 全屏阅读",
                     color = Accent,
