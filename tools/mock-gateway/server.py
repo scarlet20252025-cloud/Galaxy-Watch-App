@@ -49,6 +49,11 @@ def log(*args):
     print(*args, flush=True)
 
 
+def phone_follow_up(follow_up, phone_mode):
+    """In phone mode the watch must always stay listening for the next turn."""
+    return True if phone_mode else bool(follow_up)
+
+
 def make_sessions():
     return [
         {"id": "s1", "title": "修手表配对脚本", "workspace": "Galaxy-Watch-App", "state": "waiting_approval",
@@ -705,6 +710,7 @@ class Gateway:
         voice_session_id = ""
         voice_turn_mode = "assistant"
         voice_context = {}
+        voice_phone_mode = False
         partial_task = None
         partial_stop = None
         while True:
@@ -730,6 +736,10 @@ class Gateway:
                     voice_session_id = obj.get("session_id") or ""
                     voice_turn_mode = str(obj.get("mode") or "assistant")
                     voice_context = obj.get("context") if isinstance(obj.get("context"), dict) else {}
+                    if "phone" in obj:
+                        voice_phone_mode = bool(obj.get("phone"))
+                    if voice_phone_mode:
+                        voice_context["phone_mode"] = True
                     await self.send(writer, {"v": 1, "type": "voice.ready", "turn_id": turn_id})
                     if self.voice_mode == "tts" and self.sensevoice is not None:
                         partial_stop = asyncio.Event()
@@ -904,7 +914,8 @@ class Gateway:
                                                 first_reply_t = time.monotonic()
                                                 await self.send(writer, {
                                                     "v": 1, "type": "voice.reply", "turn_id": t,
-                                                    "text": sentence, "follow_up": False, "streaming": True,
+                                                    "text": sentence, "follow_up": bool(voice_phone_mode),
+                                                    "streaming": True,
                                                 })
                                             else:
                                                 await self.send(writer, {
@@ -921,8 +932,11 @@ class Gateway:
                                             raise payload
                                     else:
                                         log("voice standalone event loop exceeded")
-                                    log("voice pipeline standalone transcript=%r reply=%r follow_up=%s action=%s" % (
-                                        transcript, reply_text, follow_up, voice_action))
+                                    # Phone mode always keeps the mic open, no matter
+                                    # what the agent returned (or if it never did).
+                                    follow_up = phone_follow_up(follow_up, voice_phone_mode)
+                                    log("voice pipeline standalone transcript=%r reply=%r follow_up=%s action=%s phone=%d" % (
+                                        transcript, reply_text, follow_up, voice_action, int(voice_phone_mode)))
                                     if not first_reply_sent and reply_text:
                                         first_reply_t = time.monotonic()
                                         first_reply_sent = True
@@ -950,12 +964,14 @@ class Gateway:
                                     tts_s = (t_done - tts_stats["t0"]) if tts_stats["t0"] is not None else 0.0
                                     first_pcm_s = ((tts_stats["first_pcm"] - tts_stats["t0"])
                                                    if (tts_stats["first_pcm"] is not None and tts_stats["t0"] is not None) else -1.0)
-                                    log("voice timing standalone wall=%s asr=%.2fs agent=%.2fs first_text_s=%.2fs" % (
+                                    log("voice timing standalone wall=%s asr=%.2fs agent=%.2fs first_text_s=%.2fs phone=%d" % (
                                         time.strftime("%H:%M:%S"), t_asr - t_voice, (agent_finished_at or t_agent0) - t_agent0,
-                                        ((first_reply_t - t_asr) if first_reply_t is not None else -1.0)))
-                                    log("voice standalone reply sent wall=%s transcript=%r follow_up=%s tts=%s pcm_bytes=%d sentences=%d tts_s=%.2f first_pcm_s=%.2f" % (
+                                        ((first_reply_t - t_asr) if first_reply_t is not None else -1.0),
+                                        int(voice_phone_mode)))
+                                    log("voice standalone reply sent wall=%s transcript=%r follow_up=%s tts=%s pcm_bytes=%d sentences=%d tts_s=%.2f first_pcm_s=%.2f phone=%d" % (
                                         time.strftime("%H:%M:%S"), transcript, follow_up, self.tts_backend,
-                                        tts_stats["bytes"], tts_stats["sentences"], tts_s, first_pcm_s))
+                                        tts_stats["bytes"], tts_stats["sentences"], tts_s, first_pcm_s,
+                                        int(voice_phone_mode)))
                                 except Exception as e:
                                     log("voice standalone streaming failed:", e)
                                     if tts_task is not None:
@@ -967,16 +983,23 @@ class Gateway:
                                     if not first_reply_sent:
                                         await self.send(writer, {
                                             "v": 1, "type": "voice.reply", "turn_id": t,
-                                            "text": "语音助手暂时出错了，请稍后再试。", "follow_up": False,
+                                            "text": "语音助手暂时出错了，请稍后再试。",
+                                            "follow_up": bool(voice_phone_mode),
                                         })
-                                    await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t})
+                                    done_payload = {"v": 1, "type": "voice.done", "turn_id": t}
+                                    if voice_phone_mode:
+                                        done_payload["follow_up"] = True
+                                    await self.send(writer, done_payload)
                             else:
                                 # Noise / silence / placeholder: silently end the turn.
                                 # No LLM call and no TTS "didn't catch that" prompt.
-                                log("voice pipeline standalone skip noise asr=%s transcript=%r" % (
-                                    engine, transcript))
+                                log("voice pipeline standalone skip noise asr=%s transcript=%r phone=%d" % (
+                                    engine, transcript, int(voice_phone_mode)))
                                 await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t, "text": ""})
-                                await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t})
+                                await self.send(writer, {
+                                    "v": 1, "type": "voice.done", "turn_id": t,
+                                    "follow_up": bool(voice_phone_mode),
+                                })
                             continue
                         if self.dsh_voice is not None:
                             # Real DSH mode: send the transcript to the mapped DSH

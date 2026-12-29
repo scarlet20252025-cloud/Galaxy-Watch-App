@@ -49,6 +49,7 @@ ACTION_SPECS = {
     "wakeword_off": _spec("关闭语音唤醒监听", "low", category="watchagent"),
     "prompt_current": _spec("向当前 DSH 会话发送一条消息", "moderate", text_hint="要发送的内容", category="watchagent"),
     "voice_close": _spec("退出语音助手浮层", "read", category="watchagent"),
+    "phone_mode_on": _spec("进入电话模式，与小腕实时通话", "low", category="watchagent"),
     "reconnect": _spec("立即请求 WatchAgent 重新连接网关", "low", category="watchagent"),
 
     # ---- device / Android controls executed by WatchAgent
@@ -506,6 +507,19 @@ def parse_fast_command(text: str, context: dict | None = None):
         if running > 0:
             bits.append("%d 个任务运行中" % running)
         return "，".join(bits) + "。", None
+
+    # ---- phone mode (real-time phone-call loop).  Must precede the generic
+    # app/session matchers, otherwise "打开电话模式" would be parsed as
+    # open_app/session_open and the watch would never enter phone mode.
+    if (re.fullmatch(r"(?:进入|打开|开启|启用|切到|切换到)?电话模式(?:吧|啊|呀|啦)?", t)
+            or re.fullmatch(r"(?:帮我|给我)?(?:给)?小腕(?:打(?:个|一个)?)?电话(?:吧|啊|呀|啦)?", t)
+            or re.fullmatch(r"(?:帮我)?打电话(?:给)?小腕(?:吧|啊|呀|啦)?", t)
+            or re.fullmatch(r"(?:帮我)?(?:跟|和|与)小腕(?:通话|打电话|打个电话)(?:吧|啊|呀|啦)?", t)):
+        return "好呀，接通啦。", {"action": "phone_mode_on"}
+    if (re.fullmatch(r"(?:挂断|挂掉)(?:电话|通话)?(?:吧|啊|呀|啦)?", t)
+            or re.fullmatch(r"(?:结束|退出)(?:电话模式|通话)(?:吧|啊|呀|啦)?", t)
+            or re.fullmatch(r"(?:不要|别)(?:再)?打了(?:吧|啊|呀|啦)?", t)):
+        return "好呀，挂啦。", {"action": "voice_close"}
 
     # ---- system settings pages (must precede the plain "打开设置" navigation)
     sys_target = _match_system_settings(t)

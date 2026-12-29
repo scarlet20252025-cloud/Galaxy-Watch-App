@@ -25,6 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Send
@@ -215,6 +218,9 @@ fun GlyphIcon(
         "up" -> Icons.Rounded.ExpandLess
         "stop" -> Icons.Rounded.Stop
         "mic" -> Icons.Rounded.Mic
+        "mic_off" -> Icons.Rounded.MicOff
+        "call" -> Icons.Rounded.Call
+        "call_end" -> Icons.Rounded.CallEnd
         "check" -> Icons.Rounded.Check
         "model" -> Icons.Rounded.Memory
         "copy" -> Icons.Rounded.ContentCopy

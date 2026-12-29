@@ -180,6 +180,8 @@ fun AgentApp() {
     val store = remember { AgentRuntime.store }
     val client = remember { AgentRuntime.client }
     val voiceState by VoiceRuntime.state.collectAsState()
+    val phoneMode by VoiceRuntime.phoneMode.collectAsState()
+    val phoneMuted by VoiceRuntime.phoneMuted.collectAsState()
     val gm = watchMetrics()
     var currentSessionId by remember { mutableStateOf("") }
     var lastWorkspace by remember { mutableStateOf("") }
@@ -194,6 +196,7 @@ fun AgentApp() {
         )
     }
     var pendingQuickVoice by remember { mutableStateOf(false) }
+    var pendingPhoneMode by remember { mutableStateOf(false) }
     var pendingConversationSession by remember { mutableStateOf<String?>(null) }
     var pairStatus by remember { mutableStateOf("") }
     var voiceEndpoint by remember {
@@ -205,7 +208,10 @@ fun AgentApp() {
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             val convSession = pendingConversationSession
-            if (convSession != null) {
+            if (pendingPhoneMode) {
+                pendingPhoneMode = false
+                VoiceRuntime.startPhoneMode(context)
+            } else if (convSession != null) {
                 pendingConversationSession = null
                 VoiceRuntime.startConversationInput(context, convSession)
             } else if (pendingQuickVoice) {
@@ -216,6 +222,7 @@ fun AgentApp() {
             }
         } else {
             pendingQuickVoice = false
+            pendingPhoneMode = false
             pendingConversationSession = null
             VoiceRuntime.setUiState(
                 VoiceUiState(phase = VoicePhase.ERROR, label = "未授予麦克风权限（请再试一次）"),
@@ -227,6 +234,15 @@ fun AgentApp() {
             VoiceRuntime.startQuickVoice(context)
         } else {
             pendingQuickVoice = true
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    // 电话模式：和小腕进行连续的语音通话（权限未授予时先申请）。
+    val startPhoneCall: () -> Unit = {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            VoiceRuntime.startPhoneMode(context)
+        } else {
+            pendingPhoneMode = true
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -273,6 +289,9 @@ fun AgentApp() {
             ?.let { lastWorkspace = it }
     }
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+    LaunchedEffect(phoneMode) {
+        if (phoneMode) screen = Screen.Home
+    }
     var searchQuery by remember { mutableStateOf("") }
     var composerSendTick by remember { mutableStateOf(0) }
     BackHandler(enabled = screen != Screen.Home) {
@@ -308,7 +327,7 @@ fun AgentApp() {
     // instead of allocating it on every sessions/approvals/message update.
     SideEffect {
         VoiceRuntime.watchContextProvider = {
-            val screenName = when (screen) {
+            val screenName = if (phoneMode) "phone_call" else when (screen) {
                 is Screen.SessionDetail -> "conversation"
                 is Screen.SessionSettings -> "session_settings"
                 Screen.Home -> "home"
@@ -665,6 +684,7 @@ fun AgentApp() {
     MaterialTheme {
         Box(Modifier.fillMaxSize()) {
         LiquidChromeBackground(Modifier.matchParentSize())
+        if (!phoneMode) {
         AnimatedContent(
             targetState = screen,
             transitionSpec = {
@@ -696,6 +716,7 @@ fun AgentApp() {
                 onOpenApprovals = { screen = Screen.Approvals },
                 onOpenSettings = { screen = Screen.Settings },
                 onQuickVoice = startQuickVoice,
+                onStartPhoneCall = startPhoneCall,
             )
 
             Screen.Settings -> SettingsScreen(
@@ -861,9 +882,10 @@ fun AgentApp() {
             }
         }
         }
+        }
         // Proactive assistant notice (approval waiting / session finished).
         AnimatedVisibility(
-            visible = proactiveNotice != null && screen !is Screen.SessionDetail && screen !is Screen.ApprovalDetail,
+            visible = !phoneMode && proactiveNotice != null && screen !is Screen.SessionDetail && screen !is Screen.ApprovalDetail,
             enter = fadeIn(tween(200)),
             exit = fadeOut(tween(240)),
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -894,9 +916,9 @@ fun AgentApp() {
         }
         // Fallback orb when SYSTEM_ALERT_WINDOW is not granted: visible in-app
         // (the WindowManager overlay covers all apps when permission exists).
-        if (!Settings.canDrawOverlays(context)) {
+        if (!phoneMode && !Settings.canDrawOverlays(context)) {
             AnimatedVisibility(
-                visible = voiceState.phase != VoicePhase.IDLE && !voiceState.conversation,
+                visible = voiceState.phase != VoicePhase.IDLE && !voiceState.conversation && !voiceState.phone,
                 enter = fadeIn(tween(220)),
                 exit = fadeOut(tween(280)),
                 modifier = Modifier.fillMaxSize(),
@@ -912,6 +934,16 @@ fun AgentApp() {
                     modifier = Modifier.fillMaxSize(),
                 )
             }
+        }
+        if (phoneMode) {
+            PhoneCallScreen(
+                state = voiceState,
+                muted = phoneMuted,
+                onToggleMute = { VoiceRuntime.setPhoneMuted(!phoneMuted) },
+                onHangUp = { VoiceRuntime.endPhoneMode() },
+                onRetry = { VoiceRuntime.retryPhoneMode() },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
         }
     }
@@ -932,6 +964,7 @@ private fun HomeScreen(
     onOpenApprovals: () -> Unit,
     onOpenSettings: () -> Unit,
     onQuickVoice: () -> Unit,
+    onStartPhoneCall: () -> Unit,
 ) {
     val listState = rememberScalingLazyListState()
     val canCreate = capabilities.supports("session.create")
@@ -1043,13 +1076,18 @@ private fun HomeScreen(
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     HomeActionButton(
                         label = if (canCreate) "新建" else "刷新",
                         glyph = if (canCreate) "add" else "refresh",
                         modifier = Modifier.weight(1f),
                     ) { if (canCreate) onCreateSession() else onOpenSettings() }
+                    HomeActionButton(
+                        label = "电话", glyph = "call",
+                        modifier = Modifier.weight(1f),
+                        onClick = onStartPhoneCall,
+                    )
                     HomeActionButton(
                         label = "设置", glyph = "gear",
                         modifier = Modifier.weight(1f),
@@ -1229,13 +1267,13 @@ private fun HomeActionButton(
             .background(CardBg)
             .border(2.dp, WatchColors.SurfaceBorder, RoundedCornerShape(23.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 5.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GlyphIcon(glyph, if (enabled) Accent else TextMuted, Modifier.size(16.dp), label)
-        Spacer(Modifier.width(6.dp))
-        Text(label, color = if (enabled) TextPrimary else TextMuted, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        GlyphIcon(glyph, if (enabled) Accent else TextMuted, Modifier.size(15.dp), label)
+        Spacer(Modifier.width(4.dp))
+        Text(label, color = if (enabled) TextPrimary else TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 

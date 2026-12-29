@@ -4,8 +4,11 @@ Run: python -m unittest test_voice_actions -v
 """
 import unittest
 
-from voice_actions import parse_fast_command
+from voice_actions import (
+    ACTION_SPECS, ALLOWED_ACTIONS, parse_fast_command, validate_watch_action,
+)
 from voice_agent import VoiceAgent
+from server import phone_follow_up
 
 
 CTX = {
@@ -159,6 +162,51 @@ class VoiceActionsTests(unittest.TestCase):
     def test_wakeword(self):
         self.assertEqual(action("开启语音唤醒"), {"action": "wakeword_on"})
         self.assertEqual(action("关闭语音唤醒"), {"action": "wakeword_off"})
+
+    def test_phone_mode_action_registered(self):
+        self.assertIn("phone_mode_on", ALLOWED_ACTIONS)
+        spec = ACTION_SPECS["phone_mode_on"]
+        self.assertEqual(spec["risk"], "low")
+        self.assertEqual(spec["category"], "watchagent")
+        self.assertFalse(spec["confirm"])
+        checked, err = validate_watch_action({"action": "phone_mode_on"}, "进入电话模式")
+        self.assertIsNone(err)
+        self.assertEqual(checked, {"action": "phone_mode_on"})
+
+    def test_phone_mode_fast_commands(self):
+        for text in ("进入电话模式", "打开电话模式", "电话模式", "给小腕打电话",
+                     "打电话给小腕", "跟小腕通话", "和小腕通话", "给小腕打个电话",
+                     "进入电话模式吧"):
+            reply, act = parse_fast_command(text, CTX)
+            self.assertEqual(act, {"action": "phone_mode_on"}, text)
+            self.assertEqual(reply, "好呀，接通啦。", text)
+        for text in ("挂断", "挂断电话", "挂掉", "挂掉电话", "结束通话",
+                     "退出电话模式", "不要打了"):
+            reply, act = parse_fast_command(text, CTX)
+            self.assertEqual(act, {"action": "voice_close"}, text)
+            self.assertIn("好呀", reply, text)
+            self.assertIn("挂", reply, text)
+        # Existing close/exit commands keep their original replies.
+        self.assertEqual(parse_fast_command("退出语音", CTX),
+                         ("好呀，退出。", {"action": "voice_close"}))
+        self.assertEqual(parse_fast_command("退出", CTX),
+                         ("好呀，退出。", {"action": "voice_close"}))
+        # Non-phone utterances must not be hijacked by the phone-mode patterns.
+        self.assertEqual(action("打开音乐"), {"action": "open_app", "target": "音乐"})
+        self.assertEqual(action("打开设置"), {"action": "navigate", "target": "settings"})
+        for text in ("打电话给小明", "跟朋友通话", "不要说话", "今天天气怎么样"):
+            result = parse_fast_command(text, CTX)
+            act = result[1] if result else None
+            self.assertNotEqual((act or {}).get("action"), "phone_mode_on", text)
+            self.assertNotEqual((act or {}).get("action"), "voice_close", text)
+
+    def test_phone_follow_up_forcing(self):
+        self.assertTrue(phone_follow_up(False, True))
+        self.assertTrue(phone_follow_up(True, True))
+        self.assertTrue(phone_follow_up(False, 1))
+        self.assertFalse(phone_follow_up(False, False))
+        self.assertFalse(phone_follow_up(False, 0))
+        self.assertTrue(phone_follow_up(True, False))
 
     def test_agent_fast_path_without_llm(self):
         # A fast command must succeed even with a bogus/empty API key: no LLM call.

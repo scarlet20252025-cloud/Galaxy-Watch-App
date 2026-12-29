@@ -1,8 +1,11 @@
 package com.scarlet.watchagent.voice
 
 import android.content.Context
+import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import com.scarlet.watchagent.MainActivity
 import com.scarlet.watchagent.device.DeviceController
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +32,11 @@ object VoiceRuntime {
     /** Structured watch-control actions returned by the assistant (voice.reply.action). */
     private val _actions = MutableSharedFlow<JSONObject>(extraBufferCapacity = 8)
     val actions: SharedFlow<JSONObject> = _actions.asSharedFlow()
+    /** Phone mode ("电话模式"): a continuous call-like voice conversation with the model. */
+    private val _phoneMode = MutableStateFlow(false)
+    val phoneMode: StateFlow<Boolean> = _phoneMode.asStateFlow()
+    private val _phoneMuted = MutableStateFlow(false)
+    val phoneMuted: StateFlow<Boolean> = _phoneMuted.asStateFlow()
     /** Pending screen request from a notification/deep link (approvals/settings/home). */
     private val _navRequest = MutableStateFlow<String?>(null)
     val navRequest: StateFlow<String?> = _navRequest.asStateFlow()
@@ -65,15 +73,16 @@ object VoiceRuntime {
                     // Tag states from the conversation-input module so the assistant
                     // orb never appears for them (clean separation of the two modules).
                     val wasConversation = conversationMode
-                    val hint = if (!wasConversation &&
+                    val hint = if (!wasConversation && !_phoneMode.value &&
                         (state.phase == VoicePhase.CONNECTING || state.phase == VoicePhase.RECORDING) &&
                         state.transcript.isNullOrBlank()
                     ) proactiveHint() else null
-                    val tagged = when {
+                    val base = when {
                         wasConversation -> state.copy(conversation = true)
                         hint != null -> state.copy(transcript = hint)
                         else -> state
                     }
+                    val tagged = if (_phoneMode.value) base.copy(phone = true) else base
                     _state.value = tagged
                     // VoiceController now owns the microphone during TTS playback too
                     // (early listening/barge-in with echo gate), so pause KWS for every
@@ -92,22 +101,32 @@ object VoiceRuntime {
                     if (text.isNotBlank()) _conversationDraft.tryEmit(text)
                 },
                 onVoiceAction = { action ->
-                    // A "sequence" action carries ordered steps, e.g.
-                    // session_open followed by prompt_current. Execute each in
-                    // order; device steps run here, UI/DSH steps go to AgentApp.
-                    val steps = if (action.optString("action") == "sequence")
-                        action.optJSONArray("steps") else null
-                    if (steps != null) {
-                        for (i in 0 until steps.length()) {
-                            val step = steps.optJSONObject(i) ?: continue
-                            DeviceController.handle(app, step)
-                            _actions.tryEmit(step)
+                    val actName = action.optString("action")
+                    if (actName == "phone_mode_on") {
+                        Handler(Looper.getMainLooper()).post {
+                            startPhoneMode(app)
+                            bringCallToFront(app)
                         }
+                    } else if (actName == "voice_close" && _phoneMode.value) {
+                        Handler(Looper.getMainLooper()).post { endPhoneMode() }
                     } else {
-                        // Device/system controls execute process-wide, so they
-                        // also work from the wake-word overlay without the app UI.
-                        DeviceController.handle(app, action)
-                        _actions.tryEmit(action)
+                        // A "sequence" action carries ordered steps, e.g.
+                        // session_open followed by prompt_current. Execute each in
+                        // order; device steps run here, UI/DSH steps go to AgentApp.
+                        val steps = if (actName == "sequence")
+                            action.optJSONArray("steps") else null
+                        if (steps != null) {
+                            for (i in 0 until steps.length()) {
+                                val step = steps.optJSONObject(i) ?: continue
+                                DeviceController.handle(app, step)
+                                _actions.tryEmit(step)
+                            }
+                        } else {
+                            // Device/system controls execute process-wide, so they
+                            // also work from the wake-word overlay without the app UI.
+                            DeviceController.handle(app, action)
+                            _actions.tryEmit(action)
+                        }
                     }
                 },
             )
@@ -134,6 +153,7 @@ object VoiceRuntime {
             return
         }
         ensureStarted(app)
+        if (_phoneMode.value) return
         conversationMode = false
         val c = controller ?: return
         val phase = _state.value.phase
@@ -166,6 +186,7 @@ object VoiceRuntime {
             return
         }
         ensureStarted(app)
+        if (_phoneMode.value) return
         val c = controller ?: return
         val wasConversation = conversationMode
         conversationMode = false
@@ -197,6 +218,7 @@ object VoiceRuntime {
             return
         }
         ensureStarted(app)
+        if (_phoneMode.value) return
         val c = controller ?: return
         val phase = _state.value.phase
         if (conversationMode && (phase == VoicePhase.CONNECTING || phase == VoicePhase.RECORDING || phase == VoicePhase.WAITING)) {
@@ -217,6 +239,73 @@ object VoiceRuntime {
         _state.value = state
         VoiceOverlayController.onVoiceState(state)
         c.startConversationInput(sessionId)
+    }
+
+    /** Start a phone-mode call: one tap opens a continuous hands-free voice chat. */
+    fun startPhoneMode(context: Context) {
+        val app = context.applicationContext
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Handler(Looper.getMainLooper()).post { startPhoneMode(app) }
+            return
+        }
+        ensureStarted(app)
+        val c = controller ?: return
+        conversationMode = false
+        val p = _state.value.phase
+        if (p != VoicePhase.IDLE && p != VoicePhase.ERROR) {
+            c.cancelForInterrupt()
+        }
+        _phoneMuted.value = false
+        _phoneMode.value = true
+        WakeWordBus.voiceActive = true
+        c.startPhoneCall()
+    }
+
+    fun endPhoneMode() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Handler(Looper.getMainLooper()).post { endPhoneMode() }
+            return
+        }
+        controller?.cancelForInterrupt()
+        _phoneMode.value = false
+        _phoneMuted.value = false
+        conversationMode = false
+        audioLevel = 0f
+        _state.value = VoiceUiState()
+        WakeWordBus.voiceActive = false
+        VoiceOverlayController.onVoiceState(_state.value)
+    }
+
+    fun retryPhoneMode() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Handler(Looper.getMainLooper()).post { retryPhoneMode() }
+            return
+        }
+        if (!_phoneMode.value) return
+        val c = controller ?: return
+        val p = _state.value.phase
+        if (p != VoicePhase.IDLE && p != VoicePhase.ERROR) return
+        _phoneMuted.value = false
+        c.setPhoneMuted(false)
+        WakeWordBus.voiceActive = true
+        c.startPhoneCall()
+    }
+
+    fun setPhoneMuted(muted: Boolean) {
+        if (!_phoneMode.value) return
+        _phoneMuted.value = muted
+        controller?.setPhoneMuted(muted)
+    }
+
+    private fun bringCallToFront(app: Context) {
+        try {
+            val intent = Intent(app, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            app.startActivity(intent)
+        } catch (t: Throwable) {
+            Log.w("VoiceRuntime", "bring call to front failed: ${t.message}")
+        }
     }
 
     fun startPushToTalk(sessionId: String) {
@@ -245,6 +334,10 @@ object VoiceRuntime {
     fun cancel() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             Handler(Looper.getMainLooper()).post { cancel() }
+            return
+        }
+        if (_phoneMode.value) {
+            endPhoneMode()
             return
         }
         controller?.cancelForInterrupt()

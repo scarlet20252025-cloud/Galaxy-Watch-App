@@ -36,6 +36,8 @@ data class VoiceUiState(
     /** True for the in-conversation "voice input" (transcribe-only) module, which
      * is deliberately separate from the wake-word/quick-voice assistant orb. */
     val conversation: Boolean = false,
+    /** True for the full-screen phone-call mode (hides the orb overlay). */
+    val phone: Boolean = false,
 )
 
 /**
@@ -94,6 +96,8 @@ class VoiceController(
     @Volatile private var followUpCount = 0
     @Volatile private var turnCancelled = false
     @Volatile private var transcriptOnly = false
+    @Volatile private var phoneCall = false
+    @Volatile private var phoneMuted = false
     // Server-side TTS playback + early command listening (echo-filtered).
     private val replyPcm = ByteArrayOutputStream()
     @Volatile private var replyPlaying = false
@@ -173,6 +177,8 @@ class VoiceController(
         followUpCount = 0
         turnCancelled = false
         transcriptOnly = false
+        phoneCall = false
+        phoneMuted = false
         this.sessionId = sessionId
         turnId = UUID.randomUUID().toString()
         post(VoiceUiState(phase = VoicePhase.CONNECTING, label = "连接语音…", transcript = null, reply = null))
@@ -205,6 +211,8 @@ class VoiceController(
         lastReply = null
         silentAfterPlayback = false
         listenAfterPlayback = true
+        phoneCall = false
+        phoneMuted = false
         suppressBargeInWhilePlaying = true
         this.sessionId = sessionId
         turnId = UUID.randomUUID().toString()
@@ -245,6 +253,8 @@ class VoiceController(
         lastReply = null
         silentAfterPlayback = false
         listenAfterPlayback = false
+        phoneCall = false
+        phoneMuted = false
         suppressBargeInWhilePlaying = false
         pendingPlaybackPcm = null
         pendingPlaybackEnv = null
@@ -285,6 +295,8 @@ class VoiceController(
         lastReply = null
         silentAfterPlayback = false
         listenAfterPlayback = false
+        phoneCall = false
+        phoneMuted = false
         suppressBargeInWhilePlaying = false
         pendingPlaybackPcm = null
         pendingPlaybackEnv = null
@@ -292,6 +304,51 @@ class VoiceController(
         turnId = UUID.randomUUID().toString()
         post(VoiceUiState(phase = VoicePhase.CONNECTING, label = "语音输入：连接…", transcript = null, reply = null))
         openVoiceSocket()
+    }
+
+    /**
+     * Phone-call mode: a continuous, hands-free conversation with the voice model.
+     * Unlike quick voice, every reply automatically re-opens the microphone on the
+     * same socket, silence never closes the call, and speech during playback
+     * interrupts the assistant (barge-in). Mute and hang-up are controlled from
+     * VoiceRuntime / the in-app call screen.
+     */
+    fun startPhoneCall() {
+        if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) return
+        stopReplyPlayback()
+        stopRequested = false
+        finishInputRequested = false
+        normalClose = false
+        serverDone = false
+        replyDone = true
+        bytesSent = 0
+        commandMode = true
+        speechDetected = false
+        noSpeech = false
+        followUpRequested = false
+        followUpMode = true
+        followUpCount = 0
+        turnCancelled = false
+        transcriptOnly = false
+        phoneCall = true
+        phoneMuted = false
+        lastTranscript = null
+        lastReply = null
+        silentAfterPlayback = false
+        listenAfterPlayback = true
+        suppressBargeInWhilePlaying = false
+        playbackEndedSignal = false
+        pendingPlaybackPcm = null
+        pendingPlaybackEnv = null
+        this.sessionId = ""
+        turnId = UUID.randomUUID().toString()
+        post(VoiceUiState(phase = VoicePhase.CONNECTING, label = "正在接通…", transcript = null, reply = null))
+        openVoiceSocket()
+    }
+
+    fun setPhoneMuted(muted: Boolean) {
+        phoneMuted = muted
+        Log.i(TAG, "phone muted=$muted")
     }
 
     /** Re-open the microphone for a follow-up turn decided by the AI. */
@@ -361,6 +418,33 @@ class VoiceController(
         replyDone = true
         followUpRequested = false
         followUpMode = false
+        phoneCall = false
+        phoneMuted = false
+    }
+
+    /** Build the voice.start payload for a fresh socket or a reused follow-up turn. */
+    private fun buildStartMessage(): String {
+        val ctx = if (transcriptOnly) JSONObject() else try {
+            JSONObject(VoiceRuntime.currentWatchContext()?.toString() ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        if (!transcriptOnly) refreshDeviceContext(ctx)
+        val start = JSONObject()
+            .put("v", 1)
+            .put("type", "voice.start")
+            .put("turn_id", turnId)
+            .put("session_id", sessionId)
+            .put("format", "pcm16")
+            .put("sample_rate", SAMPLE_RATE)
+            .put("channels", 1)
+            .put("mode", if (transcriptOnly) "transcribe" else "assistant")
+        if (phoneCall) {
+            start.put("phone", true)
+            ctx.put("phone_mode", true)
+        }
+        start.put("context", ctx)
+        return start.toString()
     }
 
     private fun openVoiceSocket() {
@@ -482,24 +566,7 @@ class VoiceController(
                 webSocket.close(1000, "cancelled")
                 return
             }
-            val ctx = if (transcriptOnly) JSONObject() else try {
-                JSONObject(VoiceRuntime.currentWatchContext()?.toString() ?: "{}")
-            } catch (_: Exception) {
-                JSONObject()
-            }
-            if (!transcriptOnly) refreshDeviceContext(ctx)
-            val start = JSONObject()
-                .put("v", 1)
-                .put("type", "voice.start")
-                .put("turn_id", turnId)
-                .put("session_id", sessionId)
-                .put("format", "pcm16")
-                .put("sample_rate", SAMPLE_RATE)
-                .put("channels", 1)
-                .put("mode", if (transcriptOnly) "transcribe" else "assistant")
-                .put("context", ctx)
-                .toString()
-            webSocket.send(start)
+            webSocket.send(buildStartMessage())
             startRecording(webSocket)
             val pending = pendingPlaybackPcm
             if (pending != null) {
@@ -575,7 +642,7 @@ class VoiceController(
                 }
                 "voice.reply" -> {
                     lastReply = obj.optString("text")
-                    followUpRequested = obj.optBoolean("follow_up", false)
+                    followUpRequested = phoneCall || obj.optBoolean("follow_up", false)
                     val action = obj.optJSONObject("action")
                     if (action != null) {
                         Log.i(TAG, "voice action: ${action.toString().take(160)}")
@@ -619,6 +686,7 @@ class VoiceController(
                     if (obj.has("follow_up")) {
                         followUpRequested = obj.optBoolean("follow_up", followUpRequested)
                     }
+                    if (phoneCall) followUpRequested = true
                     val finalReply = obj.optString("text")
                     if (finalReply.isNotEmpty() && finalReply != lastReply) {
                         lastReply = finalReply
@@ -638,6 +706,10 @@ class VoiceController(
                         // turn (early listening). Opening a second socket here raced
                         // with the old socket's close/EOF callbacks and left
                         // stopRequested=true, producing "语音连接失败".
+                        main.post { handleReplyDone() }
+                    } else if (phoneCall) {
+                        // Phone mode: silence/noise or a TTS-less turn must not hang
+                        // up. Keep the socket alive and simply listen again.
                         main.post { handleReplyDone() }
                     } else {
                         normalClose = true
@@ -688,7 +760,11 @@ class VoiceController(
             Log.i(TAG, "voice ws closed: $code $reason")
             if (webSocket !== socket) return
             if (!normalClose && (phase == VoicePhase.ACKNOWLEDGING || phase == VoicePhase.CONNECTING || phase == VoicePhase.RECORDING || phase == VoicePhase.WAITING)) {
-                post(VoiceUiState(phase = VoicePhase.IDLE, label = "按住说话（16k PCM）", transcript = lastTranscript, reply = lastReply))
+                if (phoneCall) {
+                    post(VoiceUiState(phase = VoicePhase.ERROR, label = "通话已断开，点重试", transcript = lastTranscript, reply = lastReply))
+                } else {
+                    post(VoiceUiState(phase = VoicePhase.IDLE, label = "按住说话（16k PCM）", transcript = lastTranscript, reply = lastReply))
+                }
             }
             stopRequested = true
             releaseTrack()
@@ -702,6 +778,8 @@ class VoiceController(
         replyDone = true
         if (pcm.isNotEmpty() && socket != null) {
             startEarlyListeningWithPlayback(pcm)
+        } else if (phoneCall && socket != null) {
+            startPhoneListening()
         } else if (followUpRequested && followUpCount < 6) {
             startFollowUp()
         } else {
@@ -778,9 +856,9 @@ class VoiceController(
      */
     private fun startEarlyListeningWithPlayback(pcm: ByteArray) {
         if (released || turnCancelled) return
-        val fu = followUpRequested
+        val fu = followUpRequested || phoneCall
         followUpRequested = false
-        if (fu) followUpCount += 1
+        if (fu && !phoneCall) followUpCount += 1
         followUpMode = fu
         listenAfterPlayback = fu
         silentAfterPlayback = false
@@ -806,17 +884,7 @@ class VoiceController(
         // listen while the reply PCM is still playing. This avoids the old-socket
         // EOF/close race that previously set stopRequested=true on a new socket.
         try {
-            sock.send(
-                JSONObject()
-                    .put("v", 1)
-                    .put("type", "voice.start")
-                    .put("turn_id", turnId)
-                    .put("session_id", sessionId)
-                    .put("format", "pcm16")
-                    .put("sample_rate", SAMPLE_RATE)
-                    .put("channels", 1)
-                    .toString(),
-            )
+            sock.send(buildStartMessage())
         } catch (t: Throwable) {
             Log.w(TAG, "reuse socket voice.start failed: ${t.message}")
             post(VoiceUiState(phase = VoicePhase.ERROR, label = "语音连接失败（点按重试）"))
@@ -828,9 +896,49 @@ class VoiceController(
         }
         post(VoiceUiState(
             phase = VoicePhase.PLAYING,
-            label = if (fu) "正在播放回复…可直接说话" else "正在播放回复…",
+            label = if (phoneCall) "小腕正在说…" else if (fu) "正在播放回复…可直接说话" else "正在播放回复…",
             transcript = null, reply = lastReply,
         ))
+    }
+
+    /** Phone mode has no playback (noise/silence turn): reuse the same socket and listen again. */
+    private fun startPhoneListening() {
+        if (released || turnCancelled) return
+        val sock = socket ?: return
+        stopReplyPlayback()
+        playbackQueue.clear()
+        streamPlaybackStarted = false
+        streamInputEnded = false
+        streamBytesWritten = 0L
+        replyHeaderReceived = false
+        stopRequested = false
+        finishInputRequested = false
+        normalClose = false
+        serverDone = false
+        replyDone = true
+        bytesSent = 0
+        commandMode = true
+        speechDetected = false
+        noSpeech = false
+        turnCancelled = false
+        lastTranscript = null
+        followUpMode = true
+        listenAfterPlayback = true
+        silentAfterPlayback = false
+        suppressBargeInWhilePlaying = false
+        playbackEndedSignal = false
+        replyEnvelope = null
+        replyPlaying = false
+        turnId = UUID.randomUUID().toString()
+        try {
+            sock.send(buildStartMessage())
+        } catch (t: Throwable) {
+            Log.w(TAG, "phone reuse socket voice.start failed: ${t.message}")
+            post(VoiceUiState(phase = VoicePhase.ERROR, label = "语音连接失败（点按重试）"))
+            return
+        }
+        startRecording(sock)
+        post(VoiceUiState(phase = VoicePhase.RECORDING, label = "我在听…", transcript = null, reply = null))
     }
 
     private fun loadAssetPcm(name: String): ByteArray {
@@ -908,7 +1016,7 @@ class VoiceController(
                 if (!turnCancelled && phase == VoicePhase.PLAYING) {
                     onState(VoiceUiState(
                         phase = VoicePhase.RECORDING,
-                        label = if (followUpMode) "请继续说…" else "请说指令…",
+                        label = if (phoneCall) "我在听…" else if (followUpMode) "请继续说…" else "请说指令…",
                         transcript = lastTranscript, reply = lastReply,
                     ))
                 }
@@ -993,6 +1101,13 @@ class VoiceController(
                     if (n <= 0) continue
                     val chunk = buffer.copyOf(n)
                     val now = System.currentTimeMillis()
+                    if (phoneCall && phoneMuted) {
+                        finishInputRequested = false
+                        preRoll.clear()
+                        bargeStreak = 0
+                        VoiceRuntime.audioLevel = 0f
+                        continue
+                    }
                     if (finishInputRequested) {
                         finishInputRequested = false
                         manualEndpoint = true
@@ -1139,7 +1254,14 @@ class VoiceController(
                                 noiseFloor = noiseFloor * 0.94 + rms * 0.06
                             }
                             val onsetThreshold = minOf(900.0, maxOf(ONSET_RMS, noiseFloor * 1.8))
-                            val onsetHit = if (sileroVad != null) sileroSpeech else (rms >= onsetThreshold)
+                            // Require a minimal energy floor even when Silero fires:
+                            // ambient hiss (rms ~200) occasionally flickers Silero for
+                            // two frames and used to create spurious turns in phone mode.
+                            val onsetHit = if (sileroVad != null) {
+                                sileroSpeech && rms >= 240.0
+                            } else {
+                                rms >= onsetThreshold
+                            }
                             if (onsetHit) onsetStreak++ else onsetStreak = 0
                             if (onsetStreak >= 2) {
                                 speechDetected = true
@@ -1161,7 +1283,7 @@ class VoiceController(
                                         ),
                                     )
                                 }
-                            } else if (now - listenStart >= NO_SPEECH_TIMEOUT_MS) {
+                            } else if (!phoneCall && now - listenStart >= NO_SPEECH_TIMEOUT_MS) {
                                 noSpeech = true
                                 Log.i(TAG, "command listen timeout: no speech (%.0f ms)".format(now - listenStart))
                                 break

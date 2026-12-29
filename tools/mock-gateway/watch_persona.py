@@ -177,7 +177,7 @@ def build_action_catalog(action_specs: dict) -> str:
          "session_current、session_new(target 工作区名，可选)、session_cancel、session_settings、"
          "session_rename(text 新标题)、session_pin、session_unpin、session_archive、session_unarchive、"
          "session_search(target 关键词，空=清除)、session_model(target 模型 id 或名称)、"
-         "session_effort(target off/low/medium/high/xhigh/max/ultra)、prompt_current(text 发到当前会话)、voice_close"),
+         "session_effort(target off/low/medium/high/xhigh/max/ultra)、prompt_current(text 发到当前会话)、voice_close、phone_mode_on"),
         ("- 审批/系统：approval_allow、approval_deny（仅用户本轮亲口允许/拒绝且有审批时）、"
          "wakeword_on、wakeword_off、reconnect"),
         ("- 设备：open_app(target 天气/音乐/时钟/日历/计算器/三星健康/健康监测/watchagent 等)、"
@@ -197,9 +197,15 @@ def build_action_catalog(action_specs: dict) -> str:
 
 def build_system_prompt(now_text: str, context: Optional[dict] = None,
                         action_specs: Optional[dict] = None,
-                        context_note: str = "") -> str:
-    """Build the complete system prompt for one voice turn."""
+                        context_note: str = "",
+                        phone_mode: Optional[bool] = None) -> str:
+    """Build the complete system prompt for one voice turn.
+
+    phone_mode defaults to context["phone_mode"] when not passed explicitly.
+    """
     catalog = build_action_catalog(action_specs or {})
+    if phone_mode is None:
+        phone_mode = bool(context.get("phone_mode")) if isinstance(context, dict) else False
     try:
         ctx_text = json.dumps(context or {}, ensure_ascii=False)
     except Exception:
@@ -222,6 +228,13 @@ def build_system_prompt(now_text: str, context: Optional[dict] = None,
     ]
     if context_note:
         parts.append(context_note)
+    if phone_mode:
+        parts += [
+            "",
+            "# 电话模式",
+            "当前是电话模式：像打电话一样自然口语地接话，回复尽量短（默认一句，通常不超过 20 个汉字），"
+            "不要念列表、链接或 Markdown，不要催促用户，也不要主动结束通话。",
+        ]
     parts += [
         "",
         "# 每轮回复前自检",

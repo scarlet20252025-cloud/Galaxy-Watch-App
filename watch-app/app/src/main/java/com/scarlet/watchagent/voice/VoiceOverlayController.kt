@@ -40,9 +40,10 @@ object VoiceOverlayController {
 
     private fun handle(state: VoiceUiState) {
         val ctx = appContext ?: return
-        if (state.conversation) {
-            // Conversation voice input is an inline composer module; it must never
-            // show the assistant orb. Hide any leftover assistant overlay.
+        if (state.conversation || state.phone) {
+            // Conversation voice input is an inline composer module and phone mode
+            // owns its own full-screen call UI; neither shows the assistant orb.
+            // Hide any leftover assistant overlay.
             currentPhase = VoicePhase.IDLE
             if (orbView != null) hideAnimated()
             return

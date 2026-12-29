@@ -169,6 +169,34 @@ class DeviceCommandParseTests(unittest.TestCase):
         self.assertIn("notification_policy_access", prompt)
         self.assertIn("不要用 open_system_settings 去开显示设置页", prompt)
 
+    def test_phone_mode_prompt_and_catalog(self):
+        normal = build_system_prompt("2026-12-30 00:00", CTX, ACTION_SPECS)
+        self.assertNotIn("# 电话模式", normal)
+        self.assertIn("phone_mode_on", normal)
+        phone_ctx = dict(CTX, phone_mode=True)
+        prompt = build_system_prompt("2026-12-30 00:00", phone_ctx, ACTION_SPECS)
+        self.assertIn("# 电话模式", prompt)
+        for phrase in ("像打电话", "20 个汉字", "不要念列表", "不要催促用户", "不要主动结束通话"):
+            self.assertIn(phrase, prompt)
+        # Explicit argument works even when the context has no phone_mode flag.
+        prompt = build_system_prompt("2026-12-30 00:00", CTX, ACTION_SPECS, phone_mode=True)
+        self.assertIn("# 电话模式", prompt)
+
+    def test_agent_injects_phone_mode_prompt(self):
+        agent = VoiceAgent(api_key="bogus")
+        seen = {}
+
+        def fake_llm(messages, tools):
+            seen["messages"] = list(messages)
+            return {"role": "assistant", "content": "嗯嗯，我在听呢。"}
+
+        agent._call_llm = fake_llm
+        agent.reply_with_action("你在干嘛", "", dict(CTX, phone_mode=True))
+        self.assertIn("# 电话模式", seen["messages"][0]["content"])
+        seen.clear()
+        agent.reply_with_action("你在干嘛", "", CTX)
+        self.assertNotIn("# 电话模式", seen["messages"][0]["content"])
+
     def test_alarm_and_timer(self):
         self.assertEqual(act("定个7点半的闹钟"),
                          {"action": "alarm_set", "target": "07:30"})

@@ -1035,7 +1035,8 @@ class VoiceAgent:
                             "请直接依据这些结果口语化作答（不超过 60 个汉字），不要再说自己不能联网，"
                             "也不要重复调用 web_search，除非结果明显不足。")
         system = build_system_prompt(self._current_time_text(), prompt_ctx, ACTION_SPECS,
-                                     context_note=context_note)
+                                     context_note=context_note,
+                                     phone_mode=bool((self._turn_context or {}).get("phone_mode")))
         messages: list[dict] = [
             {"role": "system", "content": system},
         ] + list(self.history) + [{"role": "user", "content": text}]
