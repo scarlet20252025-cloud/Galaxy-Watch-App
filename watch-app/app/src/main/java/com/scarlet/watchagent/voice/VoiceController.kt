@@ -1,5 +1,6 @@
 package com.scarlet.watchagent.voice
 
+import android.app.NotificationManager
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -9,6 +10,7 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 import com.scarlet.watchagent.network.AgentRuntime
 import java.io.ByteArrayOutputStream
@@ -399,6 +401,34 @@ class VoiceController(
         }
     }
 
+    /**
+     * Overwrites the fields the gateway uses to decide whether a device action
+     * can succeed. Built at send time so it also works from the wake-word
+     * overlay when AgentApp's UI (and its context provider) is not composed,
+     * and so a permission granted between turns is seen immediately.
+     */
+    private fun refreshDeviceContext(ctx: JSONObject) {
+        val app = context.applicationContext
+        runCatching { ctx.put("can_write_settings", Settings.System.canWrite(app)) }
+        val nm = app.getSystemService(NotificationManager::class.java)
+        runCatching { ctx.put("notification_policy_access", nm?.isNotificationPolicyAccessGranted == true) }
+        runCatching { ctx.put("overlay", Settings.canDrawOverlays(app)) }
+        runCatching {
+            val raw = Settings.System.getInt(app.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+            ctx.put("brightness", ((raw * 100 + 127) / 255).coerceIn(0, 100))
+        }
+        runCatching {
+            ctx.put("dnd", nm != null && nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL)
+        }
+        Log.i(
+            TAG,
+            "voice context device: canWrite=${ctx.optBoolean("can_write_settings")}" +
+                " policy=${ctx.optBoolean("notification_policy_access")}" +
+                " overlay=${ctx.optBoolean("overlay")} brightness=${ctx.opt("brightness")}" +
+                " dnd=${ctx.optBoolean("dnd")}",
+        )
+    }
+
     private val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             Log.i(TAG, "voice ws open turn=$turnId stopRequested=$stopRequested pending=${pendingPlaybackPcm?.size}")
@@ -411,6 +441,7 @@ class VoiceController(
             } catch (_: Exception) {
                 JSONObject()
             }
+            if (!transcriptOnly) refreshDeviceContext(ctx)
             val start = JSONObject()
                 .put("v", 1)
                 .put("type", "voice.start")

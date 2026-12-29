@@ -27,7 +27,7 @@ import urllib.parse
 import urllib.request
 from voice_actions import (
     parse_fast_command, ALLOWED_ACTIONS, ACTION_SPECS,
-    validate_watch_action, needs_confirmation, normalize,
+    validate_watch_action, needs_confirmation, normalize, _perm_denied,
 )
 from watch_persona import (
     AFFIRM_WORDS, CANCEL_WORDS, build_system_prompt, get_persona_card,
@@ -357,8 +357,38 @@ class VoiceAgent:
                 return "不能执行这个手表操作：%s 请直接向用户说明原因，不要声称已完成。" % (err or "不符合规则")
             self._pending_actions.append(checked)
             self._pending_action = checked
-            return "已记录手表操作 %s，手表会在本轮回复后执行；请用一句短话确认。" % action
+            return "已记录手表操作 %s，手表会在本轮回复后执行。%s" % (
+                action, self._device_action_result_note(checked))
         return "未知工具：%s" % name
+
+    def _device_action_result_note(self, act: dict) -> str:
+        """Tell the model how to phrase the confirmation for a queued action.
+
+        The watch executes actions only after this spoken reply is sent, so a
+        successful-sounding claim is a guess. When the watch context already
+        reports a missing special permission, the action will open the
+        permission page instead of changing the setting; the reply must say so.
+        """
+        name = str((act or {}).get("action") or "")
+        ctx = self._turn_context if isinstance(self._turn_context, dict) else {}
+        missing = None
+        if name in ("brightness_set", "brightness_up", "brightness_down"):
+            if _perm_denied(ctx, "can_write_settings"):
+                missing = "修改系统设置"
+        elif name in ("dnd_on", "dnd_off"):
+            if _perm_denied(ctx, "notification_policy_access"):
+                missing = "勿扰模式访问"
+        elif name in ("torch_on", "torch_off", "torch_toggle"):
+            if _perm_denied(ctx, "overlay"):
+                missing = "显示在其他应用上层"
+        if missing:
+            return ("手表缺少“%s”权限，执行时会打开授权页而不会真正修改；请告诉用户需要先打开授权页里的开关，"
+                    "打开后再叫你一次，绝不能说已经改好。" % missing)
+        if name.startswith("brightness_") or name in (
+            "dnd_on", "dnd_off", "torch_on", "torch_off", "torch_toggle",
+        ):
+            return "请用一句短话说明正在执行（如“好呀，这就调”），不要说“已经调好/已经打开”，执行结果以手表提示为准。"
+        return "请用一句短话确认。"
 
     @staticmethod
     def _looks_like_follow_up(answer: str) -> bool:

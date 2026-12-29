@@ -277,6 +277,82 @@ def _ctx_bool(context, key: str, default=False):
     return bool(v)
 
 
+def _perm_denied(context, key: str) -> bool:
+    """True only when the watch explicitly reported the permission missing.
+
+    Older watch builds do not send these flags at all; an absent flag means
+    unknown, so callers keep the normal wording instead of guessing.
+    """
+    if not isinstance(context, dict) or key not in context:
+        return False
+    return context.get(key) is False
+
+
+def _perm_state(context, key: str) -> str:
+    """'denied' / 'granted' / 'unknown' (flag absent, e.g. an older watch APK)."""
+    if not isinstance(context, dict) or key not in context:
+        return "unknown"
+    return "granted" if context.get(key) else "denied"
+
+
+def _brightness_percent(t: str):
+    """Extract an absolute brightness percentage (0-100) from normalized text."""
+    m = re.search(r"(?:百分之|百分)([零〇一二两三四五六七八九十百\d]{1,6})", t)
+    if m:
+        raw = m.group(1)
+        if raw in ("百", "一百"):
+            return 100
+        n = _cn_num(raw)
+        if n is not None:
+            return max(0, min(100, n))
+    m = re.search(
+        r"(?:屏幕|显示)?(?:的)?亮度(?:调到|调成|调至|设为|设置到|设置成|设成|设到|改成|改到|到|为|成)?(\d{1,3})(?:%|％)?",
+        t,
+    )
+    if m:
+        return max(0, min(100, int(m.group(1))))
+    m = re.search(r"(\d{1,3})\s*(?:%|％)", t)
+    if m:
+        return max(0, min(100, int(m.group(1))))
+    if re.search(r"亮度.*(?:一半|半)", t):
+        return 50
+    return None
+
+
+def _parse_brightness_command(t: str):
+    """Classify a brightness change request as ('set', pct) / ('up', None) /
+    ('down', None), or None. Covers natural phrasings so they take the
+    deterministic watch action path instead of the LLM opening a settings page.
+    """
+    about_screen = re.search(r"(?:亮度|屏幕|显示)", t) is not None
+    exact_up = ("调亮", "调亮一点", "调亮一些", "亮一点", "亮一些", "太暗了", "太暗", "亮些", "调亮些")
+    exact_down = ("调暗", "调暗一点", "调暗一些", "暗一点", "暗一些", "太亮了", "太亮", "暗些", "调暗些")
+    exact = t in exact_up or t in exact_down
+    if not about_screen and not exact:
+        return None
+    # Other device controls that may mention "屏幕/显示" in passing.
+    if about_screen and re.search(r"(?:音量|声音|铃声|闹钟|定时|媒体|音乐|通话)", t):
+        return None
+    if exact:
+        return ("up", None) if t in exact_up else ("down", None)
+    pct = _brightness_percent(t)
+    if pct is not None:
+        return ("set", pct)
+    if re.search(r"(?:最亮|最大|最高|全亮)", t):
+        return ("set", 100)
+    if re.search(r"(?:最暗|最小|最低|最黑)", t):
+        return ("set", 1)
+    up_words = ("调亮", "亮一点", "亮一些", "亮些", "太暗", "太黑", "好暗", "好黑", "调高", "调大",
+                "提高", "增加", "加亮", "亮起来", "看不清", "不够亮")
+    down_words = ("调暗", "暗一点", "暗一些", "暗些", "太亮", "好亮", "刺眼", "调低", "调小", "降低",
+                  "减小", "暗下来")
+    if any(w in t for w in up_words):
+        return ("up", None)
+    if any(w in t for w in down_words):
+        return ("down", None)
+    return None
+
+
 def needs_confirmation(action: dict) -> bool:
     """Actions that require an explicit second confirmation before executing."""
     if not isinstance(action, dict):
@@ -446,26 +522,57 @@ def parse_fast_command(text: str, context: dict | None = None):
         return "好呀，打开%s设置。" % label, {"action": "open_system_settings", "target": sys_target}
 
     # ---- torch / DND / brightness / media / volume(stream) / alarms / timers
+    # When the watch reports it lacks the special access these actions need, the
+    # spoken reply must say so (and not claim success): the watch side opens the
+    # matching permission page for the user and retries on the next command.
     if re.fullmatch(r"(?:打开|开启|开)(?:手电筒|灯)(?:吧|啊)?", t) or t in ("手电筒开", "开手电筒"):
-        return "好呀，手电筒亮啦。", {"action": "torch_on"}
+        state = _perm_state(ctx, "overlay")
+        if state == "denied":
+            return "手电筒要先用悬浮窗权限，我打开了授权页，打开后再说一次。", {"action": "torch_on"}
+        reply = "好呀，手电筒亮啦。" if state == "granted" else "好呀，这就打开手电筒。"
+        return reply, {"action": "torch_on"}
     if re.fullmatch(r"(?:关闭|关掉|关)(?:手电筒|灯)(?:吧|啊)?", t) or t in ("手电筒关", "关手电筒"):
-        return "好呀，手电筒关啦。", {"action": "torch_off"}
+        state = _perm_state(ctx, "overlay")
+        reply = "好呀，手电筒关啦。" if state == "granted" else "好呀，这就关掉手电筒。"
+        return reply, {"action": "torch_off"}
     if re.fullmatch(r"(?:手电筒|开关手电筒|手电筒开关)(?:吧|啊)?", t):
-        return "好呀，切换手电筒。", {"action": "torch_toggle"}
+        state = _perm_state(ctx, "overlay")
+        if state == "denied":
+            return "手电筒要先用悬浮窗权限，我打开了授权页，打开后再说一次。", {"action": "torch_toggle"}
+        reply = "好呀，切换手电筒。" if state == "granted" else "好呀，这就切换手电筒。"
+        return reply, {"action": "torch_toggle"}
 
     if re.fullmatch(r"(?:打开|开启|启用)(?:免打扰|勿扰|勿扰模式|免打扰模式)(?:吧|啊)?", t):
-        return "好呀，打开勿扰模式。", {"action": "dnd_on"}
+        state = _perm_state(ctx, "notification_policy_access")
+        if state == "denied":
+            return "勿扰要先用勿扰模式访问权限，我打开了授权页，打开开关后再叫我一次。", {"action": "dnd_on"}
+        reply = "好呀，打开勿扰模式。" if state == "granted" else "好呀，这就打开勿扰模式。"
+        return reply, {"action": "dnd_on"}
     if re.fullmatch(r"(?:关闭|关掉|禁用|停用|退出)(?:免打扰|勿扰|勿扰模式|免打扰模式)(?:吧|啊)?", t):
-        return "好呀，关闭勿扰模式。", {"action": "dnd_off"}
+        state = _perm_state(ctx, "notification_policy_access")
+        if state == "denied":
+            return "勿扰要先用勿扰模式访问权限，我打开了授权页，打开开关后再叫我一次。", {"action": "dnd_off"}
+        reply = "好呀，关闭勿扰模式。" if state == "granted" else "好呀，这就关闭勿扰模式。"
+        return reply, {"action": "dnd_off"}
 
-    m = re.search(r"(?:屏幕)?(?:亮度)(?:调到|设为|设置到|设置成|改成|到)?(\d{1,3})(?:%|％)?", t)
-    if m:
-        n = min(100, max(0, int(m.group(1))))
-        return "好呀，亮度调到百分之%d。" % n, {"action": "brightness_set", "target": str(n)}
-    if re.fullmatch(r"(?:把)?(?:屏幕)?(?:调亮|亮一点|亮一些|太暗了|屏幕亮一点|亮度调高|亮度高一点)(?:吧|啊)?", t) or t in ("调亮", "亮一点", "屏幕调亮", "太暗了"):
-        return "好呀，调亮屏幕。", {"action": "brightness_up"}
-    if re.fullmatch(r"(?:把)?(?:屏幕)?(?:调暗|暗一点|暗一些|太亮了|屏幕暗一点|亮度调低|亮度低一点)(?:吧|啊)?", t) or t in ("调暗", "暗一点", "屏幕调暗", "太亮了"):
-        return "好呀，调暗屏幕。", {"action": "brightness_down"}
+    b = _parse_brightness_command(t)
+    if b is not None:
+        kind, pct = b
+        state = _perm_state(ctx, "can_write_settings")
+        if kind == "set":
+            action = {"action": "brightness_set", "target": str(pct)}
+            reply = "好呀，亮度调到百分之%d。" % pct
+            if state == "unknown":
+                reply = "好呀，这就把亮度调到百分之%d。" % pct
+        elif kind == "up":
+            action = {"action": "brightness_up"}
+            reply = "好呀，调亮屏幕。" if state != "unknown" else "好呀，这就调亮屏幕。"
+        else:
+            action = {"action": "brightness_down"}
+            reply = "好呀，调暗屏幕。" if state != "unknown" else "好呀，这就调暗屏幕。"
+        if state == "denied":
+            reply = "亮度要先用修改系统设置权限，我打开了授权页，打开开关后再叫我一次。"
+        return reply, action
 
     # media transport controls
     if re.fullmatch(r"(?:播放|继续播放|开始播放)(?:音乐|歌曲|歌)?(?:吧|啊)?", t) or t in ("继续放",):

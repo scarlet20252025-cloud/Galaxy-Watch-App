@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.AlarmClock
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -30,6 +31,7 @@ import org.json.JSONObject
  * intent/URI/component injection path here.
  */
 object DeviceController {
+    private const val TAG = "DeviceController"
     private val DEVICE_ACTIONS = setOf(
         "open_app", "open_system_settings", "media_control",
         "volume_up", "volume_down", "volume_set",
@@ -278,32 +280,60 @@ object DeviceController {
     private fun brightnessSet(context: Context, percent: Int) {
         val pct = percent.coerceIn(1, 100)
         if (!Settings.System.canWrite(context)) {
-            toast(context, "需要允许“修改系统设置”权限")
-            try {
-                val i = Intent(
-                    Settings.ACTION_MANAGE_WRITE_SETTINGS,
-                    Uri.parse("package:" + context.packageName),
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(i)
-            } catch (_: Exception) {
-                try { context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
-            }
+            Log.w(TAG, "brightness_set pct=$pct denied: canWrite=false")
+            toastLong(context, "需要先允许“修改系统设置”权限，打开开关后再试一次")
+            openWriteSettingsPermission(context)
             return
         }
-        val value = (pct * 255 + 50) / 100
-        Settings.System.putInt(
-            context.contentResolver,
-            Settings.System.SCREEN_BRIGHTNESS_MODE,
-            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+        val value = ((pct * 255 + 50) / 100).coerceIn(1, 255)
+        val cr = context.contentResolver
+        // Auto-brightness overrides SCREEN_BRIGHTNESS, so switch to manual first.
+        val modePut = runCatching {
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+        }.getOrDefault(false)
+        val valuePut = runCatching {
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, value)
+        }.getOrDefault(false)
+        val modeNow = runCatching { Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, -1) }.getOrDefault(-1)
+        val valueNow = runCatching { Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, -1) }.getOrDefault(-1)
+        // Trust only what reads back, not the return of putInt alone.
+        val ok = valuePut && modeNow == Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL && kotlin.math.abs(valueNow - value) <= 2
+        Log.i(TAG, "brightness_set pct=$pct target=$value valuePut=$valuePut modePut=$modePut modeNow=$modeNow valueNow=$valueNow ok=$ok")
+        if (ok) {
+            toast(context, "亮度已调到 $pct%")
+        } else {
+            toastLong(context, "亮度没改成（当前 $valueNow），已打开显示设置")
+            try {
+                context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Opens the app-specific "modify system settings" page; falls back to the
+     *  generic special-access list, then display settings, on OEMs that lack it. */
+    private fun openWriteSettingsPermission(context: Context) {
+        val attempts = listOf(
+            Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + context.packageName)),
+            Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS),
+            Intent(Settings.ACTION_DISPLAY_SETTINGS),
         )
-        Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, value.coerceIn(1, 255))
-        toast(context, "亮度已调到 $pct%")
+        for (intent in attempts) {
+            try {
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                Log.i(TAG, "opened permission page: ${intent.action}")
+                return
+            } catch (_: Exception) {
+            }
+        }
+        toast(context, "无法打开系统设置")
     }
 
     private fun setDnd(context: Context, on: Boolean) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         if (!nm.isNotificationPolicyAccessGranted) {
-            toast(context, "需要允许“勿扰模式访问”权限")
+            Log.w(TAG, "dnd on=$on denied: policyAccess=false")
+            toastLong(context, "需要先允许“勿扰模式访问”权限，打开开关后再试一次")
             try {
                 context.startActivity(
                     Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
@@ -315,8 +345,15 @@ object DeviceController {
             return
         }
         val filter = if (on) NotificationManager.INTERRUPTION_FILTER_NONE else NotificationManager.INTERRUPTION_FILTER_ALL
-        nm.setInterruptionFilter(filter)
-        toast(context, if (on) "已开启勿扰" else "已关闭勿扰")
+        try {
+            nm.setInterruptionFilter(filter)
+        } catch (e: Exception) {
+            Log.w(TAG, "dnd on=$on failed: ${e.message}")
+        }
+        val now = runCatching { nm.currentInterruptionFilter }.getOrDefault(-1)
+        val ok = now == filter
+        Log.i(TAG, "dnd on=$on filter=$filter filterNow=$now ok=$ok")
+        toast(context, if (ok) (if (on) "已开启勿扰" else "已关闭勿扰") else "勿扰没改成，请在设置里手动打开")
     }
 
     // ------------------------------------------------------- alarms & timer
@@ -387,6 +424,10 @@ object DeviceController {
     private fun toast(context: Context, text: String) {
         runCatching { Toast.makeText(context, text, Toast.LENGTH_SHORT).show() }
     }
+
+    private fun toastLong(context: Context, text: String) {
+        runCatching { Toast.makeText(context, text, Toast.LENGTH_LONG).show() }
+    }
 }
 
 /**
@@ -421,6 +462,20 @@ private object TorchOverlay {
         val wm = app.getSystemService(WindowManager::class.java)
         if (wm == null) {
             runCatching { Toast.makeText(app, "无法打开手电筒", Toast.LENGTH_SHORT).show() }
+            return
+        }
+        if (!Settings.canDrawOverlays(app)) {
+            Log.w("DeviceController", "torch_on denied: canDrawOverlays=false")
+            runCatching {
+                Toast.makeText(app, "手电筒需要先允许“显示在其他应用上层”权限，打开后再试一次", Toast.LENGTH_LONG).show()
+            }
+            try {
+                app.startActivity(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + app.packageName))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (_: Exception) {
+            }
             return
         }
         val density = app.resources.displayMetrics.density

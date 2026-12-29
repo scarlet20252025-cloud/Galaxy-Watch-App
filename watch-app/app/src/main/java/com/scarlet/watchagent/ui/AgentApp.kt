@@ -362,6 +362,11 @@ fun AgentApp() {
                 Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, -1)
             }.getOrDefault(-1)
             val brightnessPct = if (brightnessRaw >= 0) (brightnessRaw * 100 + 127) / 255 else -1
+            val canWriteSettings = runCatching { Settings.System.canWrite(context) }.getOrDefault(false)
+            val dndAccess = runCatching {
+                context.getSystemService(NotificationManager::class.java)?.isNotificationPolicyAccessGranted == true
+            }.getOrDefault(false)
+            val overlayAllowed = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
             val approvalArr = JSONArray()
             approvals.take(5).forEach { ap ->
                 approvalArr.put(
@@ -387,6 +392,9 @@ fun AgentApp() {
                 .put("bluetooth", btOn)
                 .put("dnd", dndOn)
                 .put("brightness", brightnessPct)
+                .put("can_write_settings", canWriteSettings)
+                .put("notification_policy_access", dndAccess)
+                .put("overlay", overlayAllowed)
                 .put("approvals", approvalArr)
                 .put("sessions", listed)
                 .put("models", modelArr)

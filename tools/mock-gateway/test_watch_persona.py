@@ -120,6 +120,52 @@ class DeviceCommandParseTests(unittest.TestCase):
         self.assertEqual(act("调亮"), {"action": "brightness_up"})
         self.assertEqual(act("调暗"), {"action": "brightness_down"})
 
+    def test_natural_brightness_phrases_use_device_action(self):
+        cases = {
+            "调亮一点": {"action": "brightness_up"},
+            "把屏幕亮度调到百分之八十": {"action": "brightness_set", "target": "80"},
+            "调高亮度": {"action": "brightness_up"},
+            "屏幕太暗": {"action": "brightness_up"},
+            "亮度调高点": {"action": "brightness_up"},
+            "调低亮度": {"action": "brightness_down"},
+            "把屏幕亮度调到最亮": {"action": "brightness_set", "target": "100"},
+            "亮度调到最低": {"action": "brightness_set", "target": "1"},
+            "把屏幕亮度调成一半": {"action": "brightness_set", "target": "50"},
+            "屏幕太暗了调到80%": {"action": "brightness_set", "target": "80"},
+            "把亮度设置成50": {"action": "brightness_set", "target": "50"},
+        }
+        for text, expected in cases.items():
+            self.assertEqual(act(text), expected, text)
+        # Opening the page still works, but a modify request must never become open_system_settings.
+        self.assertEqual(act("打开显示设置"), {"action": "open_system_settings", "target": "display"})
+        self.assertEqual(act("亮度设置"), {"action": "open_system_settings", "target": "display"})
+        for text in cases:
+            self.assertNotEqual((act(text) or {}).get("action"), "open_system_settings", text)
+
+    def test_permission_missing_replies_never_claim_success(self):
+        denied = dict(CTX, can_write_settings=False, notification_policy_access=False, overlay=False)
+        for text, action in (("亮度调到50%", "brightness_set"), ("调亮一点", "brightness_up"),
+                             ("打开勿扰模式", "dnd_on"), ("打开手电筒", "torch_on")):
+            reply, a = parse_fast_command(text, denied)
+            self.assertEqual(a.get("action"), action, text)
+            self.assertNotIn("好呀", reply, text)
+            self.assertIn("授权页", reply, text)
+        # Permissions present (or unknown on older watches) keep the normal wording.
+        for ctx in (CTX, dict(CTX, can_write_settings=True, notification_policy_access=True, overlay=True)):
+            self.assertTrue(parse_fast_command("亮度调到50%", ctx)[0].startswith("好呀"))
+            self.assertTrue(parse_fast_command("打开勿扰模式", ctx)[0].startswith("好呀"))
+        # Unknown (older APK that sends no flag) must not claim completion either.
+        for text in ("亮度调到50%", "调亮一点", "打开勿扰模式", "打开手电筒"):
+            reply = parse_fast_command(text, CTX)[0]
+            self.assertIn("这就", reply, text)
+            self.assertNotIn("啦", reply, text)
+
+    def test_prompt_guides_permission_and_brightness(self):
+        prompt = build_system_prompt("2026-12-30 00:00", CTX, ACTION_SPECS)
+        self.assertIn("can_write_settings", prompt)
+        self.assertIn("notification_policy_access", prompt)
+        self.assertIn("不要用 open_system_settings 去开显示设置页", prompt)
+
     def test_alarm_and_timer(self):
         self.assertEqual(act("定个7点半的闹钟"),
                          {"action": "alarm_set", "target": "07:30"})
@@ -245,6 +291,26 @@ class AgentGuardTests(unittest.TestCase):
         res = agent._run_tool("watch_action", {"action": "reboot"})
         self.assertIn("不支持", res)
         self.assertIsNone(agent._pending_action)
+
+    def test_tool_note_never_promises_success(self):
+        ctx = dict(CTX, can_write_settings=False, notification_policy_access=False, overlay=False)
+        agent = VoiceAgent(api_key="bogus-key")
+        agent._turn_context = ctx
+        agent._current_text = "把亮度调到50%"
+        res = agent._run_tool("watch_action", {"action": "brightness_set", "target": "50"})
+        self.assertIn("已记录", res)
+        self.assertIn("修改系统设置", res)
+        self.assertIn("绝不能说已经改好", res)
+        # With permission available the note asks for in-progress wording, not a success claim.
+        agent2 = VoiceAgent(api_key="bogus-key")
+        agent2._turn_context = dict(CTX, can_write_settings=True)
+        agent2._current_text = "把亮度调到50%"
+        res2 = agent2._run_tool("watch_action", {"action": "brightness_set", "target": "50"})
+        self.assertIn("正在执行", res2)
+        self.assertIn("不要说“已经调好", res2)
+        # Volume actions carry no special permission and keep the short confirmation.
+        res3 = agent2._run_tool("watch_action", {"action": "volume_up"})
+        self.assertIn("请用一句短话确认", res3)
 
 
 class FollowUpPromptTests(unittest.TestCase):

@@ -12,5 +12,12 @@
         <service
             android:name="com.scarlet.watchagent.debug.VoiceEchoService"
             android:exported="true" />
+        <receiver
+            android:name="com.scarlet.watchagent.debug.DebugActionReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.scarlet.watchagent.DEBUG_ACTION" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
