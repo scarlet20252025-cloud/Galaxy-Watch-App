@@ -379,7 +379,22 @@ def synth_sherpa_pcm(text, model_dir):
         return (x * 32767.0).astype("<i2").tobytes()
 
 
-def synth_tts_pcm(text, voice="Microsoft Huihui Desktop", backend="sapi", coopanion_runtime="", sherpa_tts_model=""):
+def synth_gptsovits_pcm(text, base_url, timeout=180.0):
+    """Synthesize via the GPT-SoVITS HTTP worker on the user's PC (PCM16 16k mono bytes)."""
+    text = clean_for_tts(text)
+    url = (base_url or "").rstrip("/") + "/tts"
+    if not base_url:
+        raise RuntimeError("gptsovits url not configured")
+    body = json.dumps({"text": text}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = resp.read()
+    if not data:
+        raise RuntimeError("gptsovits returned empty audio")
+    return data
+
+
+def synth_tts_pcm(text, voice="Microsoft Huihui Desktop", backend="sapi", coopanion_runtime="", sherpa_tts_model="", gptsovits_url=""):
     """Synthesize speech and return PCM16 16k mono bytes.
 
     backend="sapi" uses Windows SAPI; backend="qwen" uses the local
@@ -395,6 +410,14 @@ def synth_tts_pcm(text, voice="Microsoft Huihui Desktop", backend="sapi", coopan
             if sherpa_tts_model:
                 print("coopanion TTS failed (%s); falling back to sherpa" % str(exc)[:180],
                       flush=True)
+                return synth_sherpa_pcm(text, sherpa_tts_model)
+            raise
+    if backend == "gptsovits":
+        try:
+            return synth_gptsovits_pcm(text, gptsovits_url)
+        except Exception as exc:
+            if sherpa_tts_model:
+                print("gptsovits TTS failed (%s); falling back to sherpa" % str(exc)[:180], flush=True)
                 return synth_sherpa_pcm(text, sherpa_tts_model)
             raise
     if backend == "sherpa":

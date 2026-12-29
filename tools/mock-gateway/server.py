@@ -91,7 +91,7 @@ def make_messages():
 
 class Gateway:
     def __init__(self, voice_mode="tts", vosk_model="", llm_url="", llm_model="gpt-4o-mini", llm_api_key="",
-                 tts_backend="sapi", coopanion_runtime="", sherpa_tts_model="", dsh_relay="", dsh_token="", dsh_token_file="",
+                 tts_backend="sapi", coopanion_runtime="", sherpa_tts_model="", gptsovits_url="", dsh_relay="", dsh_token="", dsh_token_file="",
                  dsh_code="", dsh_session_limit=8, dsh_poll_seconds=3.0, dsh_events=False,
                  dsh_reply_timeout=60.0, dsh_reply_poll=0.3,
                  voice_agent_enabled=False, voice_agent_base_url="",
@@ -141,6 +141,7 @@ class Gateway:
         self.llm_api_key = llm_api_key
         self.tts_backend = tts_backend
         self.coopanion_runtime = coopanion_runtime
+        self.gptsovits_url = gptsovits_url
         self.sherpa_tts_model = sherpa_tts_model
         if dsh_relay:
             self.dsh = DshBridge(
@@ -833,7 +834,7 @@ class Gateway:
                                             pcm = await asyncio.to_thread(
                                                 synth_tts_pcm, sentence, backend=self.tts_backend,
                                                 coopanion_runtime=self.coopanion_runtime,
-                                                sherpa_tts_model=self.sherpa_tts_model)
+                                                sherpa_tts_model=self.sherpa_tts_model, gptsovits_url=self.gptsovits_url)
                                         except Exception as e:
                                             log("voice standalone tts failed:", e)
                                             pcm = b""
@@ -990,7 +991,7 @@ class Gateway:
                             pcm = await asyncio.to_thread(
                                 synth_tts_pcm, reply_text, backend=self.tts_backend,
                                 coopanion_runtime=self.coopanion_runtime,
-                                sherpa_tts_model=self.sherpa_tts_model)
+                                sherpa_tts_model=self.sherpa_tts_model, gptsovits_url=self.gptsovits_url)
                         except Exception as e:
                             log("tts failed, fallback to echo:", e)
                             pcm = bytes(voice_buffer)
@@ -1260,8 +1261,10 @@ async def main():
     ap.add_argument("--llm-url", default=os.environ.get("WATCH_LLM_URL", ""), help="OpenAI-compatible base URL or full /chat/completions URL")
     ap.add_argument("--llm-model", default=os.environ.get("WATCH_LLM_MODEL", "gpt-4o-mini"))
     ap.add_argument("--llm-api-key", default=os.environ.get("WATCH_LLM_API_KEY", ""))
-    ap.add_argument("--tts-backend", choices=["sapi", "qwen", "sherpa", "none"], default="sapi",
-                    help="sapi=Windows Huihui; qwen=coopanion Qwen3-TTS; sherpa=server sherpa-onnx xiao_ya; none=text only")
+    ap.add_argument("--tts-backend", choices=["sapi", "qwen", "sherpa", "gptsovits", "none"], default="sapi",
+                    help="sapi=Windows Huihui; qwen=coopanion Qwen3-TTS; sherpa=server sherpa-onnx xiao_ya; gptsovits=GPT-SoVITS HTTP worker; none=text only")
+    ap.add_argument("--gptsovits-url", default=os.environ.get("VOICE_GPTSOVITS_URL", ""),
+                    help="base URL of the GPT-SoVITS HTTP worker (for --tts-backend gptsovits), e.g. http://10.113.65.5:18801")
     ap.add_argument("--coopanion-runtime", default=os.environ.get("COOPANION_TTS_RUNTIME", ""),
                     help="portable coopanion-soft-voice runtime directory (required for qwen backend)")
     ap.add_argument("--sherpa-tts-model", default=os.environ.get("VOICE_SHERPA_TTS_MODEL", ""),
@@ -1301,6 +1304,8 @@ async def main():
     args = ap.parse_args()
     if args.tts_backend == "qwen" and not args.coopanion_runtime:
         ap.error("--tts-backend qwen requires --coopanion-runtime or COOPANION_TTS_RUNTIME")
+    if args.tts_backend == "gptsovits" and not args.gptsovits_url:
+        ap.error("--tts-backend gptsovits requires --gptsovits-url or VOICE_GPTSOVITS_URL")
     auth_token = (args.auth_token or "").strip()
     if not auth_token and args.auth_token_file:
         try:
@@ -1323,6 +1328,7 @@ async def main():
         tts_backend=args.tts_backend,
         coopanion_runtime=args.coopanion_runtime,
         sherpa_tts_model=args.sherpa_tts_model,
+        gptsovits_url=args.gptsovits_url,
         dsh_relay=args.dsh_relay,
         dsh_token=args.dsh_token,
         dsh_token_file=args.dsh_token_file,
@@ -1356,7 +1362,7 @@ async def main():
             t_warm = time.monotonic()
             await asyncio.to_thread(
                 synth_tts_pcm, "你好", backend="sherpa",
-                sherpa_tts_model=gateway.sherpa_tts_model)
+                sherpa_tts_model=gateway.sherpa_tts_model, gptsovits_url=gateway.gptsovits_url)
             log("sherpa TTS prewarmed in %.2fs" % (time.monotonic() - t_warm))
         except Exception as e:
             log("sherpa TTS prewarm failed:", e)
@@ -1366,10 +1372,20 @@ async def main():
             await asyncio.to_thread(
                 synth_tts_pcm, "小腕正在预热声音，马上就好啦。", backend="qwen",
                 coopanion_runtime=gateway.coopanion_runtime,
-                sherpa_tts_model=gateway.sherpa_tts_model)
+                sherpa_tts_model=gateway.sherpa_tts_model, gptsovits_url=gateway.gptsovits_url)
             log("coopanion TTS prewarmed in %.2fs" % (time.monotonic() - t_warm))
         except Exception as e:
             log("coopanion TTS prewarm failed:", e)
+    if gateway.tts_backend == "gptsovits" and gateway.gptsovits_url:
+        try:
+            t_warm = time.monotonic()
+            await asyncio.to_thread(
+                synth_tts_pcm, "你好呀。", backend="gptsovits",
+                gptsovits_url=gateway.gptsovits_url,
+                sherpa_tts_model=gateway.sherpa_tts_model)
+            log("gptsovits TTS prewarmed in %.2fs" % (time.monotonic() - t_warm))
+        except Exception as e:
+            log("gptsovits TTS prewarm failed:", e)
     hosts = [h.strip() for h in str(args.host).split(",") if h.strip()]
     servers = []
     scheme = "wss" if ssl_ctx else "ws"
@@ -1445,7 +1461,7 @@ async def main():
                     await asyncio.to_thread(
                         synth_tts_pcm, phrase, backend="qwen",
                         coopanion_runtime=gateway.coopanion_runtime,
-                        sherpa_tts_model=gateway.sherpa_tts_model)
+                        sherpa_tts_model=gateway.sherpa_tts_model, gptsovits_url=gateway.gptsovits_url)
                     done += 1
                 except Exception as e:
                     log("coopanion reply cache prewarm failed:", e)
