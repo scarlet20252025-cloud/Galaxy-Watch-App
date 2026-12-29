@@ -45,8 +45,16 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleDebugTts(intent)
+        val hasDeepLink = intent.hasExtra(EXTRA_START_VOICE) || intent.hasExtra(EXTRA_OPEN_TARGET)
         handleStartVoice(intent)
         handleOpenTarget(intent)
+        // Re-opening from the watch face / app list while the activity is still
+        // alive (singleTop) must land on Home, not the last conversation.
+        if (!hasDeepLink && intent.action == Intent.ACTION_MAIN &&
+            intent.hasCategory(Intent.CATEGORY_LAUNCHER)
+        ) {
+            VoiceRuntime.requestNavigation("home")
+        }
     }
 
     /** Notification/deep-link entry, e.g. "approvals" from the ongoing notification. */

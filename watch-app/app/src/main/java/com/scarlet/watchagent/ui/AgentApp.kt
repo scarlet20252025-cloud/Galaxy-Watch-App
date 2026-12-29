@@ -286,16 +286,6 @@ fun AgentApp() {
         }
     }
 
-    var autoOpened by remember { mutableStateOf(false) }
-    LaunchedEffect(store.snapshotReceived, sessions.size) {
-        if (!autoOpened && store.snapshotReceived && sessions.isNotEmpty() && screen == Screen.Home) {
-            autoOpened = true
-            val firstId = sessions.first().id
-            currentSessionId = firstId
-            screen = Screen.SessionDetail(firstId)
-        }
-    }
-
     LaunchedEffect(screen) {
         when (val cur = screen) {
             is Screen.SessionDetail -> client.watchSession(cur.id)
