@@ -60,3 +60,66 @@
   改回 `--tts-backend qwen`，停掉 `watch-gateway\tools\mock-gateway\server.py` 与
   `coopanion_tts.py` 进程后 `Start-ScheduledTask WatchVoiceGateway`。
 - 停用 GPT-SoVITS worker：`Stop-ScheduledTask WatchGPTSovitsTTS` + 结束 `tts_http_server.py` 进程。
+
+## 5. 2026-12-30 01:20 延迟优化落地：worker 特征/PCM 缓存 + 预热只认 gptsovits 成功
+
+### 5.1 当前部署文件（hash）
+
+- PCSERVER `D:\GPT-SoVITS\scripts\tts_http_server.py`：**缓存版**，sha256 `1D2A5B2A…`。
+  `stream=true` 请求返回 400（流式实验未上线）。仓库内同步保留了逻辑一致的源码副本
+  `tools/gptsovits/tts_http_server.py`（仅 docstring 按实际状态更新，部署仍以 PCSERVER 文件为准）。
+- 稳定原版备份 `tts_http_server.py.bak-orig-20261230`，sha256 `C6827E46…`（与
+  `E:\肥鱼不乐园\gptsovits-opt\remote-tts_http_server.py` 相同）。旧实验/备份在
+  `D:\GPT-SoVITS\scripts\_experiments_20261230\`。
+- 网关 `tools/mock-gateway/server.py`：`synth_tts_cached(text, allow_fallback=True)`；启动预热
+  直接 `synth_gptsovits_pcm("你好呀。")`；33 条固定短语预热用 `allow_fallback=False`，
+  日志 `reply cache prewarmed: 33/33 phrases in …`，失败 `prewarm failed at phrase N/33` 并退出，
+  **不再用 sherpa 结果冒充预热**。qwen 路径、`voice_pipeline.py`、模型/权重/参考音频/改写/采样参数/
+  6dB shelf 全部未改。
+- 已卸载之前误装的 `loguru`；worker 内 `CUDAGraph=0`（P106 上 `torch_static_cuda_graph`
+  实测 decode 0.48s→6.8s，必须走普通推理）。
+
+### 5.2 worker 优化内容（仅工程层，模型与采样参数不变）
+
+1. 参考特征缓存：SSL+VQ `prompt semantic`、prompt 文本 phones/BERT、两路参考 spectrogram、
+   v2Pro 的 `sv_emb` 只算一次（模型实际是 `v2Pro`，`sv_emb` 必传）。
+2. 目标文本 phones/BERT 精确文本缓存（≤512 条）。
+3. 精确文本 PCM LRU 缓存（128 条 / 32MB）；`use_cache:false` 仅测试用。
+4. 关闭 tqdm 进度条写入 `tts.log`。
+
+### 5.3 实测（PCSERVER 本机 HTTP，01:02–01:03 缓存版 vs 00:53 原版）
+
+| 文本（未缓存） | 原版 | 缓存版 | 缓存命中 |
+| --- | --- | --- | --- |
+| 我是小腕呀， | 1.66s | 0.97s | 0.001s |
+| 看不到自己的模型指纹呢。 | 1.37–1.48s | 1.20s | 0.001s |
+| 肥鱼不乐园里有六个会话：…视频通话， | 3.13–3.21s | 2.50s | 0.001s |
+| 好呀，能做的事情有这些：…发消息； | 3.49–3.58s | 2.48s | 0.001s |
+
+- 端到端（`tools/watch_voice_e2e.py`，01:17–01:18）：
+  - 固定槽位 `cmd_only16.wav`（网关缓存命中）：transcript 0.52s（ASR 冷启动 0.43s）→
+    reply/done 0.53s，first_pcm 0.53s，TTS 0s。
+  - 自由回复 `test_intro.wav`（2.88s，5 句、14.18s 音频，全部未命中）：transcript 0.19s →
+    首句 reply 1.12s → first_pcm 2.03s（LLM 1.18s + 首句 TTS 0.91s）→ done 6.03s；
+    `sentences=5 tts_s=4.91 first_pcm_s=0.91 pcm_bytes=453760`。
+  - worker `tts.log` 单句 0.56–1.24s（原版同长度约 1.0–1.6s）。
+- 预热：worker 缓存冷时 33/33 用 30.32s；worker 缓存热后网关再重启可秒级完成。
+  worker 当前缓存 40 条 PCM / 2.9MB，显存 1649MiB，进程工作集 1.7–2.9GB（含页缓存，稳定无增长）。
+- 音质证据：同一固定短语（旧 00:28 录音 vs 新 01:17 缓存版）16k mono，RMS 0.0356 vs 0.0346、
+  峰值 0.248 vs 0.313、有声帧占比 0.66 vs 0.70（随机采样导致差异，无削波）；e2e 输出
+  peak 0.31–0.35。模型、权重、参考、改写、shelf 未变。
+- 流式实验（**未上线，已禁用**）：`decode_streaming` 在 P106 上 4.1s 音频总耗时 5.4s（RTF 1.3），
+  比整段 2.5s 慢；且 `infer_panel_naive(streaming_mode=True)` 不包 `no_grad` 时 autograd 图导致
+  显存/RAM 膨胀（PyTorch 报 9.77GiB 分配）→ WDDM 换页变慢、最终 worker OOM。修复后仍因总耗时
+  不可接受而关闭（`ENABLE_STREAMING=False`）。
+
+### 5.4 回退与注意
+
+- 回退 worker 到原版：
+  `Copy-Item D:\GPT-SoVITS\scripts\tts_http_server.py.bak-orig-20261230 D:\GPT-SoVITS\scripts\tts_http_server.py -Force`；
+  `schtasks /End /TN WatchGPTSovitsTTS`，结束残留 `tts_http_server` 进程，
+  `schtasks /Run /TN WatchGPTSovitsTTS`；等 `http://127.0.0.1:18801/health` 返回 `ok:true`；
+  最后重启 `WatchVoiceGateway` 并等 `reply cache prewarmed: 33/33`。
+- 回退网关：`git checkout -- tools/mock-gateway/server.py`，重启 `WatchVoiceGateway`。
+- 警告：P106 为 3GB 卡，禁止同时跑第二个 GPU 推理进程；worker 内存异常增大时先查是否误开流式
+  或 Accel/CUDA Graph。每次重启网关/worker 都要确认 worker `/health` 后再重启，避免 sherpa 回退。

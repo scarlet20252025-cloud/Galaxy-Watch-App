@@ -195,11 +195,13 @@ class Gateway:
         client.write(encode_frame(0x1, text.encode("utf-8")))
         await client.drain()
 
-    async def synth_tts_cached(self, text):
+    async def synth_tts_cached(self, text, allow_fallback=True):
         """Synthesize non-Qwen TTS once per exact text and cache PCM in memory.
 
         GPT-SoVITS fallback to sherpa is intentionally never cached so a
         transient worker outage cannot pin the wrong voice for later turns.
+        ``allow_fallback=False`` is used by the startup reply-cache prewarm so a
+        dead worker aborts the prewarm instead of filling it with sherpa audio.
         """
         key = (self.tts_backend, (text or "").strip())
         cached = self._tts_pcm_cache.get(key)
@@ -209,7 +211,7 @@ class Gateway:
             try:
                 pcm = await asyncio.to_thread(synth_gptsovits_pcm, text, self.gptsovits_url)
             except Exception as exc:
-                if self.sherpa_tts_model:
+                if allow_fallback and self.sherpa_tts_model:
                     log("gptsovits TTS failed (%s); falling back to sherpa" % str(exc)[:180])
                     return await asyncio.to_thread(synth_sherpa_pcm, text, self.sherpa_tts_model)
                 raise
@@ -1408,10 +1410,9 @@ async def main():
     if gateway.tts_backend == "gptsovits" and gateway.gptsovits_url:
         try:
             t_warm = time.monotonic()
+            # 直连 GPT-SoVITS worker：失败就是失败，不能用 sherpa 回退冒充预热成功。
             await asyncio.to_thread(
-                synth_tts_pcm, "你好呀。", backend="gptsovits",
-                gptsovits_url=gateway.gptsovits_url,
-                sherpa_tts_model=gateway.sherpa_tts_model)
+                synth_gptsovits_pcm, "你好呀。", gateway.gptsovits_url)
             log("gptsovits TTS prewarmed in %.2fs" % (time.monotonic() - t_warm))
         except Exception as e:
             log("gptsovits TTS prewarm failed:", e)
@@ -1497,13 +1498,14 @@ async def main():
                         # gptsovits prewarms directly into the gateway PCM cache
                         # (synth_gptsovits_pcm fails rather than silently caching
                         # a sherpa fallback when the worker is unavailable).
-                        await gateway.synth_tts_cached(phrase)
+                        await gateway.synth_tts_cached(phrase, allow_fallback=False)
                     done += 1
                 except Exception as e:
-                    log("%s reply cache prewarm failed: %s" % (gateway.tts_backend, e))
+                    log("%s reply cache prewarm failed at phrase %d/%d: %s" % (
+                        gateway.tts_backend, done + 1, len(phrases), e))
                     break
-            log("%s reply cache prewarmed: %d phrases in %.2fs" % (
-                gateway.tts_backend, done, time.monotonic() - t0))
+            log("%s reply cache prewarmed: %d/%d phrases in %.2fs" % (
+                gateway.tts_backend, done, len(phrases), time.monotonic() - t0))
         asyncio.create_task(_prewarm_reply_cache())
     await asyncio.gather(*(srv.serve_forever() for srv in servers))
 
