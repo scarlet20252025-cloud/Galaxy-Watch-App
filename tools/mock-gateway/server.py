@@ -35,7 +35,7 @@ import struct
 import sys
 import time
 
-from voice_pipeline import is_usable_transcript, make_reply, strip_wake_prefix, synth_tts_pcm, synth_coopanion_stream, synth_sherpa_pcm, transcribe
+from voice_pipeline import is_usable_transcript, make_reply, strip_wake_prefix, synth_tts_pcm, synth_coopanion_stream, synth_sherpa_pcm, synth_gptsovits_pcm, transcribe
 from dsh_bridge import DshBridge
 from dsh_voice import DshVoiceLoop
 from voice_agent import VoiceAgent
@@ -143,6 +143,10 @@ class Gateway:
         self.coopanion_runtime = coopanion_runtime
         self.gptsovits_url = gptsovits_url
         self.sherpa_tts_model = sherpa_tts_model
+        # Exact-text PCM cache for non-Qwen backends (GPT-SoVITS HTTP worker has
+        # no built-in reply cache; fixed confirmations repeated every turn are
+        # expensive). Cleared automatically when the gateway restarts / voice changes.
+        self._tts_pcm_cache = {}
         if dsh_relay:
             self.dsh = DshBridge(
                 self, dsh_relay, token=dsh_token, token_file=dsh_token_file, code=dsh_code,
@@ -190,6 +194,34 @@ class Gateway:
         text = json.dumps(obj, ensure_ascii=False)
         client.write(encode_frame(0x1, text.encode("utf-8")))
         await client.drain()
+
+    async def synth_tts_cached(self, text):
+        """Synthesize non-Qwen TTS once per exact text and cache PCM in memory.
+
+        GPT-SoVITS fallback to sherpa is intentionally never cached so a
+        transient worker outage cannot pin the wrong voice for later turns.
+        """
+        key = (self.tts_backend, (text or "").strip())
+        cached = self._tts_pcm_cache.get(key)
+        if cached is not None:
+            return cached
+        if self.tts_backend == "gptsovits":
+            try:
+                pcm = await asyncio.to_thread(synth_gptsovits_pcm, text, self.gptsovits_url)
+            except Exception as exc:
+                if self.sherpa_tts_model:
+                    log("gptsovits TTS failed (%s); falling back to sherpa" % str(exc)[:180])
+                    return await asyncio.to_thread(synth_sherpa_pcm, text, self.sherpa_tts_model)
+                raise
+        else:
+            pcm = await asyncio.to_thread(
+                synth_tts_pcm, text, backend=self.tts_backend,
+                coopanion_runtime=self.coopanion_runtime,
+                sherpa_tts_model=self.sherpa_tts_model,
+                gptsovits_url=self.gptsovits_url)
+        if pcm and len(self._tts_pcm_cache) < 256:
+            self._tts_pcm_cache[key] = pcm
+        return pcm
 
 
     @staticmethod
@@ -831,10 +863,7 @@ class Gateway:
                                                     log("voice standalone tts fallback failed:", e)
                                     else:
                                         try:
-                                            pcm = await asyncio.to_thread(
-                                                synth_tts_pcm, sentence, backend=self.tts_backend,
-                                                coopanion_runtime=self.coopanion_runtime,
-                                                sherpa_tts_model=self.sherpa_tts_model, gptsovits_url=self.gptsovits_url)
+                                            pcm = await self.synth_tts_cached(sentence)
                                         except Exception as e:
                                             log("voice standalone tts failed:", e)
                                             pcm = b""
@@ -1417,7 +1446,8 @@ async def main():
             log("hub bridge: enabled ->", args.hub_url, "channel=", args.hub_channel)
             bridge_task = asyncio.create_task(
                 run_hub_bridge(args.hub_url, args.hub_channel, local_url, auth_token, bridge_ssl))
-    if gateway.tts_backend == "qwen" and gateway.coopanion_runtime:
+    if (gateway.tts_backend == "qwen" and gateway.coopanion_runtime) or (
+            gateway.tts_backend == "gptsovits" and gateway.gptsovits_url):
         async def _prewarm_reply_cache():
             phrases = [
                 "你在哪个城市呀？告诉我，我帮你查。",
@@ -1458,15 +1488,22 @@ async def main():
             done = 0
             for phrase in phrases:
                 try:
-                    await asyncio.to_thread(
-                        synth_tts_pcm, phrase, backend="qwen",
-                        coopanion_runtime=gateway.coopanion_runtime,
-                        sherpa_tts_model=gateway.sherpa_tts_model, gptsovits_url=gateway.gptsovits_url)
+                    if gateway.tts_backend == "qwen":
+                        await asyncio.to_thread(
+                            synth_tts_pcm, phrase, backend="qwen",
+                            coopanion_runtime=gateway.coopanion_runtime,
+                            sherpa_tts_model=gateway.sherpa_tts_model, gptsovits_url=gateway.gptsovits_url)
+                    else:
+                        # gptsovits prewarms directly into the gateway PCM cache
+                        # (synth_gptsovits_pcm fails rather than silently caching
+                        # a sherpa fallback when the worker is unavailable).
+                        await gateway.synth_tts_cached(phrase)
                     done += 1
                 except Exception as e:
-                    log("coopanion reply cache prewarm failed:", e)
+                    log("%s reply cache prewarm failed: %s" % (gateway.tts_backend, e))
                     break
-            log("coopanion reply cache prewarmed: %d phrases in %.2fs" % (done, time.monotonic() - t0))
+            log("%s reply cache prewarmed: %d phrases in %.2fs" % (
+                gateway.tts_backend, done, time.monotonic() - t0))
         asyncio.create_task(_prewarm_reply_cache())
     await asyncio.gather(*(srv.serve_forever() for srv in servers))
 
