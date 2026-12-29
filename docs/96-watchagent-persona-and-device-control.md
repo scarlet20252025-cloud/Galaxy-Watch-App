@@ -161,4 +161,5 @@
   - “打开测试会话，然后告诉它 你好” → `sequence[session_open, prompt_current]`
   - “你是谁” → “我是你手表上的小腕呀，能陪你聊天，也能帮你操作手表。”
 - 构建：`gradle --no-daemon :app:assembleDebug` → **BUILD SUCCESSFUL in 42s**；APK 更新为 2026-12-29 16:34 版，尚待安装。
-- **远端部署阻塞**：2026-12-29 16:34–16:35 起 `10.13.24.1` 本机侧 SSH/ICMP 超时（`ssh pcs` Connection timed out；公网 FRP SSH 10022 Connection refused），新 `watch_persona.py / voice_actions.py / voice_agent.py` **尚未上传到 PCSERVER、WatchVoiceGateway 也尚未重启到新版**；公网语音 Hub 仍由远端旧进程提供 `backend=true`。需网络恢复后重新上传并重启计划任务。
+- **远端部署**：16:34–16:40 期间本机到 `10.13.24.1` 的 SSH/ICMP 曾全部超时（公网 FRP SSH 10022 也拒绝），后台重试任务在网络恢复后于 attempt 6 自动完成：上传 `watch_persona.py / voice_actions.py / voice_agent.py` 并重启 `WatchVoiceGateway`；公网语音 Hub `https://39.108.93.52:10021/health` → `backend=true`，远端日志显示 `SenseVoice int8 loaded`、`voice agent: standalone direct-LLM module enabled`。在远端用真实 LLM 复测：“打开测试会话”→ `follow_up=true` + “好呀，打开啦。要对它说什么？”；续句→ `prompt_current` + “好，发过去啦。”；单句→ `sequence`；“你是谁”→ 35 字温柔回答。
+- **手表安装仍待端口**：mDNS 只剩旧端口 44649（连接被拒），ADB 无设备；新 APK 尚未安装，需要用户重新打开手表无线调试后安装验证。
