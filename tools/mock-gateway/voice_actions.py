@@ -282,6 +282,9 @@ def needs_confirmation(action: dict) -> bool:
     if not isinstance(action, dict):
         return False
     act = str(action.get("action") or "")
+    if act == "sequence":
+        steps = action.get("steps") or []
+        return any(needs_confirmation(step) for step in steps if isinstance(step, dict))
     spec = ACTION_SPECS.get(act) or {}
     if spec.get("confirm"):
         return True
@@ -317,6 +320,18 @@ def validate_watch_action(action, user_text: str = ""):
     if not isinstance(action, dict):
         return None, "手表动作格式不正确。"
     act = str(action.get("action") or "").strip()
+    if act == "sequence":
+        steps = action.get("steps")
+        if not isinstance(steps, list) or not (1 <= len(steps) <= 6):
+            return None, "多步动作格式不正确。"
+        cleaned = []
+        for step in steps:
+            checked, err = validate_watch_action(step, user_text)
+            if checked is None:
+                return None, err
+            cleaned.append(checked)
+        action["steps"] = cleaned
+        return action, None
     if act not in ALLOWED_ACTIONS:
         return None, "不支持的手表操作：%s" % act
     spec = ACTION_SPECS[act]
@@ -420,7 +435,7 @@ def parse_fast_command(text: str, context: dict | None = None):
     sys_target = _match_system_settings(t)
     if sys_target is not None:
         if sys_target == "root":
-            return "好的，打开系统设置。", {"action": "open_system_settings", "target": "root"}
+            return "好呀，打开系统设置。", {"action": "open_system_settings", "target": "root"}
         label = {
             "wifi": "WiFi", "bluetooth": "蓝牙", "sound": "声音", "display": "显示",
             "location": "位置", "date": "日期和时间", "apps": "应用", "battery": "电池",
@@ -428,64 +443,64 @@ def parse_fast_command(text: str, context: dict | None = None):
             "nfc": "NFC", "security": "安全", "developer": "开发者选项",
             "unknown_sources": "未知来源", "dnd": "勿扰",
         }.get(sys_target, sys_target)
-        return "好的，打开%s设置。" % label, {"action": "open_system_settings", "target": sys_target}
+        return "好呀，打开%s设置。" % label, {"action": "open_system_settings", "target": sys_target}
 
     # ---- torch / DND / brightness / media / volume(stream) / alarms / timers
     if re.fullmatch(r"(?:打开|开启|开)(?:手电筒|灯)(?:吧|啊)?", t) or t in ("手电筒开", "开手电筒"):
-        return "好的，打开手电筒。", {"action": "torch_on"}
+        return "好呀，手电筒亮啦。", {"action": "torch_on"}
     if re.fullmatch(r"(?:关闭|关掉|关)(?:手电筒|灯)(?:吧|啊)?", t) or t in ("手电筒关", "关手电筒"):
-        return "好的，关闭手电筒。", {"action": "torch_off"}
+        return "好呀，手电筒关啦。", {"action": "torch_off"}
     if re.fullmatch(r"(?:手电筒|开关手电筒|手电筒开关)(?:吧|啊)?", t):
-        return "好的，切换手电筒。", {"action": "torch_toggle"}
+        return "好呀，切换手电筒。", {"action": "torch_toggle"}
 
     if re.fullmatch(r"(?:打开|开启|启用)(?:免打扰|勿扰|勿扰模式|免打扰模式)(?:吧|啊)?", t):
-        return "好的，打开勿扰模式。", {"action": "dnd_on"}
+        return "好呀，打开勿扰模式。", {"action": "dnd_on"}
     if re.fullmatch(r"(?:关闭|关掉|禁用|停用|退出)(?:免打扰|勿扰|勿扰模式|免打扰模式)(?:吧|啊)?", t):
-        return "好的，关闭勿扰模式。", {"action": "dnd_off"}
+        return "好呀，关闭勿扰模式。", {"action": "dnd_off"}
 
     m = re.search(r"(?:屏幕)?(?:亮度)(?:调到|设为|设置到|设置成|改成|到)?(\d{1,3})(?:%|％)?", t)
     if m:
         n = min(100, max(0, int(m.group(1))))
-        return "好的，亮度调到百分之%d。" % n, {"action": "brightness_set", "target": str(n)}
+        return "好呀，亮度调到百分之%d。" % n, {"action": "brightness_set", "target": str(n)}
     if re.fullmatch(r"(?:把)?(?:屏幕)?(?:调亮|亮一点|亮一些|太暗了|屏幕亮一点|亮度调高|亮度高一点)(?:吧|啊)?", t) or t in ("调亮", "亮一点", "屏幕调亮", "太暗了"):
-        return "好的，调亮屏幕。", {"action": "brightness_up"}
+        return "好呀，调亮屏幕。", {"action": "brightness_up"}
     if re.fullmatch(r"(?:把)?(?:屏幕)?(?:调暗|暗一点|暗一些|太亮了|屏幕暗一点|亮度调低|亮度低一点)(?:吧|啊)?", t) or t in ("调暗", "暗一点", "屏幕调暗", "太亮了"):
-        return "好的，调暗屏幕。", {"action": "brightness_down"}
+        return "好呀，调暗屏幕。", {"action": "brightness_down"}
 
     # media transport controls
     if re.fullmatch(r"(?:播放|继续播放|开始播放)(?:音乐|歌曲|歌)?(?:吧|啊)?", t) or t in ("继续放",):
-        return "好的，播放。", {"action": "media_control", "target": "play"}
+        return "好呀，播放。", {"action": "media_control", "target": "play"}
     if re.fullmatch(r"(?:暂停|暂停播放|暂停音乐|音乐暂停)(?:吧|啊)?", t):
-        return "好的，暂停。", {"action": "media_control", "target": "pause"}
+        return "好呀，暂停。", {"action": "media_control", "target": "pause"}
     if re.fullmatch(r"(?:下一首|下一曲|下一首歌|切歌|下一首歌曲)(?:吧|啊)?", t):
-        return "好的，下一首。", {"action": "media_control", "target": "next"}
+        return "好呀，下一首。", {"action": "media_control", "target": "next"}
     if re.fullmatch(r"(?:上一首|上一曲|上一首歌|上一首歌曲)(?:吧|啊)?", t):
-        return "好的，上一首。", {"action": "media_control", "target": "previous"}
+        return "好呀，上一首。", {"action": "media_control", "target": "previous"}
     if re.fullmatch(r"(?:停止播放|停止音乐|关闭音乐|停止放歌)(?:吧|啊)?", t):
-        return "好的，停止播放。", {"action": "media_control", "target": "stop"}
+        return "好呀，停止播放。", {"action": "media_control", "target": "stop"}
 
     # media stream volume (spoken reply stays on the hidden assistant stream by default)
     media_stream = any(k in t for k in ("媒体音量", "音乐音量", "播放音量", "媒体声音"))
     if media_stream:
         if re.search(r"(?:大一点|大点|调大|增大|大一些|大声点|调高)", t) or t in ("媒体音量大", "音乐音量大"):
-            return "好的，调大媒体音量。", {"action": "volume_up", "stream": "media"}
+            return "好呀，调大媒体音量。", {"action": "volume_up", "stream": "media"}
         if re.search(r"(?:小一点|小点|调小|减小|小一些|小声点|调低)", t) or t in ("媒体音量小", "音乐音量小"):
-            return "好的，调小媒体音量。", {"action": "volume_down", "stream": "media"}
+            return "好呀，调小媒体音量。", {"action": "volume_down", "stream": "media"}
         m = re.search(r"(\d{1,3})(?:%|％)?", t)
         if m:
             n = min(100, max(0, int(m.group(1))))
-            return "好的，媒体音量调到百分之%d。" % n, {"action": "volume_set", "target": str(n), "stream": "media"}
+            return "好呀，媒体音量调到百分之%d。" % n, {"action": "volume_set", "target": str(n), "stream": "media"}
         if t in ("静音", "媒体静音", "音乐静音", "关闭媒体声音"):
-            return "好的，媒体音量静音。", {"action": "volume_set", "target": "0", "stream": "media"}
+            return "好呀，媒体音量静音。", {"action": "volume_set", "target": "0", "stream": "media"}
 
     # alarms
     if t in ("打开闹钟", "查看闹钟", "看看闹钟", "闹钟") or ("闹钟" in t and re.search(r"(?:打开|查看|看看|闹钟列表|闹钟页)", t) and not re.search(r"(?:定|设|设置|设个|定个|叫醒)", t)):
-        return "好的，打开闹钟。", {"action": "alarm_show"}
+        return "好呀，打开闹钟。", {"action": "alarm_show"}
     if "闹钟" in t and re.search(r"(?:定|设|设置|设个|定个|叫醒|开个)", t):
         hm = _parse_alarm_time(t)
         if hm:
-            return "好的，设置 %s 的闹钟。" % hm, {"action": "alarm_set", "target": hm}
-        return "要设几点的闹钟？可以说“七点半”或“07:30”。", None
+            return "好呀，设置 %s 的闹钟。" % hm, {"action": "alarm_set", "target": hm}
+        return "要设几点的闹钟呀？说个“七点半”就行。", None
     if re.search(r"(?:计时器|倒计时|计时|定时)", t):
         secs = _parse_duration_seconds(t)
         if secs:
@@ -495,50 +510,50 @@ def parse_fast_command(text: str, context: dict | None = None):
                 label = "%d 分钟" % (secs // 60)
             else:
                 label = "%d 秒" % secs
-            return "好的，计时%s。" % label, {"action": "timer_set", "target": str(secs)}
+            return "好呀，计时%s。" % label, {"action": "timer_set", "target": str(secs)}
         if re.fullmatch(r"(?:打开|查看|看看)(?:计时器|计时|定时器)(?:吧|啊)?", t) or t in ("计时器", "倒计时"):
-            return "好的，打开时钟。", {"action": "open_app", "target": "时钟"}
+            return "好呀，打开时钟。", {"action": "open_app", "target": "时钟"}
         if re.search(r"(?:取消|关闭|停止)(?:计时器|倒计时|计时)", t):
             return "计时器需要在时钟应用里停止，我帮你打开时钟。", {"action": "open_app", "target": "时钟"}
 
     # ---- navigation
     if re.fullmatch(r"(?:回到|回|打开|去)?(首页|主页|主界面|会话列表|会话页)", t) or t in ("回首页", "回主页", "返回首页", "返回主页"):
-        return "好的，回到首页。", {"action": "navigate", "target": "home"}
+        return "好呀，回到首页。", {"action": "navigate", "target": "home"}
     if re.fullmatch(r"(返回|返回上一页|后退|上一页)(吧|啊)?", t):
-        return "好的，返回。", {"action": "navigate", "target": "back"}
+        return "好呀，返回。", {"action": "navigate", "target": "back"}
     if re.fullmatch(r"(打开|去|进入|查看|看看|看)?(系统)?(诊断|诊断页|诊断信息|关于与诊断)(页)?(吧|啊)?", t) or t in ("打开诊断", "诊断"):
-        return "好的，打开诊断。", {"action": "navigate", "target": "diagnostics"}
+        return "好呀，打开诊断。", {"action": "navigate", "target": "diagnostics"}
     if re.fullmatch(r"(打开|去|进入|跳到)?(系统)?设置(页)?", t) or t in ("打开连接设置", "连接设置"):
-        return "好的，打开设置。", {"action": "navigate", "target": "settings"}
+        return "好呀，打开设置。", {"action": "navigate", "target": "settings"}
     if re.fullmatch(r"(打开|去|进入|查看|看看|看)?(待审批|审批中心|审批列表|审批)(页)?", t):
-        return "好的，打开审批。", {"action": "navigate", "target": "approvals"}
+        return "好呀，打开审批。", {"action": "navigate", "target": "approvals"}
 
     # ---- approvals
     if re.fullmatch(r"(允许|允许一次|同意|批准|确认允许)(吧|啊|这一次|这次)?", t):
         if not has_pending:
             return "现在没有待审批的事项。", None
-        return "好的，允许这一次。", {"action": "approval_allow"}
+        return "好呀，允许这一次。", {"action": "approval_allow"}
     if re.fullmatch(r"(拒绝|不允许|驳回|不同意|不同意执行)(吧|啊|这一次|这次)?", t):
         if not has_pending:
             return "现在没有待审批的事项。", None
-        return "好的，已拒绝。", {"action": "approval_deny"}
+        return "好呀，已拒绝。", {"action": "approval_deny"}
 
     # ---- reconnect
     if re.fullmatch(r"(?:重新|立刻|马上|帮我)?(?:连接|重连|刷新连接|刷新状态|同步状态|重新刷新)(?:一下|吧|啊)?", t) or t in ("重连", "重新连接", "刷新连接", "刷新状态"):
-        return "好的，正在重新连接。", {"action": "reconnect"}
+        return "好呀，正在重新连接。", {"action": "reconnect"}
 
     # ---- session lifecycle
     m = re.match(r"(?:在)?工作区(.+?)(?:里|中|下)?(?:新建|创建|开)(?:一个|个)?(?:新的?)?(?:会话|对话)(吧|啊)?$", t)
     if m:
         ws = m.group(1).strip("：: ")
         if ws:
-            return "好的，在工作区%s新建会话。" % ws, {"action": "session_new", "target": ws}
+            return "好呀，在工作区%s新建会话。" % ws, {"action": "session_new", "target": ws}
     if re.fullmatch(r"(新建|创建|开)(一个|个)?(?:新的?)?(?:会话|对话)(吧|啊)?", t):
-        return "好的，新建一个会话。", {"action": "session_new"}
+        return "好呀，新建一个会话。", {"action": "session_new"}
     if re.fullmatch(r"(停止|停下|停一下|停止生成|停止任务|停止当前任务|取消当前任务)(吧|啊)?", t):
         if not has_running:
             return "现在没有正在运行的任务。", None
-        return "好的，停止当前任务。", {"action": "session_cancel"}
+        return "好呀，停止当前任务。", {"action": "session_cancel"}
 
     # ---- model switching
     m = re.match(r"(?:把)?(?:当前)?(?:会话)?(?:模型)(?:切换|换|改|调|设置)(?:到|为|成|成模型)?(.+)$", t)
@@ -552,12 +567,12 @@ def parse_fast_command(text: str, context: dict | None = None):
             return "要切换到哪个模型？", None
         models = _model_list(ctx)
         if not models:
-            return "还没拿到模型列表，请先打开一次会话设置里的模型列表，再让我切换。", None
+            return "还没拿到模型列表，先打开一次会话设置里的模型列表吧。", None
         hit = _find_model(q, ctx)
         if hit is None:
             return "没有找到模型「%s」，可以说出更完整的模型名。" % q, None
         name = str(hit.get("name") or hit.get("id") or q)
-        return "好的，把当前会话模型切换到%s。" % name, {
+        return "好呀，把当前会话模型切换到%s。" % name, {
             "action": "session_model",
             "target": str(hit.get("id") or ""),
             "provider": str(hit.get("provider") or ""),
@@ -574,7 +589,7 @@ def parse_fast_command(text: str, context: dict | None = None):
             return None
         if not current_id:
             return "现在不在会话里，请先打开一个会话。", None
-        return "好的，思考强度调到%s。" % label, {"action": "session_effort", "target": code}
+        return "好呀，思考强度调到%s。" % label, {"action": "session_effort", "target": code}
 
     # ---- current session management
     m = re.match(r"(?:把)?(?:当前)?(?:会话|对话)(?:重命名为|重命名成|重命名|改名为|改名成|改名|名字改成|命名为|改成)(.+)$", t)
@@ -586,52 +601,52 @@ def parse_fast_command(text: str, context: dict | None = None):
             return "现在不在会话里，请先打开一个会话。", None
         if not title:
             return "要改成什么名字？", None
-        return "好的，把当前会话改名为%s。" % title, {"action": "session_rename", "text": title}
+        return "好呀，把当前会话改名为%s。" % title, {"action": "session_rename", "text": title}
     if re.fullmatch(r"(?:把)?(?:当前)?(?:会话|对话)置顶(吧|啊)?", t) or re.fullmatch(r"置顶(?:当前)?(?:会话|对话)(吧|啊)?", t):
         if not current_id:
             return "现在不在会话里，请先打开一个会话。", None
-        return "好的，置顶当前会话。", {"action": "session_pin"}
+        return "好呀，置顶当前会话。", {"action": "session_pin"}
     if re.fullmatch(r"(?:取消|解除)(?:当前)?(?:会话|对话)?置顶(?:当前)?(?:会话|对话)?(吧|啊)?", t) or re.fullmatch(r"(?:把)?(?:当前)?(?:会话|对话)(?:取消|解除)置顶(?:当前)?(?:会话|对话)?(吧|啊)?", t):
         if not current_id:
             return "现在不在会话里，请先打开一个会话。", None
-        return "好的，取消置顶。", {"action": "session_unpin"}
+        return "好呀，取消置顶。", {"action": "session_unpin"}
     if re.fullmatch(r"(?:把)?(?:当前)?(?:会话|对话)归档(吧|啊)?", t) or re.fullmatch(r"归档(?:当前)?(?:会话|对话)(吧|啊)?", t):
         if not current_id:
             return "现在不在会话里，请先打开一个会话。", None
-        return "好的，归档当前会话。", {"action": "session_archive"}
+        return "好呀，归档当前会话。", {"action": "session_archive"}
     if re.fullmatch(r"(?:恢复归档|取消归档|恢复)(?:当前)?(?:会话|对话)?(吧|啊)?", t) or re.fullmatch(r"(?:把)?(?:当前)?(?:会话|对话)(?:恢复归档|取消归档)(吧|啊)?", t):
         if not current_id:
             return "现在不在会话里，请先打开一个会话。", None
-        return "好的，恢复归档。", {"action": "session_unarchive"}
+        return "好呀，恢复归档。", {"action": "session_unarchive"}
     if re.fullmatch(r"(打开)?(当前)?(会话设置|聊天设置)(吧|啊)?", t):
         if not current_id:
             return "现在不在会话里，请先打开一个会话。", None
-        return "好的，打开当前会话设置。", {"action": "session_settings"}
+        return "好呀，打开当前会话设置。", {"action": "session_settings"}
     if re.fullmatch(r"(打开|回到|查看|看看)?当前会话(吧|啊)?", t):
         if not current_id:
             return "现在不在会话里，请先说出要打开的会话标题。", None
-        return "好的，回到当前会话。", {"action": "session_current"}
+        return "好呀，回到当前会话。", {"action": "session_current"}
 
     # ---- wake word / volume / close
     if re.fullmatch(r"(打开|开启|启用)(语音)?唤醒(词)?(吧|啊)?", t):
-        return "好的，打开语音唤醒。", {"action": "wakeword_on"}
+        return "好呀，打开语音唤醒。", {"action": "wakeword_on"}
     if re.fullmatch(r"(关闭|停用|禁用|关掉)(语音)?唤醒(词)?(吧|啊)?", t):
-        return "好的，关闭语音唤醒。", {"action": "wakeword_off"}
+        return "好呀，关闭语音唤醒。", {"action": "wakeword_off"}
     if re.fullmatch(r"(音量|声音)?(大一点|大点|调大|增大|大一些|大声点)(音量)?(吧|啊)?", t) or t in ("大声点", "大点声"):
-        return "好的，音量大一点。", {"action": "volume_up"}
+        return "好呀，调大啦。", {"action": "volume_up"}
     if re.fullmatch(r"(音量|声音)?(小一点|小点|调小|减小|小一些|小声点)(音量)?(吧|啊)?", t) or t in ("小声点", "小点声"):
-        return "好的，音量小一点。", {"action": "volume_down"}
+        return "好呀，调小啦。", {"action": "volume_down"}
     if re.fullmatch(r"(静音|闭嘴|别说话|安静|把声音关掉|关闭声音)(吧|啊)?", t):
-        return "好的，已静音。", {"action": "volume_set", "target": "0"}
+        return "好呀，已静音。", {"action": "volume_set", "target": "0"}
     if re.fullmatch(r"(取消静音|恢复声音|恢复音量|打开声音)(吧|啊)?", t):
-        return "好的，恢复音量。", {"action": "volume_set", "target": "50"}
+        return "好呀，恢复音量。", {"action": "volume_set", "target": "50"}
     m = re.match(r"(音量|声音)(调到|设为|设置到|设置成|到)?(\d{1,3})(%|格|％)?", t)
     if m:
         n = extract_number(m.group(3))
         if n is not None:
-            return "好的，音量调到百分之%d。" % min(100, max(0, n)), {"action": "volume_set", "target": str(min(100, max(0, n)))}
+            return "好呀，音量调到百分之%d。" % min(100, max(0, n)), {"action": "volume_set", "target": str(min(100, max(0, n)))}
     if re.fullmatch(r"(退出语音|关闭语音|关闭助手|退出助手|结束语音|退出|关闭|结束)(吧|啊)?", t):
-        return "好的，退出。", {"action": "voice_close"}
+        return "好呀，退出。", {"action": "voice_close"}
 
     # ---- prompt current session
     m = re.match(r"(?:跟|对|给)?(?:当前)?(?:会话|对话)(?:说|发送|发|告诉它|告诉)(.+)$", t)
@@ -641,23 +656,42 @@ def parse_fast_command(text: str, context: dict | None = None):
             return None
         if not current_id:
             return "现在不在会话里，请先打开一个会话。", None
-        return "好的，发给当前会话。", {"action": "prompt_current", "text": text_out}
+        return "好呀，发给当前会话。", {"action": "prompt_current", "text": text_out}
     m = re.match(r"(?:帮我)?(?:发送|发)到(?:当前)?(?:会话|对话)(.+)$", t)
     if m:
         text_out = m.group(1).strip("：: ")
         if text_out:
             if not current_id:
                 return "现在不在会话里，请先打开一个会话。", None
-            return "好的，发给当前会话。", {"action": "prompt_current", "text": text_out}
+            return "好呀，发给当前会话。", {"action": "prompt_current", "text": text_out}
 
     # ---- filter the session list by a keyword
     if re.fullmatch(r"(?:清除|取消|清空)(?:会话)?(?:搜索|筛选)(?:结果|条件)?(?:吧|啊)?", t) or t in ("清除筛选", "取消筛选"):
-        return "好的，清除会话筛选。", {"action": "session_search", "target": ""}
+        return "好呀，清除会话筛选。", {"action": "session_search", "target": ""}
     m = re.match(r"(?:搜索|查找|筛选|找一下|找找)(?:会话)?(.+?)(?:的会话)?$", t)
     if m:
         q = re.sub(r"^(?:关于|有关)", "", m.group(1).strip("：: "))
         if q and q not in ("设置", "审批", "待审批", "首页"):
-            return "好的，筛选包含「%s」的会话。" % q, {"action": "session_search", "target": q}
+            return "好呀，筛选包含「%s」的会话。" % q, {"action": "session_search", "target": q}
+
+    # ---- open a session and send it a message in one utterance
+    m = re.match(
+        r"^(?:打开|切换到|切到|进入)(?:会话)?(.+?)(?:会话)?[，,、]?\s*(?:然后|并且|并|再|接着|顺便)?\s*"
+        r"(?:跟它说|对它说|告诉它|给它说|通知它|发送|说)(.+)$", t)
+    if m:
+        q = m.group(1).strip("：: ，,")
+        body = m.group(2).strip("：: ，,")
+        if q and body and q not in ("设置", "审批", "待审批", "首页") and \
+                not re.match(r"^(?:系统|手表|wifi|蓝牙|显示|声音|位置|开发者|无障碍|天气|音乐|闹钟)", q, re.I):
+            hit = _find_session(q, ctx)
+            target = str(hit.get("id")) if hit is not None else q
+            return "好呀，打开会话并发出去啦。", {
+                "action": "sequence",
+                "steps": [
+                    {"action": "session_open", "target": target},
+                    {"action": "prompt_current", "text": body},
+                ],
+            }
 
     # ---- open known apps by name
     m = re.match(r"^(?:打开|启动|运行|进入|去)(?:一下)?(?:手表上的?|系统)?(?:应用|app|App)?(.+)$", t)
@@ -666,10 +700,10 @@ def parse_fast_command(text: str, context: dict | None = None):
         key = q.lower()
         if key in APP_ALIASES:
             target = APP_ALIASES[key]
-            return "好的，打开%s。" % q, {"action": "open_app", "target": target}
+            return "好呀，打开%s。" % q, {"action": "open_app", "target": target}
         if key.endswith("应用") and key[:-2] in APP_ALIASES:
             target = APP_ALIASES[key[:-2]]
-            return "好的，打开%s。" % q[:-2], {"action": "open_app", "target": target}
+            return "好呀，打开%s。" % q[:-2], {"action": "open_app", "target": target}
 
     # ---- open a session by title/query
     m = re.match(r"(?:打开|切换到|切到|进入)(?:会话)?(.+?)(?:会话)?(?:吧|啊)?$", t)
@@ -678,8 +712,8 @@ def parse_fast_command(text: str, context: dict | None = None):
         if q and q not in ("设置", "审批", "待审批", "首页"):
             hit = _find_session(q, ctx)
             if hit is not None:
-                return "好的，打开%s。" % (hit.get("title") or "会话"), {"action": "session_open", "target": str(hit.get("id") or q)}
+                return "好呀，打开%s。" % (hit.get("title") or "会话"), {"action": "session_open", "target": str(hit.get("id") or q)}
             if _session_list(ctx):
                 return "没找到叫「%s」的会话，请说更完整的标题。" % q, None
-            return "好的，打开%s。" % q, {"action": "session_open", "target": q}
+            return "好呀，打开%s。" % q, {"action": "session_open", "target": q}
     return None

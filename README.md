@@ -157,4 +157,4 @@
 | [docs/93-watchagent-message-sync-reading.md](docs/93-watchagent-message-sync-reading.md) | 消息同步与阅读重做：DSH 历史预加载/缓存、本地乐观消息持久化、会话全宽气泡与圆形分页全屏阅读器、语音字幕固定几何分页防跳字 |
 | [docs/94-watchagent-markdown-compat.md](docs/94-watchagent-markdown-compat.md) | 会话 Markdown 兼容显示：去原始 #/**/反引号/表格竖线，标题/粗体/列表/引用/代码块/表格转手表可读富文本与纯文本，阅读器修复超多页页码溢出 |
 | [docs/95-watchagent-fold-process-and-translucent-controls.md](docs/95-watchagent-fold-process-and-translucent-controls.md) | 思考过程与工具步骤按轮合并、默认折叠（点开才显示）；恢复顶栏按钮/输入条透明与全高滚动区，纠正裁窄阅读区的回滚 |
-| [docs/96-watchagent-persona-and-device-control.md](docs/96-watchagent-persona-and-device-control.md) | 小腕人格卡（Character Card V2/Claude Character/Agent Persona/Model Spec 参考）、人格与执行双重边界、二次确认与提示注入防护；新增 38 个动作中的设备控制：打开应用/系统设置、媒体、分通道音量、亮度、勿扰、手电筒、闹钟/计时器、重连；语音上下文扩展与远端网关部署 |
+| [docs/96-watchagent-persona-and-device-control.md](docs/96-watchagent-persona-and-device-control.md) | 小腕人格卡（Character Card V2/Claude Character/Agent Persona/Model Spec 参考，温柔体贴带一点二次元）、短句优先、人格与执行双重边界、二次确认与提示注入防护；打开会话后自动续听并直接把下一句作为 prompt_current 发送，单句“打开会话并告诉它”走 sequence；设备控制：打开应用/系统设置、媒体、分通道音量、亮度、勿扰、手电筒、闹钟/计时器、重连；语音上下文扩展与远端网关部署 |

@@ -92,10 +92,23 @@ object VoiceRuntime {
                     if (text.isNotBlank()) _conversationDraft.tryEmit(text)
                 },
                 onVoiceAction = { action ->
-                    // Device/system controls execute process-wide, so they also
-                    // work from the wake-word overlay without MainActivity open.
-                    DeviceController.handle(app, action)
-                    _actions.tryEmit(action)
+                    // A "sequence" action carries ordered steps, e.g.
+                    // session_open followed by prompt_current. Execute each in
+                    // order; device steps run here, UI/DSH steps go to AgentApp.
+                    val steps = if (action.optString("action") == "sequence")
+                        action.optJSONArray("steps") else null
+                    if (steps != null) {
+                        for (i in 0 until steps.length()) {
+                            val step = steps.optJSONObject(i) ?: continue
+                            DeviceController.handle(app, step)
+                            _actions.tryEmit(step)
+                        }
+                    } else {
+                        // Device/system controls execute process-wide, so they
+                        // also work from the wake-word overlay without the app UI.
+                        DeviceController.handle(app, action)
+                        _actions.tryEmit(action)
+                    }
                 },
             )
         }

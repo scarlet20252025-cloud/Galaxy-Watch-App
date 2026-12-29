@@ -247,5 +247,99 @@ class AgentGuardTests(unittest.TestCase):
         self.assertIsNone(agent._pending_action)
 
 
+class FollowUpPromptTests(unittest.TestCase):
+    def test_open_session_then_prompt_without_rewake(self):
+        agent = VoiceAgent(api_key="bogus-key")
+        ans, follow, action = agent.reply_with_action("打开会话 测试会话", "", CTX)
+        self.assertEqual(action, {"action": "session_open", "target": "s1"})
+        self.assertTrue(follow)
+        self.assertIn("要对它说什么", ans)
+        self.assertLessEqual(len(ans), 24)
+        ans, follow, action = agent.reply_with_action("帮我看看今天改了什么", "", CTX)
+        self.assertEqual(action, {"action": "prompt_current", "text": "帮我看看今天改了什么"})
+        self.assertFalse(follow)
+        self.assertLessEqual(len(ans), 16)
+
+    def test_awaiting_prompt_can_be_cancelled_or_replaced(self):
+        agent = VoiceAgent(api_key="bogus-key")
+        agent.reply_with_action("打开会话 测试会话", "", CTX)
+        ans, follow, action = agent.reply_with_action("算了", "", CTX)
+        self.assertIsNone(action)
+        self.assertFalse(follow)
+        self.assertIn("先不发", ans)
+        # Awaiting flag is cleared; a normal command works again.
+        ans, follow, action = agent.reply_with_action("打开天气", "", CTX)
+        self.assertEqual(action, {"action": "open_app", "target": "天气"})
+        # Unrelated utterance replaces the pending follow-up with a normal command.
+        agent.reply_with_action("打开会话 测试会话", "", CTX)
+        ans, follow, action = agent.reply_with_action("打开开发者选项", "", CTX)
+        self.assertIsNone(action)
+        self.assertTrue(follow)  # confirmation gate for developer options
+        self.assertIn("确认", ans)
+        agent.reply_with_action("取消", "", CTX)
+        self.assertEqual(agent.reply_with_action("重连", "", CTX)[2], {"action": "reconnect"})
+
+    def test_single_utterance_open_and_send_sequence(self):
+        expected = {
+            "action": "sequence",
+            "steps": [
+                {"action": "session_open", "target": "s1"},
+                {"action": "prompt_current", "text": "你好"},
+            ],
+        }
+        self.assertEqual(act("打开会话 测试会话，然后告诉它 你好"), expected)
+        self.assertEqual(act("打开测试会话然后跟它说你好"), expected)
+        agent = VoiceAgent(api_key="bogus-key")
+        ans, follow, action = agent.reply_with_action("打开会话 测试会话，然后告诉它 你好", "", CTX)
+        self.assertEqual(action, expected)
+        self.assertFalse(follow)
+        self.assertNotIn("要对它说什么", ans)
+
+    def test_multi_tool_actions_become_sequence(self):
+        agent = VoiceAgent(api_key="bogus-key")
+        agent._turn_context = CTX
+        agent._current_text = "打开测试会话然后告诉它 你好"
+        agent._pending_actions = []
+        agent._run_tool("watch_action", {"action": "session_open", "target": "s1"})
+        agent._run_tool("watch_action", {"action": "prompt_current", "text": "你好"})
+        combined = agent._take_pending_action()
+        self.assertEqual(combined, {
+            "action": "sequence",
+            "steps": [
+                {"action": "session_open", "target": "s1"},
+                {"action": "prompt_current", "text": "你好"},
+            ],
+        })
+        ans, follow, action = agent._finalize_action("好呀。", combined, "打开测试会话然后告诉它 你好")
+        self.assertEqual(action["action"], "sequence")
+        self.assertFalse(follow)
+        self.assertFalse(agent._awaiting_prompt)
+        ok, err = validate_watch_action(combined, "打开测试会话然后告诉它 你好")
+        self.assertIsNotNone(ok)
+        self.assertIsNone(err)
+
+    def test_sequence_validation_and_confirmation(self):
+        seq = {"action": "sequence", "steps": [
+            {"action": "open_system_settings", "target": "developer"},
+            {"action": "open_app", "target": "天气"},
+        ]}
+        self.assertTrue(needs_confirmation(seq))
+        ok, _ = validate_watch_action(seq, "打开开发者选项和天气")
+        self.assertIsNotNone(ok)
+        bad = {"action": "sequence", "steps": [{"action": "reboot"}]}
+        self.assertIsNone(validate_watch_action(bad, "重启")[0])
+        self.assertIsNone(validate_watch_action({"action": "sequence", "steps": []}, "打开")[0])
+
+    def test_short_gentle_anime_persona(self):
+        prompt = build_system_prompt("2026-12-29 16:30", CTX, ACTION_SPECS)
+        self.assertIn("不超过 25 个汉字", prompt)
+        self.assertIn("温柔", prompt)
+        self.assertIn("二次元", prompt)
+        card = get_persona_card()
+        self.assertIn("温柔", card["data"]["personality"])
+        self.assertIn("二次元", card["data"]["personality"])
+        self.assertIn("要对它说什么", card["data"]["mes_example"])
+
+
 if __name__ == "__main__":
     unittest.main()

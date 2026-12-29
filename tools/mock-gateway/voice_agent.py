@@ -85,7 +85,9 @@ class VoiceAgent:
         self._log_sink = log
         self.history: list[dict] = []
         self._pending_action = None
+        self._pending_actions = []
         self._pending_confirmation = None
+        self._awaiting_prompt = False
         self._turn_context = {}
         self._current_text = ""
 
@@ -252,8 +254,9 @@ class VoiceAgent:
             checked, err = validate_watch_action(act, self._current_text)
             if checked is None:
                 return "不能执行这个手表操作：%s 请直接向用户说明原因，不要声称已完成。" % (err or "不符合规则")
+            self._pending_actions.append(checked)
             self._pending_action = checked
-            return "已记录手表操作 %s，手表会在本轮回复后执行；请简短向用户确认。" % action
+            return "已记录手表操作 %s，手表会在本轮回复后执行；请用一句短话确认。" % action
         return "未知工具：%s" % name
 
     @staticmethod
@@ -275,7 +278,7 @@ class VoiceAgent:
             "tool_choice": "auto",
             "stream": False,
             "temperature": 0.5,
-            "max_tokens": 1000,
+            "max_tokens": 400,
         }
         req = urllib.request.Request(
             self.base_url + "/chat/completions",
@@ -313,7 +316,9 @@ class VoiceAgent:
     def reset(self):
         self.history = []
         self._pending_action = None
+        self._pending_actions = []
         self._pending_confirmation = None
+        self._awaiting_prompt = False
 
     def reply(self, transcript: str, session_id: str = "") -> str:
         """Answer one user utterance. Never raises; returns fallback text."""
@@ -352,20 +357,39 @@ class VoiceAgent:
         }
         if (action or {}).get("action") == "open_system_settings":
             what = labels.get(target, "这项设置")
-            return "打开%s可能涉及手表的敏感权限或安全，确认要打开吗？回复“确认”打开，或说“取消”。" % what
-        return "这个操作需要确认，确定要执行吗？回复“确认”执行，或说“取消”。"
+            return "打开%s可能影响手表安全哦，确认吗？说“确认”或“取消”。" % what
+        return "这个操作要确认一下，确定吗？说“确认”或“取消”。"
+
+    def _take_pending_action(self):
+        acts = [a for a in self._pending_actions if isinstance(a, dict)]
+        self._pending_actions = []
+        self._pending_action = None
+        if not acts:
+            return None
+        if len(acts) == 1:
+            return acts[0]
+        return {"action": "sequence", "steps": acts[:6]}
 
     def _finalize_action(self, answer: str, action, user_text: str, follow_up: bool = False):
-        """Apply allowlist validation and the confirmation gate to an action."""
+        """Apply allowlist validation, confirmation and follow-up gates."""
         if action is None:
             return answer, follow_up, None
         checked, err = validate_watch_action(action, user_text)
         if checked is None:
             self._pending_action = None
+            self._pending_actions = []
             return "这个操作我不能执行：%s" % (err or "不符合规则。"), follow_up, None
+        if checked.get("action") == "session_open":
+            # Keep the mic open after opening a session so the user can speak the
+            # prompt they want to send without waking the assistant again.
+            self._awaiting_prompt = True
+            self._pending_action = None
+            self._pending_actions = []
+            return "好呀，打开啦。要对它说什么？", True, checked
         if needs_confirmation(checked):
             self._pending_confirmation = checked
             self._pending_action = None
+            self._pending_actions = []
             return self._confirmation_prompt(checked), True, None
         return answer, follow_up, checked
 
@@ -379,6 +403,7 @@ class VoiceAgent:
         """
         text = (transcript or "").strip()
         self._pending_action = None
+        self._pending_actions = []
         self._current_text = text
         self._turn_context = context if isinstance(context, dict) else {}
         if not text:
@@ -400,10 +425,36 @@ class VoiceAgent:
         t_start = time.monotonic()
         if any(k in text for k in ("清空对话", "重新开始", "忘掉之前", "新话题", "清空记忆")):
             self.history = []
-            return "好的，我们重新开始。", False, None
+            self._awaiting_prompt = False
+            return "好呀，我们重新开始。", False, None
+        if self._awaiting_prompt:
+            self._awaiting_prompt = False
+            tn = normalize(text)
+            if tn in CANCEL_WORDS or tn in ("取消吧", "不用了", "算了", "不说了", "没事", "不用发了", "先不用"):
+                return "好呀，那先不发了。", False, None
+            # If the user clearly issued another watch command instead of the
+            # mental "what to say" text, honour the command. Search/typing-like
+            # utterances are still sent as the prompt text.
+            parsed_next = parse_fast_command(text, self._turn_context)
+            if parsed_next is not None:
+                p_answer, p_action = parsed_next
+                if p_action is not None and p_action.get("action") not in ("prompt_current", "session_search"):
+                    p_answer, p_follow, p_action = self._finalize_action(p_answer, p_action, text, False)
+                    self.history.append({"role": "user", "content": text})
+                    self.history.append({"role": "assistant", "content": p_answer})
+                    self._trim_history()
+                    return p_answer, p_follow, p_action
+            body = re.sub(r"^(?:跟它说|对它说|告诉它|给它说|说)[，,:：\s]*", "", text.strip()).strip()
+            if not body:
+                return "好呀，那先不发了。", False, None
+            action, err = validate_watch_action({"action": "prompt_current", "text": body}, text)
+            if action is None:
+                return "这句发不出去呀：%s" % (err or "内容不对。"), False, None
+            return "好，发过去啦。", False, action
         fast = parse_fast_command(text, self._turn_context)
         if fast is not None:
             answer, action = fast
+            self._pending_actions = []
             answer, _follow, action = self._finalize_action(answer, action, text, False)
             self.log("VoiceAgent fast-command: %r -> action=%s" % (text, action))
             self.history.append({"role": "user", "content": text})
@@ -456,8 +507,7 @@ class VoiceAgent:
                 if not answer:
                     answer = "我没想好怎么回答，请再说一次。"
                 follow_up = follow_up or self._looks_like_follow_up(answer)
-                action = self._pending_action
-                self._pending_action = None
+                action = self._take_pending_action()
                 answer, follow_up, action = self._finalize_action(answer, action, text, follow_up)
                 self.history.append({"role": "user", "content": text})
                 self.history.append({"role": "assistant", "content": answer})

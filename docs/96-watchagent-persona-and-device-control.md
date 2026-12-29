@@ -116,3 +116,49 @@
 1. 手表重新开启无线调试后安装新 APK，逐项真机测试：`打开天气/打开系统设置/下一首/媒体音量/手电筒/勿扰/亮度/闹钟/计时器/重连`，首次触发亮度/勿扰时完成系统授权。
 2. 若三星/系统时钟对 `EXTRA_SKIP_UI` 的行为与预期不同，改用系统时钟界面确认并记录固件差异。
 3. 后续若需要更多控制（如通知摘要、快捷设置 Tile、Wi‑Fi 真实开关），必须先确认 Wear OS/三星是否允许对应 API，不允许的继续走“打开设置页”而不是绕过。
+
+## 8. 2026-12-29 16:35 追加：会话打开后连续输入 + 短句 + 温柔二次元人格
+
+### 8.1 打开会话后不重开语音也能继续发提示词
+
+问题：用户让助手打开一个会话后，原来的语音链路只执行 `session_open`，`follow_up=false`，浮层在回复播完后收起；想给会话发消息必须重新唤醒语音。
+
+实现（服务端 `voice_agent.py` + 手表 `VoiceRuntime.kt`）：
+
+1. **续听追问**：`VoiceAgent._finalize_action()` 遇到单个 `session_open` 时，强制返回
+   `follow_up=true`，并把回复缩短为 **“好呀，打开啦。要对它说什么？”**。
+   手表 `VoiceController` 收到 `follow_up=true` 后在 TTS 播完自动重开麦克风。
+2. **待发提示词状态**：`VoiceAgent._awaiting_prompt=True`。下一轮用户说的话（除“取消/算了/不用了/不说了/没事”或明显的新手表指令外）直接作为
+   `{"action":"prompt_current","text":"原话"}` 下发，回复 **“好，发过去啦。”**；用户说“取消”则清掉，回复“好呀，那先不发了。”；说“打开开发者选项/打开天气”等新指令则按新指令处理。
+   用户也可以说“跟它说 …”前缀，会自动去掉。
+3. **单句多步动作**：服务端支持把多个动作包成
+   `{"action":"sequence","steps":[…]}``。快手指令已识别
+   “打开测试会话，然后告诉它 你好” / “打开测试会话然后跟它说你好” → `session_open` + `prompt_current`；LLM 在同一轮调用多次 `watch_action` 时 `_pending_actions` 也会合并成 sequence。
+4. **手表执行**：`VoiceRuntime.onVoiceAction` 识别 `sequence`，按顺序逐步处理：
+   设备动作交 `DeviceController`，界面/DSH 动作通过 `_actions` 逐步发给 `AgentApp`；`AgentApp` 的 `session_open` 先写入 `currentSessionId`，紧接着的 `prompt_current` 即可发到刚打开的会话。
+   （旧版手表 APK 不识别 `sequence`，但“打开会话→续听→第二句话说提示词”的分步链路不依赖新版手表即可工作；单句多步需要新 APK。）
+
+### 8.2 回复更短
+
+- 系统提示改为：默认 **一句话，尽量 ≤25 个汉字**；需要补充时最多两句、总长 ≤45 个汉字；多步动作也只说一句短确认；仅用户要求详细或安全说明时最多三句。
+- 工具循环 `max_tokens` 1000 → **400**。
+- 快速指令确认统一改成“好呀，调大啦。/ 好呀，手电筒亮啦。/ 好呀，打开天气。”这类短句；确认提示改为“打开开发者选项可能影响手表安全哦，确认吗？说‘确认’或‘取消’。”
+- LLM 冒烟实测：问“你是谁” → 26 字；打开会话 → “好呀，打开啦。要对它说什么？”；发提示词 → “好，发过去啦。”。
+
+### 8.3 温柔体贴 + 一点二次元
+
+- 性格字段改为：温柔、体贴、可靠，像手腕边的小搭档；带一点点二次元少女的灵动（偶尔自然地说“好呀/嗯嗯/收到啦/诶”），但不过度卖萌、不油腻、不装可怜、不强行演角色；不叫“主人”，不恋爱/占有。
+- 保留全部硬边界与风险守卫；拒绝时语气软但立场不变（例：“系统更新我不会用语音改哦，可以在设置里手动打开，要我带你过去吗？”）。
+- `mes_example` / `alternate_greetings` 同步改成短句温柔口吻，新增“打开测试会话 → 好呀，打开啦。要对它说什么？”例子。
+- `docs/watch_persona_v1.json` 已重新导出。
+
+### 8.4 验证
+
+- `python -m unittest test_watch_persona test_voice_actions` → **Ran 34 tests, OK**（新增 6 条：打开会话续听→提示词、取消/被新指令替换、单句打开+发送 sequence、LLM 多工具合并 sequence、sequence 校验与敏感确认、短句温柔二次元人格）。
+- 本地真实 LLM 冒烟通过（`ALIYUN_DFY_API_KEY`）：
+  - “打开测试会话” → `session_open s1`，`follow_up=true`，回复“好呀，打开啦。要对它说什么？”
+  - 续问“帮我看看今天改了什么” → `prompt_current`，回复“好，发过去啦。”
+  - “打开测试会话，然后告诉它 你好” → `sequence[session_open, prompt_current]`
+  - “你是谁” → “我是你手表上的小腕呀，能陪你聊天，也能帮你操作手表。”
+- 构建：`gradle --no-daemon :app:assembleDebug` → **BUILD SUCCESSFUL in 42s**；APK 更新为 2026-12-29 16:34 版，尚待安装。
+- **远端部署阻塞**：2026-12-29 16:34–16:35 起 `10.13.24.1` 本机侧 SSH/ICMP 超时（`ssh pcs` Connection timed out；公网 FRP SSH 10022 Connection refused），新 `watch_persona.py / voice_actions.py / voice_agent.py` **尚未上传到 PCSERVER、WatchVoiceGateway 也尚未重启到新版**；公网语音 Hub 仍由远端旧进程提供 `backend=true`。需网络恢复后重新上传并重启计划任务。
