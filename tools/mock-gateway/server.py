@@ -731,6 +731,8 @@ class Gateway:
                         if self.voice_agent is not None:
                             # Standalone direct-LLM voice agent: independent of DSH
                             # sessions/relay; own memory and tools. Never writes to DSH.
+                            # LLM tokens are streamed and each complete sentence is
+                            # sent to Qwen TTS immediately (sentence-level overlap).
                             follow_up = False
                             stripped = strip_wake_prefix(transcript)
                             if is_usable_transcript(transcript, engine) and is_usable_transcript(stripped, engine):
@@ -738,97 +740,204 @@ class Gateway:
                                     log("voice wake prefix stripped: %r -> %r" % (transcript, stripped))
                                 transcript = stripped
                                 t_agent0 = time.monotonic()
-                                voice_action = None
-                                if hasattr(self.voice_agent, "reply_with_action"):
-                                    reply_text, follow_up, voice_action = await asyncio.to_thread(
-                                        self.voice_agent.reply_with_action, transcript, voice_session_id, voice_context)
-                                else:
-                                    reply_text, follow_up = await asyncio.to_thread(
-                                        self.voice_agent.reply_ex, transcript, voice_session_id)
-                                t_agent1 = time.monotonic()
-                                log("voice pipeline standalone transcript=%r reply=%r follow_up=%s action=%s" % (
-                                    transcript, reply_text, follow_up, voice_action))
-                                log("voice timing standalone wall=%s asr=%.2fs agent=%.2fs end_to_reply=%.2fs" % (
-                                    time.strftime("%H:%M:%S"), t_asr - t_voice,
-                                    t_agent1 - t_agent0, t_agent1 - t_voice))
                                 await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t, "text": transcript})
-                                reply_payload = {
-                                    "v": 1, "type": "voice.reply", "turn_id": t,
-                                    "text": reply_text, "follow_up": bool(follow_up),
-                                }
-                                if voice_action:
-                                    reply_payload["action"] = voice_action
-                                await self.send(writer, reply_payload)
-                                pcm_total = 0
-                                t_tts0 = time.monotonic()
-                                t_first_pcm = None
-                                if self.tts_backend != "none":
+                                loop = asyncio.get_running_loop()
+                                ev_q = asyncio.Queue()
+                                tts_q = asyncio.Queue()
+
+                                def _push_event(ev):
+                                    loop.call_soon_threadsafe(ev_q.put_nowait, ev)
+
+                                def _on_sentence(sentence):
+                                    if sentence:
+                                        _push_event(("sentence", str(sentence)))
+
+                                def _agent_worker():
+                                    try:
+                                        if hasattr(self.voice_agent, "reply_with_action_stream"):
+                                            res = self.voice_agent.reply_with_action_stream(
+                                                transcript, voice_session_id, voice_context, _on_sentence)
+                                        elif hasattr(self.voice_agent, "reply_with_action"):
+                                            res = self.voice_agent.reply_with_action(transcript, voice_session_id, voice_context)
+                                        else:
+                                            ans, fu = self.voice_agent.reply_ex(transcript, voice_session_id)
+                                            res = (ans, fu, None)
+                                        _push_event(("result", res))
+                                    except Exception as exc:
+                                        _push_event(("error", exc))
+
+                                tts_stats = {"bytes": 0, "first_pcm": None, "t0": None, "sentences": 0, "errors": 0}
+
+                                async def _send_pcm_frames(pcm):
+                                    for i in range(0, len(pcm), 3200):
+                                        writer.write(encode_frame(0x2, pcm[i:i + 3200]))
+                                    await writer.drain()
+
+                                async def _tts_sentence(sentence):
+                                    if self.tts_backend == "none" or not sentence:
+                                        return
+                                    if tts_stats["t0"] is None:
+                                        tts_stats["t0"] = time.monotonic()
+                                    tts_stats["sentences"] += 1
                                     if self.tts_backend == "qwen" and self.coopanion_runtime:
-                                        loop = asyncio.get_running_loop()
                                         pcm_q = asyncio.Queue()
+
                                         def _on_pcm(chunk):
                                             loop.call_soon_threadsafe(pcm_q.put_nowait, chunk)
+
                                         def _stream_worker():
                                             try:
-                                                synth_coopanion_stream(reply_text, self.coopanion_runtime, _on_pcm)
+                                                synth_coopanion_stream(sentence, self.coopanion_runtime, _on_pcm)
                                                 loop.call_soon_threadsafe(pcm_q.put_nowait, None)
                                             except Exception as exc:
                                                 loop.call_soon_threadsafe(pcm_q.put_nowait, exc)
+
                                         fut = loop.run_in_executor(None, _stream_worker)
-                                        stream_err = None
+                                        err = None
+                                        sent_here = 0
                                         try:
                                             while True:
                                                 item = await pcm_q.get()
                                                 if item is None:
                                                     break
                                                 if isinstance(item, Exception):
-                                                    stream_err = item
+                                                    err = item
                                                     break
-                                                if t_first_pcm is None:
-                                                    t_first_pcm = time.monotonic()
-                                                pcm_total += len(item)
+                                                if tts_stats["first_pcm"] is None:
+                                                    tts_stats["first_pcm"] = time.monotonic()
+                                                sent_here += len(item)
+                                                tts_stats["bytes"] += len(item)
                                                 for i in range(0, len(item), 3200):
                                                     writer.write(encode_frame(0x2, item[i:i + 3200]))
                                                 await writer.drain()
                                             await fut
                                         except Exception as exc:
-                                            stream_err = exc
-                                        if stream_err is not None:
-                                            log("voice standalone qwen stream failed:", stream_err)
-                                            if pcm_total == 0 and self.sherpa_tts_model:
+                                            err = exc
+                                        if err is not None:
+                                            tts_stats["errors"] += 1
+                                            log("voice standalone qwen stream failed:", err)
+                                            if sent_here == 0 and self.sherpa_tts_model:
                                                 try:
-                                                    fallback_pcm = await asyncio.to_thread(
-                                                        synth_sherpa_pcm, reply_text, self.sherpa_tts_model)
-                                                    if fallback_pcm and t_first_pcm is None:
-                                                        t_first_pcm = time.monotonic()
-                                                    pcm_total += len(fallback_pcm)
-                                                    for i in range(0, len(fallback_pcm), 3200):
-                                                        writer.write(encode_frame(0x2, fallback_pcm[i:i + 3200]))
-                                                    await writer.drain()
-                                                    log("voice standalone tts fallback=sherpa pcm_bytes=%d" % len(fallback_pcm))
+                                                    fb = await asyncio.to_thread(
+                                                        synth_sherpa_pcm, sentence, self.sherpa_tts_model)
+                                                    if fb:
+                                                        if tts_stats["first_pcm"] is None:
+                                                            tts_stats["first_pcm"] = time.monotonic()
+                                                        tts_stats["bytes"] += len(fb)
+                                                        await _send_pcm_frames(fb)
+                                                    log("voice standalone tts fallback=sherpa pcm_bytes=%d" % len(fb))
                                                 except Exception as e:
                                                     log("voice standalone tts fallback failed:", e)
                                     else:
                                         try:
                                             pcm = await asyncio.to_thread(
-                                                synth_tts_pcm, reply_text, backend=self.tts_backend,
+                                                synth_tts_pcm, sentence, backend=self.tts_backend,
                                                 coopanion_runtime=self.coopanion_runtime,
                                                 sherpa_tts_model=self.sherpa_tts_model)
                                         except Exception as e:
                                             log("voice standalone tts failed:", e)
                                             pcm = b""
                                         if pcm:
-                                            t_first_pcm = time.monotonic()
-                                        pcm_total = len(pcm)
-                                        for i in range(0, len(pcm), 3200):
-                                            writer.write(encode_frame(0x2, pcm[i:i + 3200]))
-                                            await writer.drain()
-                                t_tts1 = time.monotonic()
-                                await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t})
-                                log("voice standalone reply sent wall=%s transcript=%r follow_up=%s tts=%s pcm_bytes=%d tts_s=%.2f first_pcm_s=%.2f" % (
-                                    time.strftime("%H:%M:%S"), transcript, follow_up,
-                                    self.tts_backend, pcm_total, t_tts1 - t_tts0,
-                                    (t_first_pcm - t_tts0) if t_first_pcm is not None else -1.0))
+                                            if tts_stats["first_pcm"] is None:
+                                                tts_stats["first_pcm"] = time.monotonic()
+                                            tts_stats["bytes"] += len(pcm)
+                                            await _send_pcm_frames(pcm)
+
+                                async def _tts_worker():
+                                    while True:
+                                        sentence = await tts_q.get()
+                                        if sentence is None:
+                                            break
+                                        try:
+                                            await _tts_sentence(sentence)
+                                        except Exception as e:
+                                            log("voice standalone tts worker error:", e)
+
+                                tts_task = asyncio.create_task(_tts_worker()) if self.tts_backend != "none" else None
+                                loop.run_in_executor(None, _agent_worker)
+                                reply_text = ""
+                                voice_action = None
+                                first_reply_sent = False
+                                first_reply_t = None
+                                agent_finished_at = None
+                                try:
+                                    for _ in range(64):
+                                        kind, payload = await ev_q.get()
+                                        if kind == "sentence":
+                                            sentence = str(payload or "").strip()
+                                            if not sentence:
+                                                continue
+                                            if not first_reply_sent:
+                                                first_reply_sent = True
+                                                first_reply_t = time.monotonic()
+                                                await self.send(writer, {
+                                                    "v": 1, "type": "voice.reply", "turn_id": t,
+                                                    "text": sentence, "follow_up": False, "streaming": True,
+                                                })
+                                            else:
+                                                await self.send(writer, {
+                                                    "v": 1, "type": "voice.reply.append", "turn_id": t,
+                                                    "delta": sentence,
+                                                })
+                                            if tts_task is not None:
+                                                await tts_q.put(sentence)
+                                        elif kind == "result":
+                                            reply_text, follow_up, voice_action = payload
+                                            agent_finished_at = time.monotonic()
+                                            break
+                                        elif kind == "error":
+                                            raise payload
+                                    else:
+                                        log("voice standalone event loop exceeded")
+                                    log("voice pipeline standalone transcript=%r reply=%r follow_up=%s action=%s" % (
+                                        transcript, reply_text, follow_up, voice_action))
+                                    if not first_reply_sent and reply_text:
+                                        first_reply_t = time.monotonic()
+                                        first_reply_sent = True
+                                        payload = {
+                                            "v": 1, "type": "voice.reply", "turn_id": t,
+                                            "text": reply_text, "follow_up": bool(follow_up),
+                                        }
+                                        if voice_action:
+                                            payload["action"] = voice_action
+                                        await self.send(writer, payload)
+                                        if tts_task is not None:
+                                            await tts_q.put(reply_text)
+                                    elif voice_action:
+                                        await self.send(writer, {
+                                            "v": 1, "type": "voice.action", "turn_id": t, "action": voice_action,
+                                        })
+                                    if tts_task is not None:
+                                        await tts_q.put(None)
+                                        await tts_task
+                                    t_done = time.monotonic()
+                                    await self.send(writer, {
+                                        "v": 1, "type": "voice.done", "turn_id": t,
+                                        "follow_up": bool(follow_up), "text": reply_text,
+                                    })
+                                    tts_s = (t_done - tts_stats["t0"]) if tts_stats["t0"] is not None else 0.0
+                                    first_pcm_s = ((tts_stats["first_pcm"] - tts_stats["t0"])
+                                                   if (tts_stats["first_pcm"] is not None and tts_stats["t0"] is not None) else -1.0)
+                                    log("voice timing standalone wall=%s asr=%.2fs agent=%.2fs first_text_s=%.2fs" % (
+                                        time.strftime("%H:%M:%S"), t_asr - t_voice, (agent_finished_at or t_agent0) - t_agent0,
+                                        ((first_reply_t - t_asr) if first_reply_t is not None else -1.0)))
+                                    log("voice standalone reply sent wall=%s transcript=%r follow_up=%s tts=%s pcm_bytes=%d sentences=%d tts_s=%.2f first_pcm_s=%.2f" % (
+                                        time.strftime("%H:%M:%S"), transcript, follow_up, self.tts_backend,
+                                        tts_stats["bytes"], tts_stats["sentences"], tts_s, first_pcm_s))
+                                except Exception as e:
+                                    log("voice standalone streaming failed:", e)
+                                    if tts_task is not None:
+                                        try:
+                                            await tts_q.put(None)
+                                            await tts_task
+                                        except Exception:
+                                            pass
+                                    if not first_reply_sent:
+                                        await self.send(writer, {
+                                            "v": 1, "type": "voice.reply", "turn_id": t,
+                                            "text": "语音助手暂时出错了，请稍后再试。", "follow_up": False,
+                                        })
+                                    await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t})
                             else:
                                 # Noise / silence / placeholder: silently end the turn.
                                 # No LLM call and no TTS "didn't catch that" prompt.

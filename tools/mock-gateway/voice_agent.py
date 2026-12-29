@@ -74,6 +74,60 @@ def load_api_key(credentials_path: str | None = None, key_name: str = DEFAULT_KE
     return ""
 
 
+class _SentenceBuffer:
+    """Incrementally split streamed LLM text into speakable clauses.
+
+    Splits at sentence punctuation immediately; if a clause grows beyond 24
+    characters without punctuation, also splits at the last comma so TTS can
+    start early. Short replies stay a single sentence.
+    """
+
+    _STRONG = "。！？!?；;\n"
+    _WEAK = "，,"
+
+    def __init__(self, emit):
+        self.buf = ""
+        self.emit = emit
+        self.count = 0
+
+    def _send(self, piece):
+        piece = (piece or "").strip()
+        if piece:
+            self.count += 1
+            self.emit(piece)
+
+    def feed(self, delta):
+        if not delta:
+            return
+        self.buf += delta
+        while True:
+            buf = self.buf
+            indices = [buf.find(c) for c in self._STRONG if buf.find(c) >= 0]
+            if indices:
+                i = min(indices)
+                # keep closing quotes/brackets with the sentence
+                j = i + 1
+                while j < len(buf) and buf[j] in "”」』）)】\"'":
+                    j += 1
+                piece, self.buf = buf[:j], buf[j:]
+                self._send(piece)
+                continue
+            if len(buf) >= 10:
+                weak = [buf.rfind(c) for c in self._WEAK if buf.rfind(c) >= 4]
+                if weak:
+                    k = max(weak) + 1
+                    piece, self.buf = buf[:k], buf[k:]
+                    self._send(piece)
+                    continue
+            break
+
+    def flush(self):
+        rest = self.buf.strip()
+        self.buf = ""
+        if rest:
+            self._send(rest)
+
+
 class VoiceAgent:
     def __init__(self, base_url: str = "", model: str = "", api_key: str = "",
                  credentials_path: str = "", timeout: float = 30.0,
@@ -93,6 +147,7 @@ class VoiceAgent:
         self._turn_context = {}
         self._current_text = ""
         self._http_conn = None
+        self._stream_on_sentence = None
 
     def log(self, *args):
         try:
@@ -375,6 +430,108 @@ class VoiceAgent:
                 raise RuntimeError("LLM connection failed: %s" % str(e)[:200])
         raise RuntimeError("LLM connection failed: %s" % str(last_error)[:200])
 
+    def _stream_chat(self, messages: list[dict], tools: list[dict], on_delta=None) -> dict:
+        """OpenAI-compatible SSE streaming call; returns a normal message dict.
+
+        Accumulates content deltas and tool_call deltas (by index). on_delta is
+        called for every content token. For tool-call turns the provider usually
+        sends no content at all; if it does, callers only stream when no tool
+        calls appear.
+        """
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": "auto",
+            "stream": True,
+            "temperature": 0.5,
+            "max_tokens": 400,
+        }
+        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        target = urllib.parse.urlsplit(self.base_url + "/chat/completions")
+        path = target.path + (("?" + target.query) if target.query else "")
+        headers = {
+            "Authorization": "Bearer " + self.api_key,
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+            "Content-Length": str(len(payload)),
+            "Connection": "keep-alive",
+        }
+        imported_http = http.client
+        try:
+            if self._http_conn is None:
+                if target.scheme == "https":
+                    self._http_conn = imported_http.HTTPSConnection(
+                        target.hostname, target.port or 443, timeout=self.timeout,
+                        context=ssl.create_default_context())
+                else:
+                    self._http_conn = imported_http.HTTPConnection(
+                        target.hostname, target.port or 80, timeout=self.timeout)
+                self._http_conn.connect()
+            conn = self._http_conn
+            conn.request("POST", path, body=payload, headers=headers)
+            resp = conn.getresponse()
+            if resp.status != 200:
+                raw = resp.read()
+                self._close_http()
+                raise RuntimeError("LLM HTTP %s: %s" % (resp.status, raw.decode("utf-8", "replace")[:200]))
+            content_parts = []
+            tool_calls: dict[int, dict] = {}
+            while True:
+                raw = resp.readline()
+                if not raw:
+                    break
+                line = raw.decode("utf-8", "replace").strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    obj = json.loads(data_str)
+                except Exception:
+                    continue
+                choices = obj.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                c = delta.get("content")
+                if c:
+                    if isinstance(c, list):
+                        c = "".join(x.get("text", "") for x in c if isinstance(x, dict))
+                    if c:
+                        content_parts.append(c)
+                        if on_delta is not None:
+                            on_delta(c)
+                for tc in (delta.get("tool_calls") or []):
+                    idx = int(tc.get("index", 0))
+                    slot = tool_calls.setdefault(idx, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                    if tc.get("id"):
+                        slot["id"] = tc["id"]
+                    if tc.get("type"):
+                        slot["type"] = tc["type"]
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        slot["function"]["name"] += fn["name"]
+                    if fn.get("arguments"):
+                        slot["function"]["arguments"] += fn["arguments"]
+            # Drain the trailing [DONE]/EOF chunk so the connection stays in sync.
+            try:
+                resp.read()
+            except Exception:
+                pass
+            if getattr(resp, "will_close", False) or resp.isclosed():
+                self._close_http()
+            msg = {"role": "assistant", "content": "".join(content_parts)}
+            if tool_calls:
+                msg["tool_calls"] = [tool_calls[k] for k in sorted(tool_calls)]
+            return msg
+        except Exception as e:
+            self._close_http()
+            if isinstance(e, RuntimeError) and str(e).startswith("LLM HTTP"):
+                raise
+            raise RuntimeError("LLM stream failed: %s" % str(e)[:200])
+
     def _call_llm(self, messages: list[dict], tools: list[dict]):
         data = self._post_chat(messages, tools)
         choices = data.get("choices") or []
@@ -468,6 +625,19 @@ class VoiceAgent:
             self._pending_actions = []
             return self._confirmation_prompt(checked), True, None
         return answer, follow_up, checked
+
+    def reply_with_action_stream(self, transcript: str, session_id: str = "", context: dict | None = None,
+                                 on_sentence=None) -> tuple[str, bool, dict | None]:
+        """Same contract as reply_with_action, but plain LLM replies stream
+        complete sentences to on_sentence as tokens arrive so TTS can start
+        before the whole answer finishes. Fast/control/action paths emit no
+        sentence events; the server then synthesizes the returned full text
+        as a single utterance (same as before)."""
+        self._stream_on_sentence = on_sentence
+        try:
+            return self.reply_with_action(transcript, session_id, context)
+        finally:
+            self._stream_on_sentence = None
 
     def reply_with_action(self, transcript: str, session_id: str = "", context: dict | None = None) -> tuple[str, bool, dict | None]:
         """Return (answer, follow_up, action_or_None).
@@ -575,7 +745,20 @@ class VoiceAgent:
         follow_up = False
         try:
             for _ in range(4):
-                msg = self._call_llm(messages, tools)
+                if self._stream_on_sentence is not None:
+                    # Only stream plain text while no action is pending: action
+                    # turns may override the answer (session_open / confirmation).
+                    use_emit = self._stream_on_sentence if not self._pending_actions else None
+                    sbuf = _SentenceBuffer(use_emit) if use_emit is not None else None
+                    msg = self._stream_chat(messages, tools, on_delta=(sbuf.feed if sbuf else None))
+                    if sbuf is not None and not (msg.get("tool_calls") or []):
+                        sbuf.flush()
+                    elif sbuf is not None:
+                        # Tool-call turn: content emitted early (rare) is kept;
+                        # final answer/action is handled by the loop below.
+                        sbuf.flush()
+                else:
+                    msg = self._call_llm(messages, tools)
                 llm_calls += 1
                 tool_calls = msg.get("tool_calls") or []
                 if tool_calls:

@@ -95,3 +95,34 @@
 | 传输/握手 | 公网 Hub + TLS/WS | 手表在校园网内可直连 `10.13.24.1:8766` 省公网跳数 | 仅内网有效；外网需公网 Hub |
 
 “最低最低最低”是动态目标：当前主线已经从“说完到出声约 5–7 s”压到“固定指令约 0.8–0.9 s、缓存追问约 0.1–0.3 s、自由回复约 2–3 s（其中 Qwen 首块 1–1.3 s）”。若要继续强压自由回复，下一刀应选 **sherpa 快速音色**（音色会变）或 **流式 LLM+分句 TTS**（代码改造），而不是继续牺牲 VAD 静音。
+
+## 9. 追加：LLM token 流式 + 分句即时 TTS（19:30 用户选定）
+
+### 9.1 实现
+- **VoiceAgent**（`tools/mock-gateway/voice_agent.py`）：
+  - 新增 `_stream_chat(messages, tools, on_delta)`：OpenAI-compatible `stream: true` SSE 解析；累计 content 与按 index 拼接的 `tool_calls`；对 `on_delta` 逐 token 回调；流结束后 drain 响应，非 200 抛 `LLM HTTP ...`。
+  - 新增 `_SentenceBuffer`：遇到 `。！？!?；;\n` 立即成句；没有强标点时，缓冲达到 10 字即尝试在最近逗号（位置≥4）处切出首从句；结束时 flush 剩余文本。阈值（10/4）集中在一处，可随时调回 16–24 以换取更连贯的语气但首声稍晚。
+  - 新增 `reply_with_action_stream(..., on_sentence)`：复用 `reply_with_action` 主流程；LLM 循环里把 token 流送入 `_SentenceBuffer` 并调用 `on_sentence`；若有待执行 `watch_action` 或工具调用（可能覆盖最终回复），不把中间文本当作最终回复；快速指令/天气/确认/工具轮仍返回完整回复文本由服务端整段合成。
+- **Server**（`tools/mock-gateway/server.py` 独立语音分支）：
+  - 语音 agent 在工作线程运行，句事件与结果通过 `ev_q` 回传事件循环；TTS 在独立 `_tts_worker` 任务按句顺序合成并发送 16k PCM，**与 LLM 生成并行**。
+  - 新协议（兼容旧客户端回退）：
+    - 第一个分句：`{"type":"voice.reply","text":"<首句>","streaming":true,"follow_up":false}`；
+    - 后续分句：`{"type":"voice.reply.append","delta":"<分句>"}`；
+    - LLM 动作结果：`{"type":"voice.action","action":{...}}`（若首条 `voice.reply` 尚未发送，则动作仍直接放进 `voice.reply`，保持旧客户端兼容）；
+    - 收尾：`{"type":"voice.done","follow_up":..., "text":"<完整回复>"}`。
+  - 每句失败且该句尚未发出 PCM 时仍回退 sherpa；`tts_s` 为所有句子的总合成时间，`first_pcm_s` 相对第一句 TTS 开始时间；新增 `first_text_s`（voice.end→首句文本）。
+- **Watch**（`watch-app/.../voice/VoiceController.kt`）：
+  - 新增 `voice.reply.append`：累加 `lastReply` 并刷新 UI 文本（不重置播放状态、不会重启 PCM 流）；
+  - 新增 `voice.action`：执行动作（与 `voice.reply.action` 同一路径）；
+  - `voice.done`：更新 `follow_up` 与完整 `text`（若 append 后文本有差异），再走原有 `handleReplyDone()` 提前续听/流式播放收尾。
+
+### 9.2 端到端实测（“请介绍一下你自己，你能做什么？”）
+- 19:36（逗号阈值 24，回复 39 字）：transcript 3.25s；`voice.reply` 首句 4.704s（`first_text_s≈1.46s`）；首块 PCM 6.063s（`first_pcm_s=1.35s`）；2 句；done 10.907s；总 PCM 253,440 B（7.92s 音频）。
+- 19:41（逗号阈值 10，回复 90 字）：`voice.end` 2.969s；transcript 3.203s（ASR 0.23s）；`voice.reply` 首短语 4.109s（`first_text_s=0.91s`，比 LLM 总耗时 1.33s 提前约 0.42s）；随后 `voice.reply.append` × 7 直到 4.484s；首块 PCM 5.437s（`first_pcm_s=1.32s`，相对 TTS 开始）；8 句；done 19.422s；总 PCM 606,720 B（18.96s 音频），TTS 总合成 15.31s；`VoiceAgent timing total=1.32s llm_calls=1`。
+- 结论：自由回复的**文字**可提前 0.3–0.5s 出现，**首声**相对“等 LLM 完成再整段流式 TTS”节省约 0.2–0.6s；受当前人格≤35 字短回复限制，收益不会超过一个量级；Qwen 首块（1.0–1.3s）仍是最大单点。若允许更长回答，重叠收益会更大；逗号阈值降到 10 会让长回答分成 8 个短片段，语气连贯性可能比 24 阈值略差，可按听感调高。
+
+### 9.3 对后续更换音色/声线的影响
+- **架构上耦合很小**：LLM token 流、`_SentenceBuffer`、`voice.reply/append/action` 协议与手表播放都只面向“文本分句 → PCM 字节流”，不依赖 Qwen 或某个具体音色。换音色 = 换 `coopanion_tts.py`/`voice_pipeline.py` 的 TTS 后端或 runtime/voicepack，服务端流式接口与手表 APK 无需改。
+- **需要一起改的只有**：`server.py` 的 TTS 分句 worker 若换非 Qwen 后端，目前该 worker 只对 qwen 走分块流式，其他后端会回退 `synth_tts_pcm`（整句整段）；仍可用，但要在新后端实现流式才保留“首块即播”。另外启动预热列表、缓存与音色 id 要在换音色/重启 helper 时重新生成（当前缓存是进程内内存，helper 重启即清空，不会串音色）。
+- **音质影响**：分句是逐短语调用 TTS，每段之间没有前文的声学上下文；换到对上下文/韵律敏感的声线（如更长的情感模型、voice cloning 参考音频模型）时，短片段拼接可能更容易听出“分段感”。可把 `_SentenceBuffer` 阈值调高（如 16–24）、只按 `。！？` 强分句，或对具体音色关闭分句流式退回整段 TTS。Qwen3-TTS speech-only 的参考音色是 runtime 锁定的，换完整 voicepack 仍可沿用同一 helper 接口。
+

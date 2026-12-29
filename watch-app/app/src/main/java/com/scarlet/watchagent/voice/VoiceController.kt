@@ -477,6 +477,25 @@ class VoiceController(
                         )
                     }
                 }
+                "voice.reply.append" -> {
+                    val delta = obj.optString("delta")
+                    if (delta.isNotEmpty()) {
+                        lastReply = (lastReply ?: "") + delta
+                        post(VoiceUiState(
+                            phase = if (phase == VoicePhase.IDLE) VoicePhase.PLAYING else phase,
+                            label = if (phase == VoicePhase.PLAYING) "正在接收回复…" else "收到回复",
+                            transcript = lastTranscript,
+                            reply = lastReply,
+                        ))
+                    }
+                }
+                "voice.action" -> {
+                    val action = obj.optJSONObject("action")
+                    if (action != null) {
+                        Log.i(TAG, "voice action: ${action.toString().take(160)}")
+                        main.post { onVoiceAction?.invoke(action) }
+                    }
+                }
                 "voice.reply" -> {
                     lastReply = obj.optString("text")
                     followUpRequested = obj.optBoolean("follow_up", false)
@@ -519,6 +538,21 @@ class VoiceController(
                             onState(VoiceUiState(phase = VoicePhase.IDLE, label = "语音输入完成", transcript = text, reply = null))
                         }
                         return
+                    }
+                    if (obj.has("follow_up")) {
+                        followUpRequested = obj.optBoolean("follow_up", followUpRequested)
+                    }
+                    val finalReply = obj.optString("text")
+                    if (finalReply.isNotEmpty() && finalReply != lastReply) {
+                        lastReply = finalReply
+                        main.post {
+                            onState(VoiceUiState(
+                                phase = phase,
+                                label = if (phase == VoicePhase.PLAYING) "正在播放回复…" else if (phase == VoicePhase.RECORDING) "请说指令…" else "收到回复",
+                                transcript = lastTranscript,
+                                reply = lastReply,
+                            ))
+                        }
                     }
                     serverDone = true
                     val pcmLen = synchronized(replyPcm) { replyPcm.size() }
