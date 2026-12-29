@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.scarlet.watchagent.device.DeviceController
+import com.scarlet.watchagent.voice.VoiceRuntime
 import org.json.JSONObject
 
 /**
@@ -23,6 +24,15 @@ class DebugActionReceiver : BroadcastReceiver() {
         intent.getStringExtra("stream")?.let { payload.put("stream", it) }
         intent.getStringExtra("text")?.let { payload.put("text", it) }
         Log.i("DebugAction", "dispatch $payload")
+        if (action == "voice_ui_action") {
+            val raw = intent.getStringExtra("json")?.trim().orEmpty()
+            if (raw.isNotEmpty()) {
+                runCatching {
+                    com.scarlet.watchagent.voice.VoiceRuntime.debugEmitUiAction(JSONObject(raw))
+                }.onFailure { Log.w("DebugAction", "voice_ui_action failed: ${it.message}") }
+            }
+            return
+        }
         DeviceController.handle(context, payload)
     }
 }

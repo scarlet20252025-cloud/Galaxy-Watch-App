@@ -231,39 +231,51 @@ object DeviceController {
         am.dispatchMediaKeyEvent(KeyEvent(now, now + 20, KeyEvent.ACTION_UP, code, 0))
     }
 
-    private fun streamIndex(name: String): Int = when (name.lowercase()) {
-        "media" -> AudioManager.STREAM_MUSIC
-        "alarm" -> AudioManager.STREAM_ALARM
-        else -> 11 // hidden STREAM_ASSISTANT used by VoiceController TTS
-    }
-
     private fun volume(context: Context, act: String, action: JSONObject) {
         val am = context.getSystemService(AudioManager::class.java) ?: return
-        val stream = streamIndex(action.optString("stream", "assistant"))
+        val rawStream = action.optString("stream").trim()
+        val streamName = AudioSettings.normalizeStream(rawStream)
+        if (streamName == "assistant") {
+            // Voice assistant TTS plays on USAGE_ASSISTANT -> hidden STREAM_ASSISTANT,
+            // which is NOT user-mutable on this watch (setStreamVolume is a silent
+            // no-op). Control it with the persistent in-app AudioTrack gain instead.
+            val before = AudioSettings.assistantGainPct(context)
+            val target = when (act) {
+                "volume_up" -> (before + AudioSettings.ASSISTANT_PCT_STEP).coerceAtMost(100)
+                "volume_down" -> (before - AudioSettings.ASSISTANT_PCT_STEP).coerceAtLeast(0)
+                else -> action.optString("target").toIntOrNull()?.coerceIn(0, 100) ?: AudioSettings.DEFAULT_ASSISTANT_PCT
+            }
+            val after = AudioSettings.setAssistantGain(context, target)
+            Log.i(TAG, "volume $act stream=assistant(app) before=$before after=$after target=$target ok=true")
+            return
+        }
+        val stream = AudioSettings.streamIndex(streamName)
+        if (stream == null) {
+            Log.w(TAG, "volume skipped: unknown stream=$rawStream")
+            return
+        }
         try {
-            when (act) {
-                "volume_up" -> am.adjustStreamVolume(stream, AudioManager.ADJUST_RAISE, 0)
-                "volume_down" -> am.adjustStreamVolume(stream, AudioManager.ADJUST_LOWER, 0)
+            val min = runCatching { am.getStreamMinVolume(stream) }.getOrDefault(0)
+            val max = am.getStreamMaxVolume(stream)
+            val before = am.getStreamVolume(stream)
+            val target = when (act) {
+                "volume_up" -> (before + 1).coerceAtMost(max)
+                "volume_down" -> (before - 1).coerceAtLeast(min)
                 else -> {
                     val pct = action.optString("target").toIntOrNull()?.coerceIn(0, 100) ?: 50
-                    val max = am.getStreamMaxVolume(stream)
-                    am.setStreamVolume(stream, (max * pct + 50) / 100, 0)
+                    ((max * pct + 50) / 100).coerceIn(min, max)
                 }
             }
-        } catch (_: Exception) {
-            // Some OEMs reject the hidden assistant stream; fall back to media.
-            if (stream == 11) {
-                val fallback = AudioManager.STREAM_MUSIC
-                when (act) {
-                    "volume_up" -> am.adjustStreamVolume(fallback, AudioManager.ADJUST_RAISE, 0)
-                    "volume_down" -> am.adjustStreamVolume(fallback, AudioManager.ADJUST_LOWER, 0)
-                    else -> {
-                        val pct = action.optString("target").toIntOrNull()?.coerceIn(0, 100) ?: 50
-                        val max = am.getStreamMaxVolume(fallback)
-                        am.setStreamVolume(fallback, (max * pct + 50) / 100, 0)
-                    }
-                }
+            am.setStreamVolume(stream, target, 0)
+            val after = runCatching { am.getStreamVolume(stream) }.getOrDefault(-1)
+            val ok = when (act) {
+                "volume_up" -> after >= before
+                "volume_down" -> after <= before
+                else -> after == target
             }
+            Log.i(TAG, "volume $act stream=$streamName($stream) before=$before after=$after target=$target min=$min max=$max ok=$ok")
+        } catch (t: Throwable) {
+            Log.w(TAG, "volume $act stream=$streamName($stream) failed: ${t.javaClass.simpleName}: ${t.message}")
         }
     }
 

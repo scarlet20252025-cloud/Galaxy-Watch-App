@@ -32,6 +32,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,6 +44,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -126,7 +128,7 @@ fun PhoneCallScreen(
             modifier = Modifier.fillMaxSize().padding(horizontal = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(Modifier.height(23.dp))
+            Spacer(Modifier.height(19.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier.size(5.dp).clip(CircleShape)
@@ -144,13 +146,13 @@ fun PhoneCallScreen(
                 )
             }
             Spacer(Modifier.height(1.dp))
-            CallOrb(state = state, failed = failed, modifier = Modifier.size(48.dp))
+            CallOrb(state = state, failed = failed, modifier = Modifier.size(44.dp))
             Spacer(Modifier.height(1.dp))
             Text(
                 text = "小腕",
                 color = Color.White,
-                fontSize = 16.sp,
-                lineHeight = 19.sp,
+                fontSize = 15.sp,
+                lineHeight = 18.sp,
                 fontWeight = FontWeight.ExtraBold,
             )
             Text(
@@ -163,7 +165,7 @@ fun PhoneCallScreen(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(4.dp))
-            CallCaptionCard(state = state, modifier = Modifier.fillMaxWidth().height(39.dp))
+            CallCaptionCard(state = state, modifier = Modifier.fillMaxWidth().height(48.dp))
             Spacer(Modifier.weight(1f))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -194,7 +196,7 @@ fun PhoneCallScreen(
                     onClick = onHangUp,
                 )
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
         }
     }
 }
@@ -268,9 +270,33 @@ private fun CallCaptionCard(state: VoiceUiState, modifier: Modifier = Modifier) 
         transcript.isNotBlank() -> "你：$transcript"
         else -> ""
     }
+    val density = LocalDensity.current
+    val speedPxPerSec = with(density) { 20.dp.toPx() }
+    var lastText by remember { mutableStateOf("") }
     val maxScroll = scroll.maxValue
     LaunchedEffect(primary, maxScroll) {
-        scroll.scrollTo(maxScroll)
+        val max = scroll.maxValue
+        if (primary != lastText) {
+            // New message (not an extension of the previous partial/reply): start
+            // from the top, then auto-scroll downward at a readable pace so the
+            // whole text is seen instead of jumping straight to its tail.
+            val extension = lastText.isNotEmpty() && primary.startsWith(lastText)
+            lastText = primary
+            if (!extension) {
+                scroll.scrollTo(0)
+                if (max > 0) delay(300L)
+            }
+        }
+        if (max <= 0) {
+            scroll.scrollTo(0)
+            return@LaunchedEffect
+        }
+        if (scroll.value > max) scroll.scrollTo(max)
+        val remaining = max - scroll.value
+        if (remaining > 0) {
+            val durationMs = ((remaining / speedPxPerSec) * 1000f).toInt().coerceIn(220, 15000)
+            scroll.animateScrollTo(max, animationSpec = tween(durationMillis = durationMs, easing = LinearEasing))
+        }
     }
     Box(
         modifier = modifier

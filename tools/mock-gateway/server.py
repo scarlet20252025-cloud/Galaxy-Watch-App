@@ -127,6 +127,9 @@ class Gateway:
             )
             log("voice agent: standalone direct-LLM module enabled (model=%s)" % self.voice_agent.model)
         self.sessions = [] if dsh_relay else make_sessions()
+        # Full DSH session directory (see DshBridge.session_index) for watch-side
+        # voice search; empty in mock mode. Not the session_limit display list.
+        self.session_index = []
         self.approvals = [] if dsh_relay else make_approvals()
         self.messages = [] if dsh_relay else make_messages()
         # Optimistic user echoes awaiting the matching DSH history entry. They
@@ -134,6 +137,10 @@ class Gateway:
         # message never disappears while DSH is still processing/queueing it.
         self.pending_echoes = []
         self._history_hydrating = set()
+        # Placeholder rows for watch.session targets still absent from the DSH
+        # selection (unknown/stale id). Re-attached after apply_dsh_state so
+        # opening such a session does not immediately bounce back Home.
+        self._watch_placeholders = {}
         self.seq = 1
         self.clients = set()
         self.watch_targets = {}
@@ -176,6 +183,7 @@ class Gateway:
         return {"v": 1, "type": "snapshot", "seq": self.seq,
                 "payload": {"sessions": self.sessions, "approvals": self.approvals,
                             "messages": self.messages,
+                            "session_index": getattr(self, "session_index", []),
                             "capabilities": {
                                 "protocol": 1,
                                 "backend": "dsh" if self.dsh is not None else "mock",
@@ -246,6 +254,15 @@ class Gateway:
         sessions = state.get("sessions") or []
         approvals = state.get("approvals") or []
         dsh_messages = state.get("messages") or []
+        # Full session directory: updated on every state (changed or not), but
+        # a missing/empty value never wipes the last known directory.
+        old_index_key = json.dumps(getattr(self, "session_index", []), ensure_ascii=False, sort_keys=True)
+        if "session_index" in state:
+            incoming_index = state.get("session_index")
+            if incoming_index:
+                self.session_index = incoming_index
+        new_index_key = json.dumps(self.session_index, ensure_ascii=False, sort_keys=True)
+        index_changed = new_index_key != old_index_key
         # Drop echoes once DSH history contains the same user message; expire
         # stale ones so a failed prompt cannot stay forever. Merge the rest into
         # the exposed message list so snapshots keep the sent record.
@@ -266,6 +283,15 @@ class Gateway:
             {k: v for k, v in e.items() if not k.startswith("_")} for e in kept
         ]
         self.sessions = sessions
+        # Re-attach placeholder rows for watch-opened sessions that DSH still
+        # does not return, and drop placeholders once the real row arrives.
+        if getattr(self, "_watch_placeholders", None):
+            present_ids = {str(s.get("id") or "") for s in sessions}
+            for psid in list(self._watch_placeholders):
+                if psid in present_ids:
+                    self._watch_placeholders.pop(psid, None)
+            if self._watch_placeholders:
+                self.sessions = list(self._watch_placeholders.values()) + list(sessions)
         self.approvals = approvals
         self.messages = messages
         new = self._state_maps(sessions, approvals, messages)
@@ -276,12 +302,17 @@ class Gateway:
             return
         if not state.get("changed", False):
             self._dsh_prev = new
+            # A directory-only change (normally reported as changed=True by
+            # refresh_once) still needs a snapshot for connected watches.
+            if index_changed:
+                self.seq += 1
+                await self.broadcast(self.snapshot())
             return
         prev = self._dsh_prev
         old_sids = set(prev["sessions"])
         new_sids = set(new["sessions"])
         removed_messages = set(prev["messages"]) - set(new["messages"])
-        if old_sids != new_sids or removed_messages:
+        if old_sids != new_sids or removed_messages or index_changed:
             self._dsh_prev = new
             self.seq += 1
             await self.broadcast(self.snapshot())
@@ -405,9 +436,24 @@ class Gateway:
             sid = str(payload.get("session_id") or "")
             self.watch_targets[client] = sid
             log("watch.session ->", sid or "(none)")
+            if sid and self.dsh is not None:
+                # The target may be outside the default selection (e.g. picked
+                # from the full voice-search directory). Pin it in the bridge
+                # selection and refresh so this snapshot carries its session row
+                # and history instead of only a placeholder.
+                try:
+                    self.dsh.ensure_session_visible(sid)
+                except Exception as e:
+                    log("watch.session focus failed:", e)
+                try:
+                    await self.dsh.async_refresh()
+                except Exception as e:
+                    log("watch.session refresh failed:", e)
             if sid and self.session(sid) is None:
                 # A newly-created session may reach the watch before the next DSH
-                # poll; keep a placeholder so navigation does not bounce back Home.
+                # poll, or an id unknown to DSH may never be selected; keep a
+                # placeholder so navigation does not bounce back Home, and keep
+                # it across polls until DSH shows the real row.
                 placeholder = {
                     "id": sid, "title": "新会话", "workspace": "", "state": "idle",
                     "preview": "点击查看会话", "updated_at": time.strftime("%H:%M"),
@@ -415,6 +461,10 @@ class Gateway:
                     "pinned": False, "archived": False,
                 }
                 self.sessions.insert(0, placeholder)
+                if self.dsh is not None:
+                    self._watch_placeholders[sid] = placeholder
+                    while len(self._watch_placeholders) > 5:
+                        self._watch_placeholders.pop(next(iter(self._watch_placeholders)))
             # Entering a session: deliver one full snapshot so its messages are
             # guaranteed present; subsequent changes are incremental upserts.
             await self.send(client, self.snapshot())

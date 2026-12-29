@@ -8,13 +8,14 @@ from unittest import mock
 
 import voice_web_search
 from voice_actions import (
-    ALLOWED_ACTIONS, ACTION_SPECS, parse_fast_command, validate_watch_action,
-    needs_confirmation, explicit_intent_ok,
+    ALLOWED_ACTIONS, ACTION_SPECS, VOLUME_STREAMS, parse_fast_command,
+    validate_watch_action, needs_confirmation, explicit_intent_ok,
 )
 from voice_agent import VoiceAgent
 from voice_web_search import format_search_result, normalize_query
 from watch_persona import (
-    PERSONA_CARD, get_persona_card, build_system_prompt, SENSITIVE_SETTINGS,
+    PERSONA_CARD, get_persona_card, build_system_prompt, build_action_catalog,
+    SENSITIVE_SETTINGS,
 )
 
 CTX = {
@@ -263,6 +264,30 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(set(props["action"]["enum"]), ALLOWED_ACTIONS)
         self.assertIn("stream", props)
         self.assertIn("text", props)
+        self.assertEqual(
+            props["stream"]["enum"],
+            ["assistant", "media", "system", "ring", "notification", "alarm", "voice_call"],
+        )
+        for word in ("语音助手", "媒体", "系统", "铃声", "通知", "闹钟", "通话"):
+            self.assertIn(word, props["stream"]["description"])
+
+    def test_volume_specs_prompt_and_catalog_channels(self):
+        for name in ("volume_up", "volume_down", "volume_set"):
+            hint = ACTION_SPECS[name]["target_hint"]
+            for stream in VOLUME_STREAMS:
+                self.assertIn(stream, hint, (name, stream))
+        prompt = build_system_prompt("2026-12-30 00:00", CTX, ACTION_SPECS)
+        self.assertIn("audio_volume", prompt)
+        self.assertIn("语音助手应用增益", prompt)
+        self.assertIn("说话大声/小声一点", prompt)
+        self.assertIn("属于 assistant 通道", prompt)
+        for stream in VOLUME_STREAMS:
+            self.assertIn(stream, prompt)
+        catalog = build_action_catalog(ACTION_SPECS)
+        for name in ("volume_up", "volume_down", "volume_set"):
+            self.assertIn(name + "(", catalog)
+        self.assertIn("stream assistant/media/system/ring/notification/alarm/voice_call", catalog)
+        self.assertIn("说话大声/小声=assistant", catalog)
 
 
 class AgentGuardTests(unittest.TestCase):
@@ -298,6 +323,9 @@ class AgentGuardTests(unittest.TestCase):
         cases = {
             "打开天气": {"action": "open_app", "target": "天气"},
             "媒体音量调到30": {"action": "volume_set", "target": "30", "stream": "media"},
+            "系统音量调到25": {"action": "volume_set", "target": "25", "stream": "system"},
+            "说话大声一点": {"action": "volume_up", "stream": "assistant"},
+            "你声音小一点": {"action": "volume_down", "stream": "assistant"},
             "定个10分钟计时器": {"action": "timer_set", "target": "600"},
             "打开手电筒": {"action": "torch_on"},
         }
@@ -343,6 +371,62 @@ class AgentGuardTests(unittest.TestCase):
         res3 = agent2._run_tool("watch_action", {"action": "volume_up"})
         self.assertIn("请用一句短话确认", res3)
 
+    def test_session_new_tool_guard_requires_explicit_request(self):
+        agent = VoiceAgent(api_key="bogus-key")
+        agent._turn_context = dict(CTX, sessions=[
+            {"id": "s2", "title": "RCV变声器工具音源调研"},
+        ])
+        agent._current_text = "打开 RCV变声器工具音源调研会话，告诉他 测试一下"
+        agent._pending_actions = []
+        res = agent._run_tool("watch_action", {"action": "session_new"})
+        self.assertIn("没有要求新建会话", res)
+        self.assertIn("session_open", res)
+        self.assertEqual(agent._pending_actions, [])
+        self.assertIsNone(agent._pending_action)
+        # The title did not match -> still rejected; the model must ask instead.
+        agent._current_text = "打开不存在的那一个会话"
+        res = agent._run_tool("watch_action", {"action": "session_new"})
+        self.assertIn("没有要求新建会话", res)
+        self.assertEqual(agent._pending_actions, [])
+        # Explicit requests in the user's own words are allowed.
+        for text in ("新建一个会话", "新开一个会话", "创建一个会话",
+                     "帮我另开一个会话", "建个新会话",
+                     "在闲聊工作区中新建一个会话，告诉它 你好"):
+            a = VoiceAgent(api_key="bogus-key")
+            a._turn_context = CTX
+            a._pending_actions = []
+            a._current_text = text
+            res = a._run_tool("watch_action", {"action": "session_new"})
+            self.assertIn("已记录", res, text)
+            self.assertEqual(a._pending_actions, [{"action": "session_new"}], text)
+
+    def test_prompt_current_tool_guard_requires_open_session(self):
+        agent = VoiceAgent(api_key="bogus-key")
+        agent._turn_context = CTX  # session_id is ""
+        agent._current_text = "跟他说你好"
+        agent._pending_actions = []
+        res = agent._run_tool("watch_action", {"action": "prompt_current", "text": "你好"})
+        self.assertIn("还没有打开", res)
+        self.assertIn("session_open", res)
+        self.assertEqual(agent._pending_actions, [])
+        # Same-turn session_open first makes prompt_current legal.
+        res = agent._run_tool("watch_action", {"action": "session_open", "target": "s1"})
+        self.assertIn("已记录", res)
+        res = agent._run_tool("watch_action", {"action": "prompt_current", "text": "你好"})
+        self.assertIn("已记录", res)
+        self.assertEqual(agent._pending_actions, [
+            {"action": "session_open", "target": "s1"},
+            {"action": "prompt_current", "text": "你好"},
+        ])
+        # A session that is already open is always fine.
+        agent2 = VoiceAgent(api_key="bogus-key")
+        agent2._turn_context = dict(CTX, session_id="s1")
+        agent2._current_text = "跟他说你好"
+        agent2._pending_actions = []
+        res = agent2._run_tool("watch_action", {"action": "prompt_current", "text": "你好"})
+        self.assertIn("已记录", res)
+        self.assertEqual(agent2._pending_actions, [{"action": "prompt_current", "text": "你好"}])
+
 
 class FollowUpPromptTests(unittest.TestCase):
     def test_open_session_then_prompt_without_rewake(self):
@@ -386,11 +470,89 @@ class FollowUpPromptTests(unittest.TestCase):
         }
         self.assertEqual(act("打开会话 测试会话，然后告诉它 你好"), expected)
         self.assertEqual(act("打开测试会话然后跟它说你好"), expected)
+        # Without the word 会话 the message must still not be dropped.
+        self.assertEqual(act("打开测试，跟它说你好"), expected)
+        self.assertEqual(act("打开测试，然后告诉它 你好"), expected)
         agent = VoiceAgent(api_key="bogus-key")
         ans, follow, action = agent.reply_with_action("打开会话 测试会话，然后告诉它 你好", "", CTX)
         self.assertEqual(action, expected)
         self.assertFalse(follow)
         self.assertNotIn("要对它说什么", ans)
+        agent2 = VoiceAgent(api_key="bogus-key")
+        ans2, follow2, action2 = agent2.reply_with_action("打开测试，跟它说你好", "", CTX)
+        self.assertEqual(action2, expected)
+        self.assertFalse(follow2)
+        self.assertFalse(agent2._awaiting_prompt)
+        self.assertNotIn("要对它说什么", ans2)
+
+    def test_open_ambiguous_session_asks_without_action_or_awaiting(self):
+        ctx = dict(CTX, sessions=[
+            {"id": "a", "title": "手表语音训练记录", "workspace": "作业"},
+            {"id": "b", "title": "手表语音接入记录", "workspace": "作业"},
+        ])
+        agent = VoiceAgent(api_key="bogus-key")
+        ans, follow, action = agent.reply_with_action("打开手表的会话", "", ctx)
+        self.assertIsNone(action)
+        self.assertFalse(agent._awaiting_prompt)
+        self.assertIn("你要打开哪一个", ans)
+        self.assertIn("手表语音训练记录", ans)
+        self.assertIn("手表语音接入记录", ans)
+
+    def test_open_and_send_unknown_session_has_no_action(self):
+        agent = VoiceAgent(api_key="bogus-key")
+        ans, follow, action = agent.reply_with_action(
+            "打开不存在的会话，告诉它你好", "", CTX)
+        self.assertIsNone(action)
+        self.assertFalse(agent._awaiting_prompt)
+        self.assertIn("没找到", ans)
+        self.assertNotIn("发出去", ans)
+        ans, follow, action = agent.reply_with_action(
+            "打开不存在的，告诉它你好", "", CTX)
+        self.assertIsNone(action)
+        self.assertFalse(agent._awaiting_prompt)
+        self.assertIn("没找到", ans)
+
+    def test_fast_open_session_uses_title_in_followup(self):
+        agent = VoiceAgent(api_key="bogus-key")
+        ans, follow, action = agent.reply_with_action("打开会话 测试会话", "", CTX)
+        self.assertEqual(action, {"action": "session_open", "target": "s1"})
+        self.assertTrue(follow)
+        self.assertTrue(agent._awaiting_prompt)
+        self.assertIn("《测试会话》", ans)
+        self.assertIn("要对它说什么", ans)
+        # The awaiting body accepts 跟他说/告诉她 as well as 跟它说.
+        ans, follow, action = agent.reply_with_action("跟他说 帮我看一下", "", CTX)
+        self.assertEqual(action, {"action": "prompt_current", "text": "帮我看一下"})
+
+    def test_awaiting_prompt_allows_inspecting_instead_of_sending(self):
+        agent = VoiceAgent(api_key="bogus-key")
+        seen = {}
+
+        def fake_llm(messages, tools):
+            seen["messages"] = list(messages)
+            return {"role": "assistant", "content": "这个会话在聊语音接入。"}
+
+        agent._call_llm = fake_llm
+        agent.reply_with_action("打开会话 测试会话", "", CTX)
+        self.assertTrue(agent._awaiting_prompt)
+        ans, follow, action = agent.reply_with_action(
+            "帮我看看这个会话里说了什么", "", CTX)
+        self.assertIsNone(action)
+        self.assertFalse(agent._awaiting_prompt)
+        self.assertIn("语音接入", ans)
+        self.assertIn("context.current_session.messages", seen["messages"][0]["content"])
+
+    def test_inspect_intent_opens_without_awaiting_message_body(self):
+        agent = VoiceAgent(api_key="bogus-key")
+        agent._turn_context = CTX
+        ans, follow, action = agent._finalize_action(
+            "好呀，打开《测试会话》啦，我看看最近的消息。",
+            {"action": "session_open", "target": "s1"},
+            "检查一下测试会话里说了什么", True)
+        self.assertEqual(action, {"action": "session_open", "target": "s1"})
+        self.assertTrue(follow)
+        self.assertFalse(agent._awaiting_prompt)
+        self.assertIn("我看看", ans)
 
     def test_multi_tool_actions_become_sequence(self):
         agent = VoiceAgent(api_key="bogus-key")
@@ -835,6 +997,92 @@ class SearchAndWeatherPromptTests(unittest.TestCase):
         self.assertIn("手表上显示", card["data"]["mes_example"])
         self.assertIn("不会照它操作手表", card["data"]["mes_example"])
         self.assertIn("pixel_weather", card["data"]["post_history_instructions"])
+
+
+class SessionDirectoryPromptTests(unittest.TestCase):
+    def test_prompt_has_session_directory_rules(self):
+        prompt = build_system_prompt("2026-12-30 02:00", CTX, ACTION_SPECS)
+        for phrase in ("完整会话目录", "绝不能用 session_new 代替打开已有会话",
+                       "只有用户本轮明确说", "context.current_session.messages",
+                       "多个候选就简短列出 1/2/3", "prompt_current"):
+            self.assertIn(phrase, prompt)
+        phone = build_system_prompt("2026-12-30 02:00", dict(CTX, phone_mode=True),
+                                    ACTION_SPECS)
+        self.assertIn("选会话时最多念三个候选", phone)
+        self.assertIn("不要念列表", phone)
+        card = get_persona_card()
+        self.assertIn("完整会话目录", card["data"]["system_prompt"])
+        self.assertIn("你要打开哪一个", card["data"]["mes_example"])
+        # Catalog hints keep session_new gated on an explicit request.
+        self.assertIn("仅用户明确要求新建",
+                      card["data"]["system_prompt"] + build_action_catalog(ACTION_SPECS))
+
+    def test_full_session_directory_and_current_messages_reach_prompt(self):
+        sessions = []
+        for i in range(20):
+            sessions.append({
+                "id": "s%02d" % i,
+                "title": "第%d个会话" % i,
+                "workspace": "工作区%d" % (i % 3),
+                "state": "working" if i == 15 else "idle",
+                "working": i == 15,
+                "preview": "预" * 200,
+                "updated_at": "2026-12-30T%02d:00:00+08:00" % (i % 24),
+            })
+        messages = [
+            {"role": "user" if i % 2 == 0 else "assistant",
+             "text": "第%d条消息-%s" % (i, "内容" * 150),
+             "time": "2026-12-30 03:%02d" % i}
+            for i in range(12)
+        ]
+        ctx = dict(CTX, sessions=sessions, current_session={
+            "id": "s05", "title": "第5个会话", "workspace": "工作区2",
+            "messages": messages,
+        })
+        agent = VoiceAgent(api_key="bogus-key")
+        seen = {}
+
+        def fake_llm(messages, tools):
+            seen["messages"] = list(messages)
+            return {"role": "assistant", "content": "嗯嗯，我在听呢。"}
+
+        agent._call_llm = fake_llm
+        ans, follow, act = agent.reply_with_action("你在干嘛", "", ctx)
+        self.assertIsNone(act)
+        prompt = seen["messages"][0]["content"]
+        # The full directory reaches the model (the old code cut at 6 entries).
+        self.assertIn("第15个会话", prompt)
+        self.assertIn("第19个会话", prompt)
+        self.assertIn('"id": "s15"', prompt)
+        self.assertIn("工作区0", prompt)
+        self.assertIn("2026-12-30T03:00:00", prompt)
+        # Long previews are clipped, not dropped.
+        self.assertIn("预" * 80, prompt)
+        self.assertNotIn("预" * 81, prompt)
+        # current_session carries the latest 8 messages, with clipped text.
+        self.assertIn("第11条消息-", prompt)
+        self.assertIn("第4条消息-", prompt)
+        self.assertNotIn("第3条消息-", prompt)
+        self.assertNotIn("第0条消息-", prompt)
+        self.assertIn("第4条消息-" + "内容" * 100, prompt)
+        self.assertNotIn("内容" * 150, prompt)
+        self.assertIn('"current_session"', prompt)
+        self.assertIn("第5个会话", prompt)
+
+    def test_directory_is_capped_at_sixty(self):
+        many = [{"id": "x%02d" % i, "title": "会话-%02d" % i} for i in range(70)]
+        agent = VoiceAgent(api_key="bogus-key")
+        seen = {}
+
+        def fake_llm(messages, tools):
+            seen["messages"] = list(messages)
+            return {"role": "assistant", "content": "嗯嗯。"}
+
+        agent._call_llm = fake_llm
+        agent.reply_with_action("你在干嘛", "", dict(CTX, sessions=many))
+        prompt = seen["messages"][0]["content"]
+        self.assertIn("会话-59", prompt)
+        self.assertNotIn("会话-60", prompt)
 
 
 if __name__ == "__main__":

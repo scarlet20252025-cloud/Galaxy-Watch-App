@@ -45,6 +45,20 @@ object AgentProtocol {
         }
     }
 
+    /**
+     * Full session directory for voice search / opening sessions beyond the
+     * few shown in the watch list. Returns null when the gateway does not send
+     * the field (old gateway / mock), so the store can keep its last directory.
+     */
+    fun parseSessionIndex(payload: JSONObject): List<AgentSession>? {
+        val array = payload.optJSONArray("session_index") ?: return null
+        return buildList {
+            for (i in 0 until array.length()) {
+                array.optJSONObject(i)?.let { add(sessionFromJson(it)) }
+            }
+        }
+    }
+
     fun parseApprovals(payload: JSONObject): List<ApprovalRequest> {
         val array = payload.optJSONArray("approvals") ?: return emptyList()
         return buildList {

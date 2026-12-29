@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import com.scarlet.watchagent.device.AudioSettings
 import com.scarlet.watchagent.network.AgentRuntime
 import com.scarlet.watchagent.weather.PixelWeather
 import java.io.ByteArrayOutputStream
@@ -98,6 +99,7 @@ class VoiceController(
     @Volatile private var transcriptOnly = false
     @Volatile private var phoneCall = false
     @Volatile private var phoneMuted = false
+    @Volatile private var assistantSoftwareGain = 1.0f
     // Server-side TTS playback + early command listening (echo-filtered).
     private val replyPcm = ByteArrayOutputStream()
     @Volatile private var replyPlaying = false
@@ -557,6 +559,11 @@ class VoiceController(
                 " dnd=${ctx.optBoolean("dnd")}",
         )
         Log.i(TAG, "voice context pixel_weather: ${ctx.optJSONObject("pixel_weather")?.toString() ?: "none"}")
+        runCatching {
+            val audio = AudioSettings.snapshot(app)
+            ctx.put("audio_volume", audio)
+            Log.i(TAG, "voice context audio_volume: $audio")
+        }
     }
 
     private val listener = object : WebSocketListener() {
@@ -797,6 +804,7 @@ class VoiceController(
         playbackStop = false
         replyPlaying = true
         if (audioTrack == null) startTrack()
+        applyAssistantGain(AudioSettings.assistantGainPct(context))
         try {
             audioTrack?.play()
         } catch (e: Exception) {
@@ -817,7 +825,7 @@ class VoiceController(
                         var off = 0
                         while (off < chunk.size && !playbackStop) {
                             val n = minOf(1600, chunk.size - off)
-                            track?.write(chunk, off, n)
+                            writePcmScaled(track, chunk, off, n)
                             off += n
                         }
                         streamBytesWritten += chunk.size
@@ -964,6 +972,7 @@ class VoiceController(
     private fun startPlayback(pcm: ByteArray, env: FloatArray) {
         stopReplyPlayback()
         if (audioTrack == null) startTrack()
+        applyAssistantGain(AudioSettings.assistantGainPct(context))
         replyEnvelope = env
         replyPlaying = true
         playbackStop = false
@@ -978,7 +987,7 @@ class VoiceController(
             try {
                 while (off < pcm.size && !playbackStop) {
                     val n = minOf(1600, pcm.size - off)
-                    track?.write(pcm, off, n)
+                    writePcmScaled(track, pcm, off, n)
                     off += n
                 }
                 val totalFrames = pcm.size / 2
@@ -1490,6 +1499,40 @@ class VoiceController(
         )
     }
 
+    /**
+     * Live-apply the in-app voice-assistant gain (0..100) to the TTS AudioTrack.
+     * 70 % is the 1.0x baseline; below it quietens, above it boosts. STREAM_ASSISTANT
+     * is not user-mutable on this watch, so we scale PCM samples ourselves.
+     */
+    fun applyAssistantGain(pct: Int) {
+        val linear = (pct.coerceIn(0, 100) / AudioSettings.ASSISTANT_REFERENCE_PCT).coerceIn(0f, 1.5f)
+        assistantSoftwareGain = linear
+        Log.i(TAG, "assistant gain applied pct=$pct linear=$linear hasTrack=${audioTrack != null}")
+    }
+
+    /** Write one PCM slice with the current assistant PCM gain (no-op fast path at 1.0x). */
+    private fun writePcmScaled(track: AudioTrack?, src: ByteArray, off: Int, len: Int) {
+        if (track == null || len <= 0) return
+        val gain = assistantSoftwareGain
+        if (gain in 0.995f..1.005f) {
+            track.write(src, off, len)
+            return
+        }
+        val out = ByteArray(len)
+        if (gain > 0f) {
+            var i = 0
+            while (i + 1 < len) {
+                val sample = ((src[off + i + 1].toInt() shl 8) or (src[off + i].toInt() and 0xff)).toShort().toInt()
+                val scaled = (sample * gain).toInt().coerceIn(-32768, 32767)
+                out[i] = (scaled and 0xff).toByte()
+                out[i + 1] = ((scaled shr 8) and 0xff).toByte()
+                i += 2
+            }
+            if ((len and 1) == 1) out[len - 1] = src[off + len - 1]
+        }
+        track.write(out, 0, len)
+    }
+
     private fun startTrack() {
         val minBuf = AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val track = AudioTrack.Builder()
@@ -1512,7 +1555,10 @@ class VoiceController(
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         audioTrack = track
-        Log.i(TAG, "AudioTrack ready: usage=${track.audioAttributes.usage} contentType=${track.audioAttributes.contentType} stream=${track.audioAttributes}")
+        val gainPct = AudioSettings.assistantGainPct(context)
+        assistantSoftwareGain = AudioSettings.assistantLinearGain(context)
+        runCatching { track.setVolume(1f) }
+        Log.i(TAG, "AudioTrack ready: usage=${track.audioAttributes.usage} contentType=${track.audioAttributes.contentType} stream=${track.audioAttributes} assistantGain=$gainPct% linear=$assistantSoftwareGain")
         try {
             track.play()
         } catch (e: Exception) {

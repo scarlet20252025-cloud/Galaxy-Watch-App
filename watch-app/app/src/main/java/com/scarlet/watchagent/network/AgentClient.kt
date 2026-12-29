@@ -230,6 +230,7 @@ class AgentClient(
                     AgentProtocol.parseApprovals(envelope.payload),
                     AgentProtocol.parseMessages(envelope.payload),
                     capabilities,
+                    AgentProtocol.parseSessionIndex(envelope.payload),
                 )
                 store.logDiagnostic(
                     "snapshot seq=${envelope.seq} sessions=${store.sessions.size} " +

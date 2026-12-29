@@ -282,6 +282,14 @@ class DshBridge:
         # `blank` check; keep them visible until their first message so voice
         # commands like "新建会话" can navigate straight into the new session.
         self._created_sessions = []
+        # Full relay session directory for watch-side voice search and session
+        # guidance: non-subagent, non-blank rows in relay order (up to 60).
+        # Refreshed on every poll; independent from the session_limit watch list.
+        self.session_index = []
+        # Sessions explicitly opened from the watch (e.g. picked from the full
+        # directory via voice search) but outside select_sessions_with_workspaces.
+        # Appended to the poll selection until evicted (5 most recent).
+        self._focus_sessions = []
         # sid -> (session-row change key, full /api/session detail). SSE events
         # only change one session; without this cache every event re-fetched
         # details for all 8 visible sessions via the relay.
@@ -473,6 +481,24 @@ class DshBridge:
             "before_seq": int(detail.get("beforeSeq") or 0),
         }
 
+    def ensure_session_visible(self, sid):
+        """Keep an explicitly opened DSH session in the next poll's selection.
+
+        The watch list only shows `session_limit` selected sessions, but voice
+        search can address any session in the full directory. The focused id is
+        appended to the selection (its details and messages are built like any
+        other visible session) until it falls out of the 5-most-recent focus list.
+        """
+        sid = str(sid or "").strip()
+        if not sid:
+            return False
+        if sid not in self._focus_sessions:
+            self._focus_sessions.append(sid)
+            if len(self._focus_sessions) > 5:
+                del self._focus_sessions[:-5]
+        self.log("DSH focus session:", sid, "(focus=%d)" % len(self._focus_sessions))
+        return True
+
     def _poll_once(self):
         sessions_raw = self.client.get_sessions()
         raw_list = sessions_raw.get("sessions") or []
@@ -495,6 +521,18 @@ class DshBridge:
         self._created_sessions = keep_created[:5]
         created_ids = set(self._created_sessions)
         selected = select_sessions_with_workspaces(raw_list, created_blank, created_ids, self.session_limit)
+        # Focused sessions ride along after the normal selection: each id at
+        # most once, keeping the raw row's state/project/cwd/updatedAt fields.
+        if self._focus_sessions:
+            selected_ids_now = {str(s.get("id") or "") for s in selected}
+            for fsid in list(self._focus_sessions):
+                if fsid in selected_ids_now:
+                    continue
+                row = by_id.get(fsid)
+                if row is None:
+                    continue
+                selected.append(row)
+                selected_ids_now.add(fsid)
         sids = [s["id"] for s in selected]
 
         details = {}
@@ -561,6 +599,29 @@ class DshBridge:
                 "requested_at": at,
             })
             pending_by_session[sid] = pending_by_session.get(sid, 0) + 1
+
+        # Complete session directory (max 60) for watch-side voice search and
+        # session guidance. Uses the same title/workspace/state/updated_at rules
+        # as the visible sessions, keeps the relay's original order, and skips
+        # subagent/blank rows. The watch UI list still uses `sessions` below.
+        session_index = []
+        for s in raw_list:
+            sid = str(s.get("id") or "")
+            if not sid or s.get("subagent") or s.get("blank"):
+                continue
+            if len(session_index) >= 60:
+                break
+            pending = pending_by_session.get(sid, 0)
+            running = bool(s.get("running"))
+            index_ws = getattr(self, "_created_workspace", {}).get(sid, "")
+            session_index.append({
+                "id": sid,
+                "title": str(s.get("title") or "未命名会话")[:80],
+                "workspace": str(s.get("project") or s.get("cwd") or index_ws or ""),
+                "state": "waiting_approval" if pending else ("working" if running else "idle"),
+                "updated_at": _fmt_time(s.get("updatedAt")),
+            })
+        self.session_index = session_index
 
         sessions = []
         messages = []
@@ -649,11 +710,18 @@ class DshBridge:
                 "steps": turn_steps,
             })
 
-        new_key = json.dumps([sessions, approvals, messages], ensure_ascii=False, sort_keys=True)
+        # session_index is part of the change key so a directory-only change
+        # (e.g. an older session renamed outside the visible 8) reaches the
+        # watch as a snapshot instead of waiting for a visible session to change.
+        new_key = json.dumps([sessions, approvals, messages, session_index], ensure_ascii=False, sort_keys=True)
+        payload = {"sessions": sessions, "approvals": approvals, "messages": messages,
+                   "session_index": session_index}
         if new_key != self.last_key:
             self.last_key = new_key
-            return {"sessions": sessions, "approvals": approvals, "messages": messages, "changed": True}
-        return {"sessions": sessions, "approvals": approvals, "messages": messages, "changed": False}
+            payload["changed"] = True
+            return payload
+        payload["changed"] = False
+        return payload
 
     def refresh_once(self, broadcast=True):
         state = self._poll_once()

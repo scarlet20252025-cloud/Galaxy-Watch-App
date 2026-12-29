@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.NotificationManager
 import android.bluetooth.BluetoothManager
 import android.net.wifi.WifiManager
+import com.scarlet.watchagent.device.AudioSettings
 import com.scarlet.watchagent.device.DeviceController
 import com.scarlet.watchagent.weather.PixelWeather
 import android.content.ClipData
@@ -174,6 +175,51 @@ private fun stateColor(state: RunState): Color = when (state) {
     RunState.OFFLINE -> TextMuted
 }
 
+private fun normalizeSessionText(raw: String): String {
+    var x = raw.lowercase()
+    x = x.replace(Regex("的?(?:那一个|那一个|那个|这一个|这个)"), "")
+    x = x.replace(Regex("会话|对话|聊天"), "")
+    x = x.filter { it.isLetterOrDigit() }
+    return x.removePrefix("的").removeSuffix("的")
+}
+
+private fun sessionSimilarity(a: String, b: String): Double {
+    if (a.isEmpty() || b.isEmpty()) return 0.0
+    if (a == b) return 1.0
+    val ca = a.toSet()
+    val cb = b.toSet()
+    val union = ca.union(cb).size
+    val jaccard = if (union == 0) 0.0 else ca.intersect(cb).size.toDouble() / union
+    fun bigrams(x: String): Set<String> =
+        if (x.length < 2) setOf(x) else x.windowed(2).toSet()
+    val ba = bigrams(a)
+    val bb = bigrams(b)
+    val dice = if (ba.isEmpty() || bb.isEmpty()) 0.0 else 2.0 * ba.intersect(bb).size / (ba.size + bb.size)
+    val boost = if (a.contains(b) || b.contains(a)) 0.25 else 0.0
+    return (0.5 * jaccard + 0.5 * dice + boost).coerceIn(0.0, 1.0)
+}
+
+/** Resolve a spoken session title/id to one session. Ambiguous or weak matches return null. */
+private fun resolveSessionTarget(target: String, directory: List<AgentSession>): AgentSession? {
+    val raw = target.trim()
+    if (raw.isEmpty() || directory.isEmpty()) return null
+    directory.firstOrNull { it.id == raw }?.let { return it }
+    val q = normalizeSessionText(raw)
+    if (q.isEmpty()) return null
+    directory.firstOrNull { normalizeSessionText(it.title) == q }?.let { return it }
+    val contains = directory.filter {
+        val nt = normalizeSessionText(it.title)
+        nt.isNotEmpty() && (nt.contains(q) || q.contains(nt))
+    }
+    if (contains.size == 1) return contains.first()
+    if (contains.size > 1) return null
+    val scored = directory.map { it to sessionSimilarity(q, normalizeSessionText(it.title)) }
+        .sortedByDescending { it.second }
+    if (scored.isEmpty() || scored[0].second < 0.52) return null
+    if (scored.size > 1 && scored[0].second - scored[1].second < 0.08) return null
+    return scored[0].first
+}
+
 @Composable
 fun AgentApp() {
     val context = LocalContext.current
@@ -289,6 +335,23 @@ fun AgentApp() {
             ?.let { lastWorkspace = it }
     }
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+    var pendingOpenSessionId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(pendingOpenSessionId, sessions.map { it.id }) {
+        val pending = pendingOpenSessionId ?: return@LaunchedEffect
+        if (sessions.any { it.id == pending }) {
+            currentSessionId = pending
+            screen = Screen.SessionDetail(pending)
+            pendingOpenSessionId = null
+        }
+    }
+    LaunchedEffect(pendingOpenSessionId) {
+        val pending = pendingOpenSessionId ?: return@LaunchedEffect
+        delay(8000)
+        if (pendingOpenSessionId == pending) {
+            pendingOpenSessionId = null
+            Toast.makeText(context, "会话打开超时，请再试一次", Toast.LENGTH_SHORT).show()
+        }
+    }
     LaunchedEffect(phoneMode) {
         if (phoneMode) screen = Screen.Home
     }
@@ -335,12 +398,16 @@ fun AgentApp() {
                 Screen.Diagnostics -> "diagnostics"
                 Screen.Approvals, is Screen.ApprovalDetail -> "approvals"
             }
+            val directory = store.directorySessions()
             val listed = JSONArray()
-            sessions.take(10).forEach { s ->
+            directory.take(60).forEach { s ->
                 listed.put(
                     JSONObject().put("id", s.id).put("title", s.title)
+                        .put("workspace", s.workspace)
                         .put("state", s.state.name.lowercase())
                         .put("working", s.state == RunState.WORKING || s.state == RunState.WAITING_APPROVAL)
+                        .put("preview", s.preview.take(140))
+                        .put("updated_at", s.updatedAt)
                 )
             }
             val modelArr = JSONArray()
@@ -385,7 +452,28 @@ fun AgentApp() {
                         .put("session_title", sessions.firstOrNull { it.id == ap.sessionId }?.title ?: "")
                 )
             }
-            val curTitle = sessions.firstOrNull { it.id == currentSessionId }?.title ?: ""
+            val currentEntry = directory.firstOrNull { it.id == currentSessionId }
+            val curTitle = currentEntry?.title ?: ""
+            val currentSessionObj = JSONObject()
+                .put("id", currentSessionId)
+                .put("title", curTitle)
+                .put("workspace", currentEntry?.workspace ?: "")
+            val currentMsgs = JSONArray()
+            if (currentSessionId.isNotBlank()) {
+                store.messagesFor(currentSessionId).takeLast(8).forEach { m ->
+                    val role = when (m.role) {
+                        MessageRole.USER -> "user"
+                        MessageRole.AGENT -> "assistant"
+                        else -> "system"
+                    }
+                    currentMsgs.put(
+                        JSONObject().put("role", role)
+                            .put("text", MarkdownFormat.toPreview(m.text).take(260))
+                            .put("time", m.time)
+                    )
+                }
+            }
+            currentSessionObj.put("messages", currentMsgs)
             // Pixel Weather's synced snapshot (read-only provider). Omitted when
             // unavailable so a missing provider never breaks context building.
             val pixelWeather = PixelWeather.read(context)
@@ -393,7 +481,7 @@ fun AgentApp() {
                 .put("screen", screenName)
                 .put("session_id", currentSessionId)
                 .put("session_title", curTitle)
-                .put("workspace", sessions.firstOrNull { it.id == currentSessionId }?.workspace ?: lastWorkspace)
+                .put("workspace", currentEntry?.workspace ?: lastWorkspace)
                 .put("connected", store.connection == ConnectionState.CONNECTED)
                 .put("connection", store.connection.name.lowercase())
                 .put("pending_approvals", approvals.size)
@@ -410,9 +498,12 @@ fun AgentApp() {
                 .put("overlay", overlayAllowed)
                 .put("approvals", approvalArr)
                 .put("sessions", listed)
+                .put("current_session", currentSessionObj)
                 .put("models", modelArr)
             if (pixelWeather != null) ctx.put("pixel_weather", pixelWeather)
+            runCatching { ctx.put("audio_volume", AudioSettings.snapshot(context)) }
             Log.i("WatchAgent", "voice context pixel_weather: ${pixelWeather?.toString() ?: "none"}")
+            Log.i("WatchAgent", "voice context sessions=${listed.length()} current=${currentSessionId.take(12)} current_msgs=${currentMsgs.length()} directory=${directory.size}")
             ctx
         }
     }
@@ -450,11 +541,21 @@ fun AgentApp() {
 
     // Execute real watch/DSH actions returned by the voice assistant.
     LaunchedEffect(Unit) {
+        var skipNextPrompt = false
         VoiceRuntime.actions.collect { a ->
             val act = a.optString("action")
             // Device/system actions were already executed by DeviceController
             // from VoiceRuntime (works even when this screen is not composed).
             if (DeviceController.handles(act)) return@collect
+            // Only adjacent open->prompt sequence steps are linked. Any other UI
+            // action resets a stale failure flag so a later standalone prompt is
+            // not swallowed.
+            if (act != "session_open" && act != "prompt_current") skipNextPrompt = false
+            if (act == "prompt_current" && skipNextPrompt) {
+                skipNextPrompt = false
+                Log.w("WatchAgent", "prompt_current skipped: preceding session_open failed")
+                return@collect
+            }
             when (act) {
                 "navigate" -> {
                     when (a.optString("target")) {
@@ -475,13 +576,26 @@ fun AgentApp() {
                 }
                 "session_open" -> {
                     val q = a.optString("target").trim()
-                    val hit = sessions.firstOrNull { it.id == q }
-                        ?: sessions.firstOrNull { it.title.contains(q, ignoreCase = true) }
-                        ?: sessions.firstOrNull { q.isNotBlank() && q.contains(it.title, ignoreCase = true) }
+                    val hit = resolveSessionTarget(q, store.directorySessions())
                     if (hit != null) {
+                        skipNextPrompt = false
                         if (hit.workspace.isNotBlank()) lastWorkspace = hit.workspace
                         currentSessionId = hit.id
-                        screen = Screen.SessionDetail(hit.id)
+                        if (sessions.any { it.id == hit.id }) {
+                            screen = Screen.SessionDetail(hit.id)
+                            pendingOpenSessionId = null
+                        } else {
+                            // Session lives outside the 8-item watch list: ask the
+                            // gateway to make it visible/hydrate it, then navigate.
+                            pendingOpenSessionId = hit.id
+                            client.watchSession(hit.id)
+                        }
+                    } else {
+                        // Never fall back to an arbitrary/current session on a failed
+                        // open: skip the following prompt_current of the same sequence.
+                        skipNextPrompt = true
+                        Log.w("WatchAgent", "session_open not resolved: '$q' (directory=${store.sessionIndex.size})")
+                        Toast.makeText(context, "没找到会话：$q", Toast.LENGTH_SHORT).show()
                     }
                 }
                 "session_current" -> {
@@ -619,17 +733,32 @@ fun AgentApp() {
                     }
                 }
                 "prompt_current" -> {
+                    skipNextPrompt = false
                     val text = a.optString("text").trim()
                     if (text.isNotBlank()) {
-                        val id = currentSessionId.ifBlank { sessions.firstOrNull()?.id ?: "" }
-                        if (id.isNotBlank() && store.connection == ConnectionState.CONNECTED) {
+                        // Never fall back to sessions.firstOrNull(): if no session was
+                        // explicitly opened/current, refuse instead of sending into a
+                        // random (often newly-created) conversation.
+                        val id = currentSessionId
+                        if (id.isBlank()) {
+                            Log.w("WatchAgent", "prompt_current blocked: no current session")
+                            Toast.makeText(context, "请先打开要发送的会话", Toast.LENGTH_SHORT).show()
+                            return@collect
+                        }
+                        if (store.connection == ConnectionState.CONNECTED) {
                             val msgId = client.sendPrompt(id, text)
                             if (msgId.isNotBlank()) {
                                 store.addLocalMessage(msgId, id, text)
-                                sessions.firstOrNull { it.id == id }?.workspace?.takeIf { it.isNotBlank() }
-                                    ?.let { lastWorkspace = it }
+                                val listedHit = sessions.firstOrNull { it.id == id }
+                                val entry = listedHit ?: store.directorySessions().firstOrNull { it.id == id }
+                                entry?.workspace?.takeIf { it.isNotBlank() }?.let { lastWorkspace = it }
                                 currentSessionId = id
-                                screen = Screen.SessionDetail(id)
+                                if (listedHit != null) {
+                                    screen = Screen.SessionDetail(id)
+                                } else {
+                                    pendingOpenSessionId = id
+                                    client.watchSession(id)
+                                }
                                 composerSendTick += 1
                             }
                         }

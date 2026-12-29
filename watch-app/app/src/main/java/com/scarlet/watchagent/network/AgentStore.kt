@@ -36,6 +36,8 @@ private const val LOCAL_ECHO_TTL_MS = 15 * 60 * 1000L
 
 class AgentStore(useMockInitially: Boolean = true) {
     val sessions = mutableStateListOf<AgentSession>()
+    /** All DSH sessions known to the gateway (voice directory; not shown in the list). */
+    val sessionIndex = mutableStateListOf<AgentSession>()
     val approvals = mutableStateListOf<ApprovalRequest>()
     val messages = mutableStateListOf<ChatMessage>()
 
@@ -198,6 +200,7 @@ class AgentStore(useMockInitially: Boolean = true) {
         newApprovals: List<ApprovalRequest>,
         newMessages: List<ChatMessage> = emptyList(),
         newCapabilities: AgentCapabilities = capabilities,
+        newSessionIndex: List<AgentSession>? = null,
     ) {
         if (newCapabilities.actions.isNotEmpty() || newCapabilities.backend.isNotBlank()) {
             capabilities = newCapabilities
@@ -226,6 +229,10 @@ class AgentStore(useMockInitially: Boolean = true) {
         sessions.addAll(newSessions.map { s ->
             historyCursor[s.id]?.let { (more, cursor) -> s.copy(hasMore = more, beforeSeq = cursor) } ?: s
         })
+        if (newSessionIndex != null) {
+            sessionIndex.clear()
+            sessionIndex.addAll(newSessionIndex)
+        }
         approvals.clear()
         approvals.addAll(newApprovals)
         messages.clear()
@@ -346,6 +353,14 @@ class AgentStore(useMockInitially: Boolean = true) {
             ),
         )
         notifyLocalEchoesChanged()
+    }
+
+    /** Merged full directory: gateway directory first, live list entries override by id. */
+    fun directorySessions(): List<AgentSession> {
+        val byId = LinkedHashMap<String, AgentSession>()
+        for (s in sessionIndex) byId[s.id] = s
+        for (s in sessions) byId[s.id] = s
+        return byId.values.toList()
     }
 
     fun messagesFor(sessionId: String): List<ChatMessage> = messages.filter { it.sessionId == sessionId }

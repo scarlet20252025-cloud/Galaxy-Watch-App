@@ -31,6 +31,7 @@ import urllib.request
 from voice_actions import (
     parse_fast_command, ALLOWED_ACTIONS, ACTION_SPECS,
     validate_watch_action, needs_confirmation, normalize, _perm_denied,
+    _is_session_guidance_reply,
 )
 from watch_persona import (
     AFFIRM_WORDS, CANCEL_WORDS, build_system_prompt, get_persona_card,
@@ -54,7 +55,49 @@ _WEATHER_CODES = {
     95: "雷阵雨", 96: "雷阵雨伴冰雹", 99: "强雷阵雨伴冰雹",
 }
 
-_SYSTEM_PROMPT = """你是手表上的语音助手，也是这块手表和 DSH 会话的语音控制器。请用自然、口语化的简体中文回答，尽量简短（通常 1-3 句，不超过 80 字），不要使用 Markdown、列表、标题或表情符号；数字和单位用口语读法。需要实时天气或准确日期/时间时可调用工具。不要声称自己是 DSH。你不仅会聊天，还能通过 watch_action 工具真正操作手表：navigate（target=home/settings/approvals）、session_open（target=会话标题或关键词）、session_current、session_new（target=工作区名，可选）、session_cancel、session_settings、session_rename（text=新标题）、session_effort（target=off/low/medium/high/xhigh/max/ultra）、session_model（target=模型 id 或名称，provider 可选；可用模型见 context.models）、session_search（target=会话标题/关键词，空字符串表示清除筛选）、session_pin、session_unpin、session_archive、session_unarchive、approval_allow、approval_deny、wakeword_on、wakeword_off、volume_up、volume_down、volume_set（target=0到100）、prompt_current（text=要发到当前会话的内容）、voice_close；navigate 的 target 还可以是 back。用户表达操作意图时要主动直接调用 watch_action，并简短确认；看到状态中有待审批或运行中任务时主动提醒；信息不足可调用 request_follow_up。不要编造未提供的会话、审批或电量信息。"""
+_SYSTEM_PROMPT = """你是手表上的语音助手，也是这块手表和 DSH 会话的语音控制器。请用自然、口语化的简体中文回答，尽量简短（通常 1-3 句，不超过 80 字），不要使用 Markdown、列表、标题或表情符号；数字和单位用口语读法。需要实时天气或准确日期/时间时可调用工具。不要声称自己是 DSH。你不仅会聊天，还能通过 watch_action 工具真正操作手表：navigate（target=home/settings/approvals）、session_open（target=context.sessions 里的精确会话 id；打开已有会话一律用它，绝不能用 session_new 代替）、session_current、session_new（target=工作区名，可选；仅用户明确要求新建/新开/创建会话时）、session_cancel、session_settings、session_rename（text=新标题）、session_effort（target=off/low/medium/high/xhigh/max/ultra）、session_model（target=模型 id 或名称，provider 可选；可用模型见 context.models）、session_search（target=会话标题/关键词，空字符串表示清除筛选）、session_pin、session_unpin、session_archive、session_unarchive、approval_allow、approval_deny、wakeword_on、wakeword_off、volume_up、volume_down、volume_set（target=0到100，stream=assistant/media/system/ring/notification/alarm/voice_call，不写默认 assistant；assistant 含“说话大声/小声”）、prompt_current（text=要发到已打开的当前会话的内容；目标没打开先 session_open）、voice_close；navigate 的 target 还可以是 back。用户表达操作意图时要主动直接调用 watch_action，并简短确认；看到状态中有待审批或运行中任务时主动提醒；信息不足可调用 request_follow_up。不要编造未提供的会话、审批、电量或音量信息；各音量当前百分比见 context.audio_volume，用户说把某音量调到 N% 时用 volume_set(target=N, stream=对应通道)。context.sessions 是完整会话目录；当前会话最近消息在 context.current_session.messages，不要编造。"""
+
+# Only an explicit "create a new session" request in the user's own words may
+# reach session_new; the LLM kept inventing new conversations when a title did
+# not match, which sent messages to an empty session instead of the target.
+_NEW_SESSION_HINT_RE = re.compile(
+    r"(?:新建|新开|新创建|创建|另开(?:一个|个)?|另建(?:一个|个)?|"
+    r"开个(?:新)?|开一个(?:新)?|建个(?:新)?|建一个(?:新)?|"
+    r"新会话|新对话|新的?会话|新的?对话)")
+
+
+def _explicit_new_session_intent(text: str) -> bool:
+    """True only when the user's own utterance asks to create a new session."""
+    t = normalize(text or "")
+    if not t or not re.search(r"(?:会话|对话)", t):
+        return False
+    return _NEW_SESSION_HINT_RE.search(t) is not None
+
+
+# After opening a session the mic stays open for the message body.  A request
+# to inspect/summarize the session must not be sent as that body; it falls
+# through to the LLM, which can read context.current_session.messages.
+_SESSION_INSPECT_RE = re.compile(
+    r"^(?:帮我|给我)?(?:看看|查看|检查|看下|看一下|读一下|读读|总结|总结一下|概括|梳理|回顾|说说|讲一下)"
+    r".{0,12}(?:会话|对话|聊天|消息|记录|内容|说了什么|聊了什么|干了什么|进展|历史|上面|里面|最近)"
+    r"|^(?:帮我|给我)?(?:总结|概括|梳理|回顾|检查|查看|读一下)(?:一下|下)?(?:吧|啊|呀)?$"
+    r"|^(?:它|这个会话|这个对话|里面|会话里|对话里).{0,6}(?:说了什么|聊了什么|有什么|内容|消息|记录)")
+
+
+def _looks_like_session_inspect(text: str) -> bool:
+    """True for "看看/检查/总结这个会话" style requests.  NOTE: a plain
+    "帮我看看今天改了什么" is message text, not an inspect request."""
+    return _SESSION_INSPECT_RE.search(normalize(text or "")) is not None
+
+
+# "打开 X 会话，看看内容" — an inspect request that happens to use 打开.
+_SESSION_OPEN_INSPECT_TEXT_RE = re.compile(
+    r"^(?:打开|进入|切换到|切到)(?:一下)?(?:会话|对话)?.{0,40}?"
+    r"(?:看看|看下|看一下|查看|检查|读一下|读读|总结|概括|梳理|回顾|说说|讲一下|说了什么|聊了什么)")
+
+
+def _looks_like_open_inspect(text: str) -> bool:
+    return _SESSION_OPEN_INSPECT_TEXT_RE.search(normalize(text or "")) is not None
 
 
 def load_api_key(credentials_path: str | None = None, key_name: str = DEFAULT_KEY_NAME,
@@ -231,7 +274,7 @@ class VoiceAgent:
                 "type": "function",
                 "function": {
                     "name": "watch_action",
-                    "description": "在手表上执行真实且已获准的操作：WatchAgent 页面/会话/审批、打开应用或系统设置页、媒体与音量、亮度、勿扰、手电筒、闹钟/计时器、重连等。只在用户本轮亲口提出操作意图时调用；审批允许/拒绝必须用户本轮明确说出对应词。只可选枚举中的动作。",
+                    "description": "在手表上执行真实且已获准的操作：WatchAgent 页面/会话/审批、打开应用或系统设置页、媒体与音量、亮度、勿扰、手电筒、闹钟/计时器、重连等。只在用户本轮亲口提出操作意图时调用；审批允许/拒绝必须用户本轮明确说出对应词。只可选枚举中的动作。会话规则：先从 context.sessions 完整目录按标题/工作区/关键词找已有会话，session_open 的 target 优先用目录里的精确 id；多个候选就列 1/2/3 问用户，找不到就如实说没找到并请补充关键词，绝不能调用 session_new 代替打开已有会话；只有用户本轮明确说“新建/新开/创建会话”才可用 session_new；prompt_current 只发给已打开（或本轮已 session_open）的会话，目标没打开就先打开。",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -240,9 +283,9 @@ class VoiceAgent:
                                 "enum": sorted(ALLOWED_ACTIONS),
                                 "description": "要执行的操作；含义与参数提示见系统提示中的可用动作列表",
                             },
-                            "target": {"type": "string", "description": "动作目标：如 navigate 的 home/settings/approvals/diagnostics；session_open 的标题或 id；open_app 的应用名；open_system_settings 的 wifi/bluetooth/...；media_control 的 play/pause/next/previous/stop；volume_set/brightness_set 的 0-100；alarm_set 的 HH:MM；timer_set 的秒数"},
-                            "text": {"type": "string", "description": "prompt_current 要发送的消息、session_rename 的新标题、alarm/timer 的标签等"},
-                            "stream": {"type": "string", "description": "仅音量动作可选：assistant（默认语音回复）、media（媒体）、alarm（闹钟）", "enum": ["assistant", "media", "alarm"]},
+                            "target": {"type": "string", "description": "动作目标：如 navigate 的 home/settings/approvals/diagnostics；session_open 的会话 id（优先用 context.sessions 里的精确 id，其次是标题关键词）；open_app 的应用名；open_system_settings 的 wifi/bluetooth/...；media_control 的 play/pause/next/previous/stop；volume_set/brightness_set 的 0-100；alarm_set 的 HH:MM；timer_set 的秒数"},
+                            "text": {"type": "string", "description": "prompt_current 要发送的消息（目标会话需已打开或本轮先 session_open）、session_rename 的新标题、alarm/timer 的标签等"},
+                            "stream": {"type": "string", "description": "仅音量动作可选：assistant（语音助手播报，应用内增益，含“说话大声/小声”）、media（媒体）、system（系统）、ring（铃声）、notification（通知）、alarm（闹钟）、voice_call（通话）；不写默认 assistant", "enum": ["assistant", "media", "system", "ring", "notification", "alarm", "voice_call"]},
                         },
                         "required": ["action"],
                     },
@@ -600,6 +643,18 @@ class VoiceAgent:
                 act["target"] = body
                 act.pop("text", None)
                 target = body
+            if action == "session_new" and not _explicit_new_session_intent(self._current_text):
+                return ("用户没有要求新建会话；要打开已有会话请用 session_open(target=对应 id)；"
+                        "找不到就如实告诉用户没找到并请其补充标题或关键词，不要新建。"
+                        "只有用户本轮明确说“新建/新开/创建会话”时才可用 session_new。")
+            if action == "prompt_current":
+                opened_this_turn = any(
+                    isinstance(a, dict) and a.get("action") == "session_open"
+                    for a in self._pending_actions)
+                if not str(self._turn_context.get("session_id") or "").strip() and not opened_this_turn:
+                    return ("当前还没有打开任何会话，不能直接向当前会话发送消息。"
+                            "请先调用 session_open(target=context.sessions 里对应会话的精确 id) 打开目标会话，"
+                            "下一轮再发；或先问清楚要发到哪个会话；找不到就如实说没找到，不要新建会话。")
             if action in ("approval_allow", "approval_deny") and int(self._turn_context.get("pending_approvals") or 0) <= 0:
                 return "当前没有待审批的事项，不需要调用允许或拒绝。"
             checked, err = validate_watch_action(act, self._current_text)
@@ -886,6 +941,25 @@ class VoiceAgent:
             return acts[0]
         return {"action": "sequence", "steps": acts[:6]}
 
+    def _session_title_for(self, target) -> str:
+        """Look up a session title in the turn context (for spoken confirmations)."""
+        target = str(target or "").strip()
+        if not target:
+            return ""
+        ctx = self._turn_context if isinstance(self._turn_context, dict) else {}
+        sessions = ctx.get("sessions")
+        if isinstance(sessions, list):
+            for s in sessions:
+                if isinstance(s, dict) and str(s.get("id") or "").strip() == target:
+                    return str(s.get("title") or "")
+            for s in sessions:
+                if isinstance(s, dict) and str(s.get("title") or "").strip() == target:
+                    return target
+        current = ctx.get("current_session")
+        if isinstance(current, dict) and str(current.get("id") or "").strip() == target:
+            return str(current.get("title") or "")
+        return ""
+
     def _finalize_action(self, answer: str, action, user_text: str, follow_up: bool = False):
         """Apply allowlist validation, confirmation and follow-up gates."""
         if action is None:
@@ -898,9 +972,20 @@ class VoiceAgent:
         if checked.get("action") == "session_open":
             # Keep the mic open after opening a session so the user can speak the
             # prompt they want to send without waking the assistant again.
-            self._awaiting_prompt = True
             self._pending_action = None
             self._pending_actions = []
+            if _looks_like_session_inspect(user_text) or _looks_like_open_inspect(user_text):
+                # The user asked to look inside the session, not to send it a
+                # message: keep the model's wording and read the refreshed
+                # context.current_session.messages on the follow-up turn.
+                self._awaiting_prompt = False
+                return answer, True, checked
+            self._awaiting_prompt = True
+            title = self._session_title_for(checked.get("target"))
+            if title:
+                if len(title) > 14:
+                    title = title[:13] + "…"
+                return "好呀，打开《%s》啦。要对它说什么？" % title, True, checked
             return "好呀，打开啦。要对它说什么？", True, checked
         if needs_confirmation(checked):
             self._pending_confirmation = checked
@@ -965,27 +1050,40 @@ class VoiceAgent:
             # If the user clearly issued another watch command instead of the
             # mental "what to say" text, honour the command. Search/typing-like
             # utterances are still sent as the prompt text.
-            parsed_next = parse_fast_command(text, self._turn_context)
-            if parsed_next is not None:
-                p_answer, p_action = parsed_next
-                if p_action is not None and p_action.get("action") not in ("prompt_current", "session_search"):
-                    p_answer, p_follow, p_action = self._finalize_action(p_answer, p_action, text, False)
-                    self.history.append({"role": "user", "content": text})
-                    self.history.append({"role": "assistant", "content": p_answer})
-                    self._trim_history()
-                    return p_answer, p_follow, p_action
-            body = re.sub(r"^(?:跟它说|对它说|告诉它|给它说|说)[，,:：\s]*", "", text.strip()).strip()
-            if not body:
-                return "好呀，那先不发了。", False, None
-            action, err = validate_watch_action({"action": "prompt_current", "text": body}, text)
-            if action is None:
-                return "这句发不出去呀：%s" % (err or "内容不对。"), False, None
-            return "好，发过去啦。", False, action
+            if not _looks_like_session_inspect(text):
+                parsed_next = parse_fast_command(text, self._turn_context)
+                if parsed_next is not None:
+                    p_answer, p_action = parsed_next
+                    if p_action is not None and p_action.get("action") not in ("prompt_current", "session_search"):
+                        p_answer, p_follow, p_action = self._finalize_action(p_answer, p_action, text, False)
+                        self.history.append({"role": "user", "content": text})
+                        self.history.append({"role": "assistant", "content": p_answer})
+                        self._trim_history()
+                        return p_answer, p_follow, p_action
+                    if p_action is None and _is_session_guidance_reply(p_answer or ""):
+                        # "打开X会话" that resolved to a candidate question must be
+                        # answered, not sent verbatim as the message body.
+                        self.history.append({"role": "user", "content": text})
+                        self.history.append({"role": "assistant", "content": p_answer})
+                        self._trim_history()
+                        return p_answer, True, None
+                body = re.sub(
+                    r"^(?:(?:跟|对|向|和|给)(?:它|他|她|ta)(?:说|讲)?|告诉(?:它|他|她|ta)|通知(?:它|他|她|ta)|说)[，,:：\s]*",
+                    "", text.strip(), flags=re.I).strip()
+                if not body:
+                    return "好呀，那先不发了。", False, None
+                action, err = validate_watch_action({"action": "prompt_current", "text": body}, text)
+                if action is None:
+                    return "这句发不出去呀：%s" % (err or "内容不对。"), False, None
+                return "好，发过去啦。", False, action
         fast = parse_fast_command(text, self._turn_context)
         if fast is not None:
             answer, action = fast
             self._pending_actions = []
-            answer, _follow, action = self._finalize_action(answer, action, text, False)
+            # Candidate / not-found questions keep the mic open like any other
+            # spoken follow-up, so the user can answer "第一个" right away.
+            _follow = action is None and _is_session_guidance_reply(answer or "")
+            answer, _follow, action = self._finalize_action(answer, action, text, _follow)
             self.log("VoiceAgent fast-command: %r -> action=%s" % (text, action))
             self.history.append({"role": "user", "content": text})
             self.history.append({"role": "assistant", "content": answer})
@@ -1003,15 +1101,53 @@ class VoiceAgent:
         if not self.api_key:
             return "语音助手还没有配置模型密钥，请检查 VOICE_AGENT_API_KEY。", False, None
         tools = self._tool_schemas()
-        # Trim bloated lists before injecting context into the system prompt:
-        # 40 models / 10 sessions add hundreds of tokens to every LLM prefill.
+        # The model must see the full session directory (up to 60 entries) so it
+        # can find an existing session instead of inventing a new one.  Long
+        # previews and recent messages are clipped; models/approvals stay small.
         prompt_ctx = dict(self._turn_context or {})
         try:
             if isinstance(prompt_ctx.get("sessions"), list):
-                prompt_ctx["sessions"] = [
-                    {k: s.get(k) for k in ("id", "title", "state", "workspace") if k in s}
-                    for s in prompt_ctx["sessions"][:6] if isinstance(s, dict)
-                ]
+                sessions = []
+                for s in prompt_ctx["sessions"]:
+                    if not isinstance(s, dict):
+                        continue
+                    item = {}
+                    for key in ("id", "title", "workspace", "state", "preview", "updated_at"):
+                        value = s.get(key)
+                        if value in (None, ""):
+                            continue
+                        if key == "preview":
+                            value = str(value)[:80]
+                        elif key == "updated_at":
+                            value = str(value)[:19]
+                        elif key == "title":
+                            value = str(value)[:80]
+                        item[key] = value
+                    if item.get("id") or item.get("title"):
+                        sessions.append(item)
+                prompt_ctx["sessions"] = sessions[:60]
+            if isinstance(prompt_ctx.get("current_session"), dict):
+                cur = prompt_ctx["current_session"]
+                messages = []
+                raw_messages = cur.get("messages")
+                if not isinstance(raw_messages, list):
+                    raw_messages = []
+                for m in raw_messages[-8:]:
+                    if not isinstance(m, dict):
+                        continue
+                    item = {
+                        "role": str(m.get("role") or ""),
+                        "text": str(m.get("text") or "")[:220],
+                    }
+                    if m.get("time") is not None:
+                        item["time"] = m.get("time")
+                    messages.append(item)
+                prompt_ctx["current_session"] = {
+                    "id": cur.get("id") or "",
+                    "title": cur.get("title") or "",
+                    "workspace": cur.get("workspace") or "",
+                    "messages": messages,
+                }
             if isinstance(prompt_ctx.get("models"), list):
                 prompt_ctx["models"] = [
                     {k: m.get(k) for k in ("provider", "id", "name") if k in m}

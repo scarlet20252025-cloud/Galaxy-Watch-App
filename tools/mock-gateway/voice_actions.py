@@ -6,13 +6,17 @@ its risk level and prompt descriptions.  The standalone VoiceAgent can also
 call the LLM tool `watch_action`; common operations are recognized locally so
 they work with low latency and without depending on the model.
 """
+import difflib
 import json
 import re
+
+# 手表端支持的音量通道：assistant 是应用内语音助手增益，其余是 Android AudioManager 流。
+VOLUME_STREAMS = ("assistant", "media", "system", "ring", "notification", "alarm", "voice_call")
 
 __all__ = [
     "parse_fast_command", "normalize", "extract_number", "ALLOWED_ACTIONS",
     "ACTION_SPECS", "needs_confirmation", "explicit_intent_ok",
-    "validate_watch_action", "APP_ALIASES",
+    "validate_watch_action", "APP_ALIASES", "VOLUME_STREAMS",
 ]
 
 
@@ -56,9 +60,9 @@ ACTION_SPECS = {
     "open_app": _spec("打开手表上的应用", "low", "应用名：天气/音乐/时钟/日历/计算器/三星健康/健康监测/watchagent 等", category="device"),
     "open_system_settings": _spec("打开手表系统设置页（只打开页面，不代替用户修改）", "low", "wifi/bluetooth/sound/display/location/date/apps/battery/storage/accessibility/airplane/nfc/security/developer/unknown_sources/root/watchface", category="device"),
     "media_control": _spec("控制正在播放的媒体", "low", "play/pause/toggle/next/previous/stop", category="device"),
-    "volume_up": _spec("调大音量", "low", "stream 可选 assistant/media/alarm", category="device"),
-    "volume_down": _spec("调小音量", "low", "stream 可选 assistant/media/alarm", category="device"),
-    "volume_set": _spec("把音量调到百分比", "low", "0 到 100；stream 可选 assistant/media/alarm", category="device"),
+    "volume_up": _spec("调大音量", "low", "stream 可选 assistant/media/system/ring/notification/alarm/voice_call；assistant=语音助手播报增益（含“说话大声/小声”），media=媒体，system=系统，ring=铃声，notification=通知，alarm=闹钟，voice_call=通话", category="device"),
+    "volume_down": _spec("调小音量", "low", "stream 可选 assistant/media/system/ring/notification/alarm/voice_call；assistant=语音助手播报增益（含“说话大声/小声”），media=媒体，system=系统，ring=铃声，notification=通知，alarm=闹钟，voice_call=通话", category="device"),
+    "volume_set": _spec("把音量调到百分比", "low", "0 到 100；stream 可选 assistant/media/system/ring/notification/alarm/voice_call；assistant=语音助手播报增益（含“说话大声/小声”），media=媒体，system=系统，ring=铃声，notification=通知，alarm=闹钟，voice_call=通话", category="device"),
     "dnd_on": _spec("开启勿扰模式", "low", category="device"),
     "dnd_off": _spec("关闭勿扰模式", "low", category="device"),
     "brightness_set": _spec("把屏幕亮度调到百分比", "low", "0 到 100", category="device"),
@@ -188,6 +192,7 @@ def _parse_duration_seconds(text: str):
 _SYSTEM_SETTINGS_PATTERNS = [
     (r"(?:打开|进入|去|调到)?(?:手表|系统)?(?:的)?(?:wifi|wi-fi|无线网络|无线局域网|wlan)(?:设置|设置页|页面|界面)?(?:页|吧)?", "wifi"),
     (r"(?:打开|进入|去|调到)?(?:手表|系统)?(?:的)?蓝牙(?:设置|设置页|页面|界面)?(?:页|吧)?", "bluetooth"),
+    (r"(?:打开|进入|去)(?:手表|系统)?(?:的)?设置(?:里|中|里面|中的)?(?:的)?(?:声音|音量|铃声)(?:设置|设置页|页面|界面)?(?:页|吧)?", "sound"),
     (r"(?:打开|进入|去)?(?:手表|系统)?(?:的)?(?:声音|音量|铃声)(?:设置|设置页|页面|界面)?(?:页|吧)?", "sound"),
     (r"(?:打开|进入|去)?(?:手表|系统)?(?:的)?(?:显示|屏幕|亮度)(?:设置|设置页|页面|界面)?(?:页|吧)?", "display"),
     (r"(?:打开|进入|去)?(?:手表|系统)?(?:的)?(?:位置|定位|gps)(?:设置|设置页|页面|界面|信息)?(?:页|吧)?", "location"),
@@ -252,18 +257,338 @@ def _session_list(context) -> list[dict]:
     return []
 
 
-def _find_session(query: str, context):
+_SESSION_CONFIDENT = 0.74
+_SESSION_MARGIN = 0.10
+_SESSION_CANDIDATE = 0.45
+
+
+def _clean_session_query(query: str) -> str:
+    """Strip spoken filler around a session title before matching."""
     q = normalize(query)
-    if not q:
+    q = re.sub(r"^(?:关于|有关)", "", q)
+    prev = None
+    while q and q != prev:
+        prev = q
+        q = re.sub(r"(?:的那一个|的那个|那一个|这一个|那个|这个|的)?(?:会话|对话)$", "", q)
+        q = re.sub(r"(?:的那一个|的那个|那一个|这一个|那个|这个)$", "", q)
+        q = q.strip("的")
+    q = re.sub(r"^(?:一下|关于|有关|那个|这个|那一个|这一个)", "", q)
+    q = re.sub(r"(?:吧|啊|呀|啦|呢)$", "", q)
+    return q.strip("：:，,。、 ")
+
+
+def _session_terms(text: str):
+    """Split a normalized query into ASCII tokens and CJK bigrams."""
+    ascii_terms = re.findall(r"[a-z0-9]+", text or "")
+    cjk_runs = re.findall(r"[一-龥]+", text or "")
+    cjk_terms = []
+    for run in cjk_runs:
+        if len(run) <= 2:
+            cjk_terms.append(run)
+        else:
+            cjk_terms.extend(run[i:i + 2] for i in range(len(run) - 1))
+    return ascii_terms, cjk_terms
+
+
+def _session_match_score(query: str, session: dict) -> float:
+    """0..1 relevance of one directory entry for a spoken session query.
+
+    Exact id/title hits score 1.0.  Containment stays in the high 0.8s.  Partial
+    keyword overlap (CJK bigrams and ASCII tokens, tolerating transposed
+    acronyms such as RVC <-> RCV) tops out lower, so several loose matches stay
+    ambiguous and the caller asks the user instead of guessing.
+    """
+    if not isinstance(session, dict):
+        return 0.0
+    raw_q = str(query or "").strip()
+    qn = _clean_session_query(query).lower()
+    if not qn:
+        return 0.0
+    sid_raw = str(session.get("id") or "").strip()
+    if raw_q == sid_raw or (sid_raw and qn == normalize(sid_raw).lower()):
+        return 1.0
+    sid = normalize(sid_raw).lower()
+    title = str(session.get("title") or "")
+    tn = normalize(title).lower()
+    if not tn:
+        return 0.86 if (len(qn) >= 6 and qn in sid) else 0.0
+    if qn == tn:
+        return 1.0
+    score = 0.0
+    if qn in tn:
+        score = max(score, 0.84 + 0.10 * len(qn) / max(len(tn), 1))
+    elif tn in qn:
+        score = max(score, 0.82 + 0.10 * len(tn) / max(len(qn), 1))
+    else:
+        ratio = difflib.SequenceMatcher(None, qn, tn).ratio()
+        score = max(score, 0.62 * ratio)
+    q_ascii, q_cjk = _session_terms(qn)
+    t_ascii_all = re.findall(r"[a-z0-9]+", tn)
+    t_ascii_set = set(t_ascii_all)
+    t_letter_canons = set(
+        "".join(sorted(re.sub(r"[^a-z]", "", token)))
+        for token in t_ascii_all if re.search(r"[a-z]", token)
+    )
+    terms = []
+    for term in q_ascii:
+        if term in t_ascii_set:
+            terms.append(1.0)
+        elif len(term) >= 2 and "".join(sorted(term)) in t_letter_canons:
+            # ASR / typo transposition: RVC <-> RCV.
+            terms.append(0.7)
+        else:
+            best = max((difflib.SequenceMatcher(None, term, token).ratio()
+                        for token in t_ascii_all), default=0.0)
+            terms.append(0.6 if best >= 0.75 else 0.0)
+    for gram in q_cjk:
+        terms.append(1.0 if gram in tn else 0.0)
+    if terms:
+        coverage = sum(terms) / len(terms)
+        if coverage > 0:
+            score = max(score, 0.42 + 0.50 * coverage)
+    workspace = normalize(str(session.get("workspace") or "")).lower()
+    if workspace and (qn == workspace or (len(qn) >= 2 and qn in workspace)):
+        score = max(score, 0.80)
+    if len(qn) >= 6 and qn in sid:
+        score = max(score, 0.86)
+    return round(min(score, 1.0), 4)
+
+
+def _rank_sessions(query: str, context, limit=None):
+    """Return [(score, index, session)] sorted by relevance (best first)."""
+    q = _clean_session_query(query)
+    sessions = _session_list(context)
+    if not q or not sessions:
+        return []
+    scored = []
+    for idx, session in enumerate(sessions):
+        score = _session_match_score(q, session)
+        if score >= _SESSION_CANDIDATE:
+            scored.append((score, idx, session))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    if limit is not None:
+        scored = scored[:limit]
+    return scored
+
+
+def _find_sessions(query: str, context, limit: int = 3):
+    """Ranked candidate sessions from the watch directory (may be several)."""
+    return [s for _score, _idx, s in _rank_sessions(query, context, limit=limit)]
+
+
+def _lookup_session(query: str, context) -> dict:
+    """Resolve a query against context.sessions.
+
+    ``unique`` is only set for a single confident hit; loose/close candidates
+    stay in ``candidates`` so callers can ask the user instead of picking the
+    first one.  ``has_catalog`` is False on older watches that send no
+    directory at all (the old behavior is kept by the caller).
+    """
+    catalog = _session_list(context)
+    q = _clean_session_query(query)
+    lookup = {"has_catalog": bool(catalog), "query": q, "unique": None,
+              "candidates": [], "ranked": []}
+    if not catalog or not q:
+        return lookup
+    ranked = _rank_sessions(q, context)
+    lookup["ranked"] = ranked
+    lookup["candidates"] = [s for _score, _idx, s in ranked[:3]]
+    if ranked:
+        best_score = ranked[0][0]
+        if (best_score >= _SESSION_CONFIDENT and
+                (len(ranked) == 1 or best_score - ranked[1][0] >= _SESSION_MARGIN)):
+            lookup["unique"] = ranked[0][2]
+    return lookup
+
+
+def _find_session(query: str, context):
+    """Backward-compatible single-hit lookup; None when missing/ambiguous."""
+    return _lookup_session(query, context).get("unique")
+
+
+def _session_candidates_text(candidates, limit: int = 3) -> str:
+    """Short numbered candidate list for a spoken follow-up."""
+    parts = []
+    for i, session in enumerate((candidates or [])[:limit], 1):
+        title = str(session.get("title") or session.get("id") or "未命名会话").strip()
+        if len(title) > 16:
+            title = title[:15] + "…"
+        workspace = str(session.get("workspace") or "").strip()
+        if workspace and workspace != title:
+            if len(workspace) > 10:
+                workspace = workspace[:9] + "…"
+            title = "%s（%s）" % (title, workspace)
+        parts.append("%d. %s" % (i, title))
+    return "；".join(parts)
+
+
+def _session_guidance_reply(query: str, lookup: dict, kind: str = "open"):
+    """Spoken follow-up when the directory cannot pinpoint one session."""
+    if not lookup.get("has_catalog") or lookup.get("unique") is not None:
         return None
-    for s in _session_list(context):
-        if str(s.get("id", "")) == query.strip():
-            return s
-    for s in _session_list(context):
-        title = str(s.get("title") or "")
-        if q in normalize(title) or normalize(title) in q:
-            return s
-    return None
+    q = lookup.get("query") or _clean_session_query(query) or query
+    candidates = lookup.get("candidates") or []
+    ranked = lookup.get("ranked") or []
+    best = ranked[0][0] if ranked else 0.0
+    if candidates and best >= _SESSION_CONFIDENT:
+        lead = "找到几个相近的会话" if kind == "open" else "找到这几个会话"
+        return "%s：%s。你要打开哪一个？" % (lead, _session_candidates_text(candidates))
+    if candidates:
+        shown = _session_candidates_text(candidates, limit=2)
+        if kind == "search":
+            return "没找到包含「%s」的会话，相近的有：%s。是哪一个？" % (q, shown)
+        return "没找到叫「%s」的会话，相近的有：%s。是哪一个？" % (q, shown)
+    if kind == "search":
+        return "没找到包含「%s」的会话，换个关键词试试？" % q
+    return "没找到叫「%s」的会话，可以说更完整的标题或关键词。" % q
+
+
+def _is_session_guidance_reply(reply: str) -> bool:
+    """True for the candidate / not-found questions built above."""
+    text = reply or ""
+    return any(hint in text for hint in (
+        "你要打开哪一个", "要打开它吗", "没找到叫「", "没找到包含「",
+        "相近的有", "可以说更完整的标题",
+    ))
+
+
+_SESSION_REFERENCE_RE = re.compile(
+    r"^(?:它|他|她|那个|这个|那一个|这一个|刚才那个|上面那个|最后一个|前一个|后一个|"
+    r"第[一二三四五六七八九十两\d]+个)$")
+
+
+def _is_session_reference(query: str) -> bool:
+    """Spoken back-references ("它", "第一个") that need the LLM history."""
+    raw = normalize(query)
+    cleaned = _clean_session_query(query)
+    for text in (raw, cleaned):
+        if text and _SESSION_REFERENCE_RE.match(text):
+            return True
+    return False
+
+
+_NEW_SESSION_COMMAND_RE = re.compile(
+    r"(?:新建|新开|新创建|创建|另开|另建)(?:一个|个)?(?:新的?)?(?:会话|对话)"
+    r"|(?:开|建)(?:一个|个)(?:新的?)?(?:会话|对话)"
+    r"|开(?:一个|个)?新的?(?:会话|对话)"
+    r"|新会话|新对话")
+
+
+def _looks_like_new_session_command(text: str) -> bool:
+    """True when the utterance itself asks to create a new session.
+
+    Such sentences must never fall into the "open an existing session" paths
+    (the 在X中新建一个会话，告诉它… form used to be misread as a session name);
+    they go to the LLM, whose session_new guard allows them.
+    """
+    return _NEW_SESSION_COMMAND_RE.search(normalize(text or "")) is not None
+
+
+# Prompt lead-in between the session name and the message body.  Covers
+# "跟他说 / 告诉她 / 对它说 / 告诉它 / 通知它 / 发消息给他说 / 发送 / 说".
+_SESSION_SEND_PROMPT = (
+    r"(?:(?:然后|并且|并|再|接着|顺便))?"
+    r"[，,、]?"
+    r"(?:"
+    r"(?:发消息|发送|发)(?:给)?(?:它|他|她|ta)?[，,、]?(?:说|讲|告诉|通知)?"
+    r"|(?:跟|对|向|和|给)(?:它|他|她|ta)(?:说|讲|发消息|发送|告诉|通知)?"
+    r"|(?:说|讲)(?:给(?:它|他|她|ta))?"
+    r"|(?:告诉|通知)(?:它|他|她|ta)?"
+    r")"
+    r"[：:，,]?"
+)
+
+_SESSION_OPEN_SEND_RE = re.compile(
+    r"^(?:打开|进入|切换到|切到|回到|去)(?:一下)?(?:会话)?"
+    r"(?P<q>.+?)(?:的那一个|的那个|那一个|这一个|那个|这个|的)?(?:会话|对话)"
+    r"(?:里|中|里面|后|之后|以后)?[，,、]?"
+    + _SESSION_SEND_PROMPT +
+    r"(?P<body>.+)$"
+)
+
+# "打开 X，跟它说 Y" / "进入X并告诉它 Y" without the word 会话.
+# Requires an explicit speaker phrase (跟/对/向/和/给 + 它/他/她, 告诉/通知 +
+# pronoun, or 发送/发消息) so a bare 发 inside a title like 开发者选项 can never
+# split the sentence at the wrong place.
+_SESSION_OPEN_SEND_NO_WORD_RE = re.compile(
+    r"^(?:打开|进入|切换到|切到|回到|去)(?:一下)?"
+    r"(?P<q>.+?)(?:的那一个|的那个|那一个|这一个|那个|这个|的)?"
+    r"(?:"
+    r"[，,、]?(?:然后|并且|并|再|接着|顺便)?(?:帮我|给我)?(?:跟|对|向|和|给)(?:它|他|她|ta)(?:说|讲|发消息|发送|告诉|通知)?"
+    r"|[，,、]?(?:然后|并且|并|再|接着|顺便)?(?:帮我|给我)?(?:告诉|通知)(?:它|他|她|ta)"
+    r"|[，,、]?(?:然后|并且|并|再|接着|顺便)?(?:帮我|给我)?(?:发送|发消息|发(?:给)?(?:它|他|她|ta))(?:(?:给)?(?:它|他|她|ta))?(?:说|讲|告诉|通知)?"
+    r"|[，,、](?:然后|并且|并|再|接着|顺便)?(?:帮我|给我)?(?:说|讲)(?:给(?:它|他|她|ta))?"
+    r")"
+    r"[：:，,]?(?P<body>.+)$"
+)
+
+# "打开会话 X，告诉它 Y" (the word 会话 comes before the title).
+_SESSION_OPEN_LEAD_SEND_RE = re.compile(
+    r"^(?:打开|进入|切换到|切到|回到|去)(?:一下)?(?:会话|对话)"
+    r"(?P<q>.+?)(?:的那一个|的那个|那一个|这一个|那个|这个|的)?"
+    r"(?:里|中|里面|后|之后|以后)?[，,、]?"
+    + _SESSION_SEND_PROMPT +
+    r"(?P<body>.+)$"
+)
+
+# "打开 X 会话，看看内容 / 总结一下" — open for inspection, not for sending.
+_SESSION_OPEN_INSPECT_RE = re.compile(
+    r"^(?:打开|进入|切换到|切到)(?:一下)?(?:会话)?"
+    r"(?P<q>.+?)(?:的那一个|的那个|那一个|这一个|那个|这个|的)?(?:会话|对话)"
+    r"(?:里|中|里面|后|之后|以后)?[，,、]?(?:然后|并且|并|再)?(?:帮我|给我)?"
+    r"(?:看看|看下|看一下|查看|检查|读一下|读读|总结|概括|梳理|回顾|说说|讲一下|说了什么|聊了什么)")
+_SESSION_OPEN_LEAD_INSPECT_RE = re.compile(
+    r"^(?:打开|进入|切换到|切到)(?:一下)?(?:会话|对话)"
+    r"(?P<q>.+?)(?:的那一个|的那个|那一个|这一个|那个|这个|的)?"
+    r"(?:里|中|里面|后|之后|以后)?[，,、]?(?:然后|并且|并|再)?(?:帮我|给我)?"
+    r"(?:看看|看下|看一下|查看|检查|读一下|读读|总结|概括|梳理|回顾|说说|讲一下|说了什么|聊了什么)")
+
+_SESSION_IN_SESSION_RE = re.compile(
+    r"^(?:在|去|到|给|向|告诉|通知|跟|对|和)(?:一下)?(?P<q>.+?)(?:的)?(?:会话|对话)"
+    r"(?:里|中|里面)?[，,、]?"
+    + _SESSION_SEND_PROMPT +
+    r"(?P<body>.+)$"
+)
+
+_SESSION_TELL_SESSION_RE = re.compile(
+    r"^(?:告诉|通知)(?P<q>.+?)(?:的)?(?:会话|对话)[：:，,]?(?P<body>.+)$"
+)
+
+# "给X发消息说 Y" / "给X发消息：Y" / "给X发消息 Y" (X need not say 会话).
+_SESSION_GIVE_MESSAGE_RE = re.compile(
+    r"^(?:给|向|朝|对|和)(?P<q>.+?)(?:发(?:个|条|一个|一条)?消息|发送消息|发送|发)"
+    r"[，,、]?(?:说|讲|告诉|通知)?[：:，,]?(?P<body>.+)$"
+)
+
+
+def _session_send_result(query: str, body: str, context):
+    """Result for sending ``body`` to the session named by ``query``."""
+    q = _clean_session_query(query)
+    body = (body or "").strip("：:，,。、 ")
+    if not q or not body:
+        return None
+    lookup = _lookup_session(q, context)
+    if not lookup["has_catalog"]:
+        # Older watch builds send no directory: keep the legacy sequence.
+        return "好呀，打开会话并发出去啦。", {
+            "action": "sequence",
+            "steps": [
+                {"action": "session_open", "target": q},
+                {"action": "prompt_current", "text": body},
+            ],
+        }
+    if lookup["unique"] is not None:
+        hit = lookup["unique"]
+        title = str(hit.get("title") or q)
+        return "好呀，打开《%s》并发出去啦。" % title, {
+            "action": "sequence",
+            "steps": [
+                {"action": "session_open", "target": str(hit.get("id") or q)},
+                {"action": "prompt_current", "text": body},
+            ],
+        }
+    reply = _session_guidance_reply(q, lookup, kind="open")
+    return (reply or "没找到叫「%s」的会话，请确认标题。" % q), None
 
 
 def _ctx_int(context, key: str, default: int = 0) -> int:
@@ -354,6 +679,265 @@ def _parse_brightness_command(t: str):
     return None
 
 
+# ---------------------------------------------------------------- volume
+
+_VOLUME_CHANNEL_LABELS = {
+    "assistant": "语音助手",
+    "media": "媒体",
+    "system": "系统",
+    "ring": "铃声",
+    "notification": "通知",
+    "alarm": "闹钟",
+    "voice_call": "通话",
+}
+
+# Keyword -> stream.  “语音助手/助手/小腕” are often used as a form of address
+# ("小腕，把媒体音量调到 30"), so the assistant channel only counts when the
+# keyword is directly attached to a volume/静音 word.
+_VOLUME_CHANNEL_KEYWORDS = (
+    ("media", ("媒体", "音乐", "播放", "media", "music")),
+    ("system", ("系统", "提示音", "按键音", "system")),
+    ("ring", ("铃声", "铃音", "来电", "ringtone", "ring")),
+    ("notification", ("通知", "notification")),
+    ("alarm", ("闹钟", "alarm")),
+    ("voice_call", ("通话", "电话", "voice_call", "voicecall", "call")),
+)
+_VOLUME_ASSISTANT_ADJ_RE = re.compile(
+    r"(?:语音助手|助手|小腕|播报|tts|说话|assistant)(?:的)?"
+    r"(?:音量|声音|静音|关闭声音|关掉声音)"
+)
+_VOLUME_WORD_RE = re.compile(
+    r"(?:音量|声音|声响|响声|提示音|按键音|铃声|铃音|volume|sound|ringtone)"
+)
+
+
+def _volume_channel(t: str):
+    low = (t or "").lower()
+    hits = []
+    m = _VOLUME_ASSISTANT_ADJ_RE.search(low)
+    if m:
+        hits.append((m.start(), 0, "assistant"))
+    for order, (stream, keys) in enumerate(_VOLUME_CHANNEL_KEYWORDS, start=1):
+        pos = None
+        for key in keys:
+            found = low.find(key)
+            if found >= 0 and (pos is None or found < pos):
+                pos = found
+        if pos is not None:
+            hits.append((pos, order, stream))
+    if not hits:
+        return None
+    hits.sort(key=lambda item: (item[0], item[1]))
+    return hits[0][2]
+
+
+def _cn_volume_number(raw: str):
+    if raw in ("百", "一百"):
+        return 100
+    if raw.startswith("一百"):
+        rest = raw[2:]
+        if not rest:
+            return 100
+        n = _cn_num(rest)
+        return None if n is None else 100 + n
+    return _cn_num(raw)
+
+
+def _volume_percent(t: str):
+    """Extract an absolute volume percentage (0-100) from normalized text."""
+    m = re.search(r"(?:百分之|百分)([零〇一二两三四五六七八九十百\d]{1,6})", t)
+    if m:
+        n = _cn_volume_number(m.group(1))
+        if n is not None:
+            return max(0, min(100, n))
+    m = re.search(r"(\d{1,3})", t)
+    if m:
+        return max(0, min(100, int(m.group(1))))
+    return None
+
+
+def _volume_mute_flags(t: str, low: str):
+    """Return (mute, unmute) for a volume utterance."""
+    if (
+        "unmute" in low
+        or re.search(r"(?:取消|解除|关闭|关掉|退出)(?:[^，。]{0,6})?静音", t)
+        or re.search(r"恢复(?:[^，。]{0,6})?(?:声音|音量)", t)
+        or re.search(r"(?:声音|音量)(?:打开|开启)", t)
+        or re.fullmatch(
+            r"(?:打开|开启)(?:语音助手|助手|小腕|媒体|音乐|系统|铃声|通知|闹钟|通话|电话|的)*"
+            r"(?:声音|音量)(?:吧|啊|呀|啦)?", t)
+    ):
+        return False, True
+    if (
+        "mute" in low
+        or "静音" in t
+        or re.fullmatch(r"(?:闭嘴|别说话|安静|把声音关掉|关闭声音)(?:吧|啊)?", t)
+        # “关小音量/关低声音”是调小而不是静音，所以中间不允许出现方向词。
+        or re.search(
+            r"(?:关闭|关掉|关|停用)(?:[^，。小大低高轻重多少点]{0,8})?"
+            r"(?:声音|音量|提示音|按键音|铃声)", t)
+        or re.search(
+            r"(?:声音|音量|提示音|按键音|铃声)(?:关闭|关掉|关了|关(?:吧|啊|呀|啦)?$)", t)
+    ):
+        return True, False
+    return False, False
+
+
+def _assistant_speech_hint(t: str) -> bool:
+    """True when the phrase plainly refers to the assistant's spoken voice.
+
+    “说话大声一点 / 说小声点 / 你声音小一点 / 大声说话” etc. are requests about
+    the assistant's own TTS volume (stream assistant), not media/system volume.
+    """
+    if "说话" in t:
+        return True
+    if re.search(
+        r"说(?:话)?(?:的)?(?:音量|声音|大声|小声|大点|小点|大一点|小一点|"
+        r"大些|小些|调大|调小|调高|调低)", t):
+        return True
+    if "声音" in t and "音量" not in t:
+        return True
+    return False
+
+
+def _parse_volume_command(t: str):
+    """Parse a volume command (optionally per channel) into (reply, action).
+
+    Returns None when the utterance is not a volume command.  When the user
+    names a channel the action carries ``stream``; otherwise the stream is
+    omitted (the watch defaults it to ``assistant``), keeping the legacy
+    generic volume commands' payload unchanged.
+    """
+    low = t.lower()
+    # Questions plus session-message / rename / search utterances must never
+    # become deterministic volume commands, even if they mention a volume word.
+    if re.search(r"(?:怎么|如何|怎样|为什么|为啥)", t):
+        return None
+    if re.match(r"(?:跟|对|给)?(?:当前)?(?:会话|对话)(?:说|发送|发|告诉它|告诉)", t):
+        return None
+    if re.match(r"(?:帮我)?(?:发送|发)到(?:当前)?(?:会话|对话)", t):
+        return None
+    # "跟他说 / 告诉她 / 告诉它 …" addressed to a session, not a volume command.
+    if re.match(r"^(?:跟|对|向|和|告诉|通知)(?:它|他|她|ta)(?:说|讲|发送|发消息|告诉|通知)?", t, re.I):
+        return None
+    # "给X发消息说…" addresses a session even when X has no 会话 suffix.
+    if re.match(r"^(?:给|向|朝|对|和).*(?:发(?:个|条|一个|一条)?消息|发送消息)", t):
+        return None
+    if re.search(r"(?:重命名|改名为|改名成|改名|命名为)", t):
+        return None
+    if re.match(r"(?:搜索|查找)会话|(?:筛选)|(?:找一下|找找|找一找).+(?:的会话)$", t):
+        return None
+    # "在/给/去/告诉 X 会话 …" and open+send sentences must reach the session
+    # parser even when the body mentions 音量/声音.
+    if re.match(r"^(?:在|去|到|给|向|告诉|通知|跟|对|和).*(?:会话|对话)", t):
+        return None
+    if re.match(r"^(?:打开|切换到|切到|进入|去).*(?:会话|对话).*(?:说|发消息|发送|告诉|通知)", t):
+        return None
+    if re.match(r"^(?:打开|切换到|切到|进入|去).*(?:(?:跟|对|和|向|给)[他她它]|告诉[他她它]|通知[他她它]|发消息|发送|[他她它]说)", t):
+        return None
+
+    channel = _volume_channel(t)
+    label = _VOLUME_CHANNEL_LABELS.get(channel)
+    has_volume_word = _VOLUME_WORD_RE.search(low) is not None
+    mute, unmute = _volume_mute_flags(t, low)
+
+    def build(act):
+        action = {"action": act["action"]}
+        if "target" in act:
+            action["target"] = act["target"]
+        if channel:
+            action["stream"] = channel
+        return action
+
+    if unmute:
+        reply = ("好呀，恢复%s音量。" % label) if label else "好呀，恢复音量。"
+        return reply, build({"action": "volume_set", "target": "50"})
+    if mute:
+        reply = ("好呀，%s音量已静音。" % label) if label else "好呀，已静音。"
+        return reply, build({"action": "volume_set", "target": "0"})
+
+    bare_up = (
+        re.fullmatch(r"(?:音量|声音)?(?:大一点|大点|调大|增大|大一些|大声点)(?:音量)?(?:吧|啊)?", t) is not None
+        or t in ("大声点", "大点声")
+    )
+    bare_down = (
+        re.fullmatch(r"(?:音量|声音)?(?:小一点|小点|调小|减小|小一些|小声点)(?:音量)?(?:吧|啊)?", t) is not None
+        or t in ("小声点", "小点声")
+    )
+    up = re.search(
+        r"(?:大一点|大点|调大|增大|加大|大一些|大声点|大声一点|大点声|调高|提高|"
+        r"开大|升一点|响一点|响一些|大些|大声些|大声说话|说话大声)", t) is not None
+    down = re.search(
+        r"(?:小一点|小点|调小|减小|小一些|小声点|小声一点|小点声|调低|降低|"
+        r"关小|轻一点|小些|小声些|小声说话|说话小声)", t) is not None
+    boundary = re.search(
+        r"(?:音量|声音|提示音|按键音|铃声)(?:再)?(大|小)(?:声)?(?:了|吧|啊)?$", t)
+    complaint_up = re.search(
+        r"(?:太小|太轻|有点小|有些小|偏小|不够大|听不清|听不到|声音不够)", t) is not None
+    complaint_down = re.search(
+        r"(?:太大|太响|太吵|有点大|有些大|偏大|太大声)", t) is not None
+    up_en = (
+        re.search(r"(?:volumeup|turnup|louder|increase|raise|higher)", low) is not None
+        or low.endswith("up")
+    )
+    down_en = (
+        re.search(r"(?:volumedown|turndown|quieter|decrease|lower|softer)", low) is not None
+        or low.endswith("down")
+    )
+    dir_up = up or bare_up or up_en or (boundary is not None and boundary.group(1) == "大") or complaint_up
+    dir_down = down or bare_down or down_en or (boundary is not None and boundary.group(1) == "小") or complaint_down
+
+    # “说话大声一点 / 说小声点 / 你声音小一点 / 大声说话” target the assistant TTS
+    # stream, so make that channel explicit instead of relying on the watch default.
+    if channel is None and (dir_up or dir_down) and _assistant_speech_hint(t):
+        channel = "assistant"
+        label = _VOLUME_CHANNEL_LABELS[channel]
+
+    if not (has_volume_word or channel is not None or bare_up or bare_down):
+        return None
+
+    def set_reply(n):
+        if label:
+            return "好呀，%s音量调到百分之%d。" % (label, n)
+        return "好呀，音量调到百分之%d。" % n
+
+    # Absolute values: 最大/最小/一半/百分之X/数字/中文数字.
+    if has_volume_word:
+        if re.search(r"(?:最大声|最大音量|最大|最高|最响|全开|满格|开满|maximum|max)", low):
+            return set_reply(100), build({"action": "volume_set", "target": "100"})
+        if re.search(r"(?:最小声|最小音量|最小|最低|最轻|minimum|min)", low):
+            return set_reply(0), build({"action": "volume_set", "target": "0"})
+        if re.search(r"(?:一半|半|half)", low):
+            return set_reply(50), build({"action": "volume_set", "target": "50"})
+        pct = _volume_percent(t)
+        if pct is None:
+            m = re.search(
+                r"(?:调到|调成|调至|设为|设置到|设置成|设成|设到|改成|改到|到|为|成)"
+                r"([零〇一二两三四五六七八九十百]{1,4})", t)
+            if not m:
+                m = re.search(
+                    r"(?:音量|声音|提示音|按键音|铃声)(?:调到|调成|调至|设为|设置到|设置成|"
+                    r"设成|设到|改成|改到|到|为|成)?"
+                    r"([零〇一二两三四五六七八九十百]{1,4})$", t)
+            if m:
+                n = _cn_volume_number(m.group(1))
+                if n is not None:
+                    pct = max(0, min(100, n))
+        if pct is not None:
+            return set_reply(pct), build({"action": "volume_set", "target": str(pct)})
+
+    if not has_volume_word and channel is None:
+        dir_up = dir_up and bare_up
+        dir_down = dir_down and bare_down
+    if dir_up and not dir_down:
+        reply = ("好呀，%s音量调大啦。" % label) if label else "好呀，调大啦。"
+        return reply, build({"action": "volume_up"})
+    if dir_down and not dir_up:
+        reply = ("好呀，%s音量调小啦。" % label) if label else "好呀，调小啦。"
+        return reply, build({"action": "volume_down"})
+    return None
+
+
 def needs_confirmation(action: dict) -> bool:
     """Actions that require an explicit second confirmation before executing."""
     if not isinstance(action, dict):
@@ -423,6 +1007,15 @@ def validate_watch_action(action, user_text: str = ""):
         return None, "需要提供新的会话标题。"
     if act == "prompt_current" and not text:
         return None, "需要提供要发送给当前会话的内容。"
+    if act in ("volume_up", "volume_down", "volume_set"):
+        raw_stream = action.get("stream")
+        stream = str(raw_stream or "").strip().lower()
+        if stream:
+            if stream not in VOLUME_STREAMS:
+                return None, "音量通道只能是 assistant、media、system、ring、notification、alarm 或 voice_call。"
+            action["stream"] = stream
+        elif "stream" in action:
+            action.pop("stream", None)
     if act in ("volume_set", "brightness_set"):
         if not re.fullmatch(r"\d{1,3}", target):
             return None, "需要 0 到 100 的百分比。"
@@ -430,10 +1023,6 @@ def validate_watch_action(action, user_text: str = ""):
         if n < 0 or n > 100:
             return None, "百分比需要在 0 到 100 之间。"
         action["target"] = str(n)
-    if act in ("volume_up", "volume_down"):
-        stream = str(action.get("stream") or "").strip().lower()
-        if stream and stream not in ("assistant", "media", "alarm"):
-            return None, "音量通道只能是 assistant、media 或 alarm。"
     if act == "open_app" and not target:
         return None, "需要告诉我要打开哪个应用。"
     if act == "open_system_settings":
@@ -600,19 +1189,10 @@ def parse_fast_command(text: str, context: dict | None = None):
     if re.fullmatch(r"(?:停止播放|停止音乐|关闭音乐|停止放歌)(?:吧|啊)?", t):
         return "好呀，停止播放。", {"action": "media_control", "target": "stop"}
 
-    # media stream volume (spoken reply stays on the hidden assistant stream by default)
-    media_stream = any(k in t for k in ("媒体音量", "音乐音量", "播放音量", "媒体声音"))
-    if media_stream:
-        if re.search(r"(?:大一点|大点|调大|增大|大一些|大声点|调高)", t) or t in ("媒体音量大", "音乐音量大"):
-            return "好呀，调大媒体音量。", {"action": "volume_up", "stream": "media"}
-        if re.search(r"(?:小一点|小点|调小|减小|小一些|小声点|调低)", t) or t in ("媒体音量小", "音乐音量小"):
-            return "好呀，调小媒体音量。", {"action": "volume_down", "stream": "media"}
-        m = re.search(r"(\d{1,3})(?:%|％)?", t)
-        if m:
-            n = min(100, max(0, int(m.group(1))))
-            return "好呀，媒体音量调到百分之%d。" % n, {"action": "volume_set", "target": str(n), "stream": "media"}
-        if t in ("静音", "媒体静音", "音乐静音", "关闭媒体声音"):
-            return "好呀，媒体音量静音。", {"action": "volume_set", "target": "0", "stream": "media"}
+    # per-stream volume: assistant / media / system / ring / notification / alarm / voice_call
+    volume = _parse_volume_command(t)
+    if volume is not None:
+        return volume
 
     # alarms
     if t in ("打开闹钟", "查看闹钟", "看看闹钟", "闹钟") or ("闹钟" in t and re.search(r"(?:打开|查看|看看|闹钟列表|闹钟页)", t) and not re.search(r"(?:定|设|设置|设个|定个|叫醒)", t)):
@@ -669,7 +1249,7 @@ def parse_fast_command(text: str, context: dict | None = None):
         ws = m.group(1).strip("：: ")
         if ws:
             return "好呀，在工作区%s新建会话。" % ws, {"action": "session_new", "target": ws}
-    if re.fullmatch(r"(新建|创建|开)(一个|个)?(?:新的?)?(?:会话|对话)(吧|啊)?", t):
+    if re.fullmatch(r"(?:新建|新开|创建|另开|另建|建|开)(?:一个|个)?(?:新的?)?(?:会话|对话)(?:吧|啊|呀)?", t):
         return "好呀，新建一个会话。", {"action": "session_new"}
     if re.fullmatch(r"(停止|停下|停一下|停止生成|停止任务|停止当前任务|取消当前任务)(吧|啊)?", t):
         if not has_running:
@@ -748,29 +1328,19 @@ def parse_fast_command(text: str, context: dict | None = None):
             return "现在不在会话里，请先说出要打开的会话标题。", None
         return "好呀，回到当前会话。", {"action": "session_current"}
 
-    # ---- wake word / volume / close
+    # ---- wake word / close
     if re.fullmatch(r"(打开|开启|启用)(语音)?唤醒(词)?(吧|啊)?", t):
         return "好呀，打开语音唤醒。", {"action": "wakeword_on"}
     if re.fullmatch(r"(关闭|停用|禁用|关掉)(语音)?唤醒(词)?(吧|啊)?", t):
         return "好呀，关闭语音唤醒。", {"action": "wakeword_off"}
-    if re.fullmatch(r"(音量|声音)?(大一点|大点|调大|增大|大一些|大声点)(音量)?(吧|啊)?", t) or t in ("大声点", "大点声"):
-        return "好呀，调大啦。", {"action": "volume_up"}
-    if re.fullmatch(r"(音量|声音)?(小一点|小点|调小|减小|小一些|小声点)(音量)?(吧|啊)?", t) or t in ("小声点", "小点声"):
-        return "好呀，调小啦。", {"action": "volume_down"}
-    if re.fullmatch(r"(静音|闭嘴|别说话|安静|把声音关掉|关闭声音)(吧|啊)?", t):
-        return "好呀，已静音。", {"action": "volume_set", "target": "0"}
-    if re.fullmatch(r"(取消静音|恢复声音|恢复音量|打开声音)(吧|啊)?", t):
-        return "好呀，恢复音量。", {"action": "volume_set", "target": "50"}
-    m = re.match(r"(音量|声音)(调到|设为|设置到|设置成|到)?(\d{1,3})(%|格|％)?", t)
-    if m:
-        n = extract_number(m.group(3))
-        if n is not None:
-            return "好呀，音量调到百分之%d。" % min(100, max(0, n)), {"action": "volume_set", "target": str(min(100, max(0, n)))}
     if re.fullmatch(r"(退出语音|关闭语音|关闭助手|退出助手|结束语音|退出|关闭|结束)(吧|啊)?", t):
         return "好呀，退出。", {"action": "voice_close"}
 
     # ---- prompt current session
-    m = re.match(r"(?:跟|对|给)?(?:当前)?(?:会话|对话)(?:说|发送|发|告诉它|告诉)(.+)$", t)
+    m = re.match(
+        r"(?:跟|对|给)?(?:当前)?(?:会话|对话)"
+        r"(?:(?:发消息|发送|发)[，,、]?(?:说|讲|告诉它|告诉)?|(?:说|讲|告诉它|告诉))"
+        r"[：:，,]?(.+)$", t)
     if m:
         text_out = m.group(1).strip("：: ")
         if not text_out:
@@ -785,6 +1355,16 @@ def parse_fast_command(text: str, context: dict | None = None):
             if not current_id:
                 return "现在不在会话里，请先打开一个会话。", None
             return "好呀，发给当前会话。", {"action": "prompt_current", "text": text_out}
+    # "跟他说… / 告诉她… / 对它说…": speak to the already-open session.
+    m = re.match(
+        r"^(?:跟|对|向|和|告诉|通知)(?:它|他|她|ta)(?:说|讲|发消息|发送|告诉|通知)?[：:，,]?(.+)$",
+        t, re.I)
+    if m:
+        text_out = m.group(1).strip("：:，, ")
+        if text_out:
+            if not current_id:
+                return "现在不在会话里，请先打开一个会话。", None
+            return "好呀，发给当前会话。", {"action": "prompt_current", "text": text_out}
 
     # ---- filter the session list by a keyword
     if re.fullmatch(r"(?:清除|取消|清空)(?:会话)?(?:搜索|筛选)(?:结果|条件)?(?:吧|啊)?", t) or t in ("清除筛选", "取消筛选"):
@@ -793,30 +1373,103 @@ def parse_fast_command(text: str, context: dict | None = None):
     # / “搜索 DeepSeek” must fall through to the voice agent's web_search tool.
     m = (re.match(r"(?:搜索|查找)会话(.+?)(?:的会话)?$", t)
          or re.match(r"(?:筛选)(.+?)(?:的会话)?$", t)
-         or re.match(r"(?:找一下|找找)(.+?)(?:的会话)$", t))
+         or re.match(r"(?:找一下|找找|找一找)(.+?)(?:的会话)$", t))
     if m:
-        q = re.sub(r"^(?:关于|有关)", "", m.group(1).strip("：: "))
+        q = _clean_session_query(m.group(1))
         if q and q not in ("设置", "审批", "待审批", "首页"):
+            lookup = _lookup_session(q, ctx)
+            if lookup["has_catalog"]:
+                # With the full directory there is no need to jump to the
+                # filter page: list the matches and let the user pick one.
+                if lookup["unique"] is not None:
+                    hit = lookup["unique"]
+                    return ("找到这个会话：%s。要打开它吗？"
+                            % _session_candidates_text([hit], 1)), None
+                return _session_guidance_reply(q, lookup, kind="search"), None
             return "好呀，筛选包含「%s」的会话。" % q, {"action": "session_search", "target": q}
 
-    # ---- open a session and send it a message in one utterance
-    m = re.match(
-        r"^(?:打开|切换到|切到|进入)(?:会话)?(.+?)(?:会话)?[，,、]?\s*(?:然后|并且|并|再|接着|顺便)?\s*"
-        r"(?:跟它说|对它说|告诉它|给它说|通知它|发送|说)(.+)$", t)
+    # ---- "给X发消息说 Y" / "给X发消息：Y" / "给X发消息 Y" (no 会话 word needed)
+    m = _SESSION_GIVE_MESSAGE_RE.match(t)
     if m:
-        q = m.group(1).strip("：: ，,")
-        body = m.group(2).strip("：: ，,")
+        q = m.group("q").strip("：: ，,")
+        body = m.group("body").strip("：:，,。、 ")
+        if q and body:
+            if _clean_session_query(q) in ("当前", "现在", "这个", "本会话") or \
+                    normalize(q) in ("当前", "现在", "这个", "本会话"):
+                if not current_id:
+                    return "现在不在会话里，请先打开一个会话。", None
+                return "好呀，发给当前会话。", {"action": "prompt_current", "text": body}
+            if _is_session_reference(q):
+                return None
+            result = _session_send_result(q, body, ctx)
+            if result is not None:
+                return result
+
+    # ---- send to a named session without the 打开 verb:
+    #      "在X会话里说…" / "给X会话发消息说…" / "告诉X会话…" / "去X会话说…"
+    m = (_SESSION_IN_SESSION_RE.match(t) or _SESSION_TELL_SESSION_RE.match(t))
+    if m:
+        if _looks_like_new_session_command(t):
+            # e.g. "在闲聊工作区中新建一个会话，告诉它 你好" is a create-session
+            # request, not an attempt to send to a session named 闲聊…新建一个.
+            return None
+        q = m.group("q").strip("：: ，,")
+        body = m.group("body").strip("：:，,。、 ")
+        if q and body:
+            if _clean_session_query(q) in ("当前", "现在", "这个", "本会话") or \
+                    normalize(q) in ("当前", "现在", "这个", "本会话"):
+                if not current_id:
+                    return "现在不在会话里，请先打开一个会话。", None
+                return "好呀，发给当前会话。", {"action": "prompt_current", "text": body}
+            if _is_session_reference(q):
+                return None
+            result = _session_send_result(q, body, ctx)
+            if result is not None:
+                return result
+
+    # ---- open a session and send it a message in one utterance
+    if "会话" in t or "对话" in t:
+        m = _SESSION_OPEN_SEND_RE.match(t) or _SESSION_OPEN_LEAD_SEND_RE.match(t)
+    else:
+        m = _SESSION_OPEN_SEND_NO_WORD_RE.match(t)
+    if m:
+        q = m.group("q").strip("：: ，,")
+        body = m.group("body").strip("：:，,。、 ")
+        if _looks_like_new_session_command(t):
+            return None
+        if _clean_session_query(q) == "当前" and body:
+            if not current_id:
+                return "现在不在会话里，请先打开一个会话。", None
+            return "好呀，发给当前会话。", {"action": "prompt_current", "text": body}
+        if _is_session_reference(q):
+            return None
         if q and body and q not in ("设置", "审批", "待审批", "首页") and \
                 not re.match(r"^(?:系统|手表|wifi|蓝牙|显示|声音|位置|开发者|无障碍|天气|音乐|闹钟)", q, re.I):
-            hit = _find_session(q, ctx)
-            target = str(hit.get("id")) if hit is not None else q
-            return "好呀，打开会话并发出去啦。", {
-                "action": "sequence",
-                "steps": [
-                    {"action": "session_open", "target": target},
-                    {"action": "prompt_current", "text": body},
-                ],
-            }
+            result = _session_send_result(q, body, ctx)
+            if result is not None:
+                return result
+
+    # ---- "打开 X 会话，看看内容 / 总结一下": open for inspection, not send
+    if "会话" in t or "对话" in t:
+        mi = _SESSION_OPEN_INSPECT_RE.match(t) or _SESSION_OPEN_LEAD_INSPECT_RE.match(t)
+    else:
+        mi = None
+    if mi:
+        q = mi.group("q").strip("：: ，,")
+        if _looks_like_new_session_command(t):
+            return None
+        if q and q not in ("设置", "审批", "待审批", "首页") and \
+                not re.match(r"^(?:系统|手表|wifi|蓝牙|显示|声音|位置|开发者|无障碍|天气|音乐|闹钟)", q, re.I):
+            if _is_session_reference(q):
+                return None
+            lookup = _lookup_session(q, ctx)
+            if not lookup["has_catalog"]:
+                return "好呀，打开%s。" % q, {"action": "session_open", "target": q}
+            if lookup["unique"] is not None:
+                hit = lookup["unique"]
+                return "好呀，打开《%s》，我看看里面的消息。" % (hit.get("title") or q), {
+                    "action": "session_open", "target": str(hit.get("id") or q)}
+            return _session_guidance_reply(q, lookup, kind="open"), None
 
     # ---- open known apps by name
     m = re.match(r"^(?:打开|启动|运行|进入|去)(?:一下)?(?:手表上的?|系统)?(?:应用|app|App)?(.+)$", t)
@@ -831,14 +1484,20 @@ def parse_fast_command(text: str, context: dict | None = None):
             return "好呀，打开%s。" % q[:-2], {"action": "open_app", "target": target}
 
     # ---- open a session by title/query
-    m = re.match(r"(?:打开|切换到|切到|进入)(?:会话)?(.+?)(?:会话)?(?:吧|啊)?$", t)
+    m = re.match(r"(?:打开|切换到|切到|进入)(?:一下)?(?:会话)?(.+?)(?:会话|对话)?(?:吧|啊|呀)?$", t)
     if m:
         q = m.group(1).strip("：: ")
+        if _looks_like_new_session_command(t):
+            return None
         if q and q not in ("设置", "审批", "待审批", "首页"):
-            hit = _find_session(q, ctx)
-            if hit is not None:
-                return "好呀，打开%s。" % (hit.get("title") or "会话"), {"action": "session_open", "target": str(hit.get("id") or q)}
-            if _session_list(ctx):
-                return "没找到叫「%s」的会话，请说更完整的标题。" % q, None
-            return "好呀，打开%s。" % q, {"action": "session_open", "target": q}
+            if _is_session_reference(q):
+                return None
+            lookup = _lookup_session(q, ctx)
+            if not lookup["has_catalog"]:
+                return "好呀，打开%s。" % q, {"action": "session_open", "target": q}
+            if lookup["unique"] is not None:
+                hit = lookup["unique"]
+                return "好呀，打开《%s》。" % (hit.get("title") or q), {
+                    "action": "session_open", "target": str(hit.get("id") or q)}
+            return _session_guidance_reply(q, lookup, kind="open"), None
     return None

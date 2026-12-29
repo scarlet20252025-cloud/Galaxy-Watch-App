@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.scarlet.watchagent.MainActivity
+import com.scarlet.watchagent.device.AudioSettings
 import com.scarlet.watchagent.device.DeviceController
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -131,6 +132,7 @@ object VoiceRuntime {
                 },
             )
         }
+        AudioSettings.onGainChanged = { pct -> controller?.applyAssistantGain(pct) }
     }
 
     /** Proactive status line shown in the assistant orb while it listens. */
@@ -356,6 +358,11 @@ object VoiceRuntime {
         }
         _state.value = state
         VoiceOverlayController.onVoiceState(state)
+    }
+
+    /** Debug-only entry used by DebugActionReceiver to inject a UI/DSH action without voice. */
+    fun debugEmitUiAction(action: JSONObject) {
+        _actions.tryEmit(action)
     }
 
     fun resetState() {

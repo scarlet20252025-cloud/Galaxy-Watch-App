@@ -13,7 +13,7 @@
 - 通话页 `PhoneCallScreen`：
   - 顶部「电话模式 · 00:12」通话计时和状态点；
   - 中间渐变发光通话球（随录音音量/说话状态脉动）+ 名字「小腕」+ 状态（正在接通… / 我在听… / 正在听你说… / 小腕正在想… / 小腕正在说… / 已静音 / 通话已断开）；
-  - 字幕卡：实时显示 ASR partial 或流式回复文本，随内容自动滚到底部，固定高度避免整页跳动；
+  - 字幕卡（48dp，约 3 行）：实时显示 ASR partial 或流式回复文本；**超过显示上限时从第一行开始平滑自动向上滚动**（约 20dp/秒，新消息先回到顶部停留约 300ms 再滚动；流式增长时继续平滑跟随，不再一下子跳到后半段）；固定高度避免整页跳动；
   - 底部：静音/已静音、挂断；出错时左侧变为「重试」。
   - 通话期间保持屏幕点亮（`keepScreenOn`，离开页面即清除）。
 - 挂断：底部「挂断」按钮、系统返回手势、或者对着手表说「挂断」「结束通话」「退出电话模式」→ 服务端返回 `voice_close`，电话模式下直接结束通话回到首页。
@@ -100,3 +100,13 @@
 - TTS 仍按句合成（GPT-SoVITS worker 禁用流式解码），首音频延迟 0.6–0.9s 热态；长句仍会等整句合成再播。
 - 挂断瞬间服务端仍可能把「挂断」回复的文本/音频发完；手表收到 `voice_close` 立即关闭 socket/播放，因此那句告别语不一定能听到。
 - 来电/蓝牙音频路由切换、安静环境下持续监听功耗未来可继续评估；当前保持 `screen_off_timeout=15000`、`stay_on_while_plugged_in=0`。
+
+
+## 追加（2026-12-30 03:30–03:35）：字幕自动滚动
+
+- 用户反馈：电话模式字幕有显示上限，超过后只显示后面一半，要求超过上限时自动滚动。
+- `PhoneCallScreen.kt` `CallCaptionCard`：
+  - 高度 39dp → 48dp（约 3 行），整体排版压缩 orb/间距保持圆形适配。
+  - 用 `ScrollState.animateScrollTo` 匀速滚动：新消息（与上一段不是前缀延伸）先 `scrollTo(0)`，停留 300ms 后按约 20dp/秒滚动到底；流式追加时从当前位置继续平滑滚动；`remaining = max - value` 控制时长，上限 15s。
+  - 调试页 `PhoneCallPreviewActivity`（debug-only，支持 `--es mode long|stream|short`）用于不打电话也能复现长字幕滚动。
+  - 真机连续截图（`E:/肥鱼不乐园/pixel-weather/scroll2-*.png`、`scroll-long-*.png`）验证：初始从顶部开始，中间经过中段，约 5s 后到达结尾；归档 `docs/data/watchagent-phone-scroll-top-20261230.png`、`watchagent-phone-scroll-mid-20261230.png`、`watchagent-phone-scroll-end-20261230.png`。
