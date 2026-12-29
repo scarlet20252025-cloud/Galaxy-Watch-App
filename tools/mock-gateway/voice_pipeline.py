@@ -333,7 +333,16 @@ def synth_tts_pcm(text, voice="Microsoft Huihui Desktop", backend="sapi", coopan
     backend="sherpa" uses sherpa-onnx VITS xiao_ya (fast, on voice host).
     """
     if backend == "qwen":
-        return synth_coopanion_pcm(text, coopanion_runtime)
+        try:
+            return synth_coopanion_pcm(text, coopanion_runtime)
+        except Exception as exc:
+            # Keep the watch voice usable if the P106/Vulkan runtime crashes or
+            # the model is busy: fall back to the fast sherpa voice if present.
+            if sherpa_tts_model:
+                print("coopanion TTS failed (%s); falling back to sherpa" % str(exc)[:180],
+                      flush=True)
+                return synth_sherpa_pcm(text, sherpa_tts_model)
+            raise
     if backend == "sherpa":
         return synth_sherpa_pcm(text, sherpa_tts_model)
     if backend == "none":

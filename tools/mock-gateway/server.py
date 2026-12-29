@@ -1200,6 +1200,16 @@ async def main():
             log("sherpa TTS prewarmed in %.2fs" % (time.monotonic() - t_warm))
         except Exception as e:
             log("sherpa TTS prewarm failed:", e)
+    if gateway.tts_backend == "qwen" and gateway.coopanion_runtime:
+        try:
+            t_warm = time.monotonic()
+            await asyncio.to_thread(
+                synth_tts_pcm, "小腕正在预热声音，马上就好啦。", backend="qwen",
+                coopanion_runtime=gateway.coopanion_runtime,
+                sherpa_tts_model=gateway.sherpa_tts_model)
+            log("coopanion TTS prewarmed in %.2fs" % (time.monotonic() - t_warm))
+        except Exception as e:
+            log("coopanion TTS prewarm failed:", e)
     hosts = [h.strip() for h in str(args.host).split(",") if h.strip()]
     servers = []
     scheme = "wss" if ssl_ctx else "ws"

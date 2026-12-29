@@ -74,6 +74,11 @@ def main(argv=None):
     if not os.path.isdir(args.runtime):
         ap.error("--runtime must be the extracted portable runtime directory")
 
+    protocol = sys.stdout
+    if args.serve:
+        # Native / library diagnostics must never corrupt the JSON protocol.
+        sys.stdout = sys.stderr
+
     from coopanion_soft_voice.native_engine import NativeEngine
 
     engine = NativeEngine(args.runtime, on_stage=lambda name, detail: print(
@@ -87,7 +92,8 @@ def main(argv=None):
             print(json.dumps(synth_to_wav(engine, args.text, args.output), ensure_ascii=False), flush=True)
             return
         print(json.dumps({"ok": True, "event": "ready", "sampleRate": getattr(engine, "sample_rate", 24000),
-                          "device": getattr(engine, "device_name", None)}, ensure_ascii=False), flush=True)
+                          "device": getattr(engine, "device_name", None)}, ensure_ascii=False),
+              file=protocol, flush=True)
         for line in sys.stdin:
             line = line.strip()
             if not line:
@@ -106,7 +112,7 @@ def main(argv=None):
                 result = synth_to_wav(engine, text, out)
             except Exception as e:
                 result = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
-            print(json.dumps(result, ensure_ascii=False), flush=True)
+            print(json.dumps(result, ensure_ascii=False), file=protocol, flush=True)
     finally:
         try:
             engine.close()
