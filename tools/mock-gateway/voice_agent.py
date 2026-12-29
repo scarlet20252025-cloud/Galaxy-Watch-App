@@ -191,6 +191,7 @@ class VoiceAgent:
         self._pending_actions = []
         self._pending_confirmation = None
         self._awaiting_prompt = False
+        self._pending_session_send = None
         self._turn_context = {}
         self._turn_search_urls = set()
         self._current_text = ""
@@ -889,6 +890,7 @@ class VoiceAgent:
         self._pending_actions = []
         self._pending_confirmation = None
         self._awaiting_prompt = False
+        self._pending_session_send = None
         self._turn_search_urls = set()
 
     def reply(self, transcript: str, session_id: str = "") -> str:
@@ -917,6 +919,200 @@ class VoiceAgent:
         return t in CANCEL_WORDS or t in (
             "取消吧", "不用了", "算了", "不要了", "不打开", "不执行", "取消操作",
         )
+
+    @staticmethod
+    def _is_session_send_yes(text: str) -> bool:
+        t = normalize(text)
+        if not t:
+            return False
+        if VoiceAgent._is_affirmation(t):
+            return True
+        return t in (
+            "是", "是的", "对", "对的", "嗯", "嗯嗯", "好", "好的", "可以", "行",
+            "发", "发吧", "发过去", "发给它", "发给会话", "发给当前会话", "发出去",
+            "确认发", "确认发送", "发送", "就发这个", "就是这句", "就是这", "没错",
+        )
+
+    @staticmethod
+    def _is_session_send_no(text: str) -> bool:
+        t = normalize(text)
+        if not t:
+            return False
+        if VoiceAgent._is_cancel(t):
+            return True
+        return t in (
+            "不", "不是", "不对", "不发", "不发了", "不用发", "不用", "别发",
+            "不要发", "先不发", "先不发了", "不发送", "取消发送", "不发出去",
+            "算了", "不了",
+        )
+
+    @staticmethod
+    def _conversation_session(context):
+        """Return the open session when the voice assistant was launched from
+        a session detail screen, else None."""
+        if not isinstance(context, dict):
+            return None
+        if str(context.get("screen") or "").strip().lower() != "conversation":
+            return None
+        sid = str(context.get("session_id") or "").strip()
+        cur = context.get("current_session")
+        if not sid and isinstance(cur, dict):
+            sid = str(cur.get("id") or "").strip()
+        if not sid:
+            return None
+        title = ""
+        if isinstance(cur, dict):
+            title = str(cur.get("title") or "").strip()
+        if not title:
+            title = str(context.get("session_title") or "").strip()
+        return {"session_id": sid, "title": title}
+
+    _SESSION_SEND_FILLERS = {
+        "嗯", "啊", "哦", "噢", "呃", "额", "那个", "就是", "然后", "然后呢",
+        "好的", "行", "可以", "对", "是", "不是", "等一下", "稍等", "没事",
+        "算了", "你看", "帮我", "那个啥", "这个", "就是那个", "怎么说",
+    }
+
+    @staticmethod
+    def _session_message_needs_confirmation(text: str) -> bool:
+        """Conservative ambiguity check for session-side voice input.
+
+        Ordinary sentences are sent to the open session by default.  Short
+        fragments, fillers and utterances that mention assistant/watch controls
+        are ambiguous (could be a command or the assistant, not a session
+        message) so we ask before sending."""
+        t = normalize(text)
+        if not t:
+            return True
+        if len(t) <= 3:
+            return True
+        if t in VoiceAgent._SESSION_SEND_FILLERS:
+            return True
+        hints = (
+            "小腕", "语音助手", "助手", "手表", "音量", "亮度", "电量", "充电",
+            "审批", "网关", "连接", "重连", "唤醒", "静音", "勿扰", "手电",
+            "闹钟", "计时器", "电话模式", "挂断", "通话", "系统设置", "打开设置",
+            "返回首页", "回到首页", "当前会话", "会话列表", "思考强度", "重命名",
+            "置顶", "归档",
+        )
+        if any(h in t for h in hints):
+            return True
+        if re.match(r"^(你|您)(在吗|在不在|是谁|叫什么|能听见|听得到|听见|现在|刚才|有没有|是不是|在干嘛)", t):
+            return True
+        return False
+
+    @staticmethod
+    def _clean_rewritten_message(text: str) -> str:
+        s = (text or "").strip()
+        if s.startswith("```"):
+            lines = s.splitlines()
+            if len(lines) >= 2 and lines[-1].strip().startswith("```"):
+                s = "\n".join(lines[1:-1]).strip()
+        s = re.sub(r"^(?:整理后|整理后的消息|消息正文|消息|发送内容|内容|改写后|梳理后)[：:]\s*", "", s)
+        if len(s) >= 2 and s[0] in "\"“'‘" and s[-1] in "\"”'’":
+            s = s[1:-1].strip()
+        s = re.sub(r"[ \t]+", " ", s)
+        s = re.sub(r"\n{3,}", "\n\n", s)
+        return s.strip()
+
+    def _rewrite_session_message(self, text: str, session_hint: dict | None = None) -> str:
+        """Use the LLM to reorganize messy spoken input into a clear message
+        before it is sent to the open session.  Falls back to the raw text on
+        any failure so a message is never silently lost."""
+        raw = (text or "").strip()
+        if not raw:
+            return raw
+        if not self.api_key:
+            return raw
+        title = str((session_hint or {}).get("title") or "")
+        system = (
+            "你是会话消息整理器。用户在手表上对当前 DSH 会话说话，口语可能语序混乱、有重复或口头禅。"
+            "请把用户原话整理成一条可以直接发给该会话的清晰消息：\n"
+            "1. 只输出整理后的消息正文；不要回答或执行用户的话，不要解释，不要加“消息：”等前缀、引号或 Markdown。\n"
+            "2. 按逻辑重组语序（背景/目的→具体要求→限制条件），删去口头禅和重复；必须保留全部事实、人名、技术名词、数字、时间、条件和明确要求，不得新增或改变原意。\n"
+            "3. 保持原语言，不扩写、不客套。若原话残缺到无法确定请求，就尽量保留原话，不要猜测。\n"
+            + (("当前会话标题：《%s》\n" % title) if title else "")
+            + "用户原话：" + raw
+        )
+        t0 = time.monotonic()
+        try:
+            msg = self._call_llm([
+                {"role": "system", "content": system},
+                {"role": "user", "content": raw},
+            ], [])
+            out = str(msg.get("content") or "").strip()
+        except Exception as e:
+            self.log("VoiceAgent session rewrite failed: %s: %s" % (type(e).__name__, str(e)[:160]))
+            out = ""
+        out = self._clean_rewritten_message(out)
+        max_len = max(2000, len(raw) * 4)
+        if not out or len(out) > max_len:
+            self.log("VoiceAgent session rewrite rejected (empty/too long), using raw")
+            out = raw
+        self.log("VoiceAgent session rewrite: raw=%r -> %r [%.2fs]" % (raw, out, time.monotonic() - t0))
+        return out
+
+    def _rewrite_action_for_session(self, action, user_text: str):
+        """Reorganize every prompt_current text before it reaches the watch."""
+        if not isinstance(action, dict):
+            return action
+        act = str(action.get("action") or "")
+        ctx = self._turn_context if isinstance(self._turn_context, dict) else {}
+        if act == "prompt_current":
+            text = str(action.get("text") or "").strip()
+            if not text:
+                return action
+            cur = ctx.get("current_session") if isinstance(ctx.get("current_session"), dict) else {}
+            sid = str(action.get("session_id") or "").strip()
+            if not sid:
+                sid = str(ctx.get("session_id") or cur.get("id") or "").strip()
+            if not sid:
+                return action
+            title = str(cur.get("title") or ctx.get("session_title") or "")
+            rewritten = self._rewrite_session_message(text, {"session_id": sid, "title": title})
+            if rewritten and rewritten != text:
+                out = dict(action)
+                out["text"] = rewritten
+                return out
+            return action
+        if act == "sequence":
+            steps = action.get("steps")
+            if not isinstance(steps, list):
+                return action
+            out_steps = []
+            cur0 = ctx.get("current_session") if isinstance(ctx.get("current_session"), dict) else {}
+            target_sid = str(ctx.get("session_id") or cur0.get("id") or "").strip()
+            target_title = str(cur0.get("title") or ctx.get("session_title") or "").strip()
+            sessions = ctx.get("sessions")
+            changed = False
+            for step in steps:
+                if not isinstance(step, dict):
+                    out_steps.append(step)
+                    continue
+                st = dict(step)
+                st_act = str(st.get("action") or "")
+                if st_act == "session_open":
+                    target_sid = str(st.get("target") or "").strip()
+                    target_title = ""
+                    if isinstance(sessions, list):
+                        for s in sessions:
+                            if isinstance(s, dict) and str(s.get("id") or "") == target_sid:
+                                target_title = str(s.get("title") or "")
+                                break
+                if st_act == "prompt_current":
+                    text = str(st.get("text") or "").strip()
+                    if text and target_sid:
+                        rewritten = self._rewrite_session_message(
+                            text, {"session_id": target_sid, "title": target_title})
+                        if rewritten and rewritten != text:
+                            st["text"] = rewritten
+                            changed = True
+                out_steps.append(st)
+            if changed:
+                out = dict(action)
+                out["steps"] = out_steps
+                return out
+        return action
 
     @staticmethod
     def _confirmation_prompt(action: dict) -> str:
@@ -964,6 +1160,7 @@ class VoiceAgent:
         """Apply allowlist validation, confirmation and follow-up gates."""
         if action is None:
             return answer, follow_up, None
+        action = self._rewrite_action_for_session(action, user_text)
         checked, err = validate_watch_action(action, user_text)
         if checked is None:
             self._pending_action = None
@@ -1037,6 +1234,30 @@ class VoiceAgent:
                 self._pending_confirmation = None
                 return "好的，已取消。", False, None
             self._pending_confirmation = None
+        if self._pending_session_send is not None:
+            pending = self._pending_session_send
+            if self._is_session_send_yes(text):
+                self._pending_session_send = None
+                conv = self._conversation_session(self._turn_context)
+                pending_sid = str(pending.get("session_id") or "")
+                if conv is None or (pending_sid and conv["session_id"] != pending_sid):
+                    return "当前不在刚才那个会话里，先不发了。", False, None
+                raw = str(pending.get("text") or "").strip()
+                if not raw:
+                    return "那句没听清，再说一次好吗？", False, None
+                answer, follow_up, action = self._finalize_action(
+                    "好呀，我理顺了，发过去啦。", {"action": "prompt_current", "text": raw}, raw, False)
+                self.history.append({"role": "user", "content": text})
+                self.history.append({"role": "assistant", "content": answer})
+                self._trim_history()
+                self.log("VoiceAgent session-send confirmed: raw=%r action=%s" % (raw, bool(action)))
+                return answer, follow_up, action
+            if self._is_session_send_no(text):
+                self._pending_session_send = None
+                return "好呀，那先不发。", False, None
+            # A different utterance replaces the pending question and is handled
+            # as a fresh turn below.
+            self._pending_session_send = None
         t_start = time.monotonic()
         if any(k in text for k in ("清空对话", "重新开始", "忘掉之前", "新话题", "清空记忆")):
             self.history = []
@@ -1072,10 +1293,9 @@ class VoiceAgent:
                     "", text.strip(), flags=re.I).strip()
                 if not body:
                     return "好呀，那先不发了。", False, None
-                action, err = validate_watch_action({"action": "prompt_current", "text": body}, text)
-                if action is None:
-                    return "这句发不出去呀：%s" % (err or "内容不对。"), False, None
-                return "好，发过去啦。", False, action
+                answer, follow_up, action = self._finalize_action(
+                    "好，发过去啦。", {"action": "prompt_current", "text": body}, text, False)
+                return answer, follow_up, action
         fast = parse_fast_command(text, self._turn_context)
         if fast is not None:
             answer, action = fast
@@ -1089,6 +1309,29 @@ class VoiceAgent:
             self.history.append({"role": "assistant", "content": answer})
             self._trim_history()
             return answer, _follow, action
+        conv = self._conversation_session(self._turn_context)
+        if conv is not None:
+            if self._session_message_needs_confirmation(text):
+                self._pending_session_send = {
+                    "text": text,
+                    "session_id": conv["session_id"],
+                    "title": conv["title"],
+                }
+                answer = "这句是要发给当前会话吗？说是，我就整理一下发过去。"
+                self.history.append({"role": "user", "content": text})
+                self.history.append({"role": "assistant", "content": answer})
+                self._trim_history()
+                self.log("VoiceAgent session-send ask-confirm: %r session=%s" % (
+                    text, conv["session_id"][:12]))
+                return answer, True, None
+            answer, follow_up, action = self._finalize_action(
+                "好呀，我理顺了，发过去啦。", {"action": "prompt_current", "text": text}, text, False)
+            self.history.append({"role": "user", "content": text})
+            self.history.append({"role": "assistant", "content": answer})
+            self._trim_history()
+            self.log("VoiceAgent session-send default: %r session=%s action=%s" % (
+                text, conv["session_id"][:12], bool(action)))
+            return answer, follow_up, action
         weather_fast = self._fast_weather_reply(text, self._turn_context)
         if weather_fast is not None:
             answer, follow = weather_fast

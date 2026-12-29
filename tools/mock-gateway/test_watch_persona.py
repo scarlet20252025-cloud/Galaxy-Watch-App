@@ -1087,3 +1087,93 @@ class SessionDirectoryPromptTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SessionVoiceDefaultTests(unittest.TestCase):
+    """In a session detail view, normal voice input is a message for that session."""
+
+    def _conv_ctx(self):
+        ctx = dict(CTX)
+        ctx.update({
+            "screen": "conversation",
+            "session_id": "s1",
+            "session_title": "测试会话",
+            "current_session": {"id": "s1", "title": "测试会话", "workspace": "", "messages": []},
+        })
+        return ctx
+
+    def _agent(self, rewritten="请帮我整理并提交仓库里的改动，并说明修改内容。"):
+        agent = VoiceAgent(api_key="bogus-key", log=lambda *a: None)
+        calls = []
+
+        def fake_llm(messages, tools):
+            calls.append((messages, tools))
+            sys_text = messages[0].get("content", "") if messages else ""
+            if "会话消息整理器" in sys_text:
+                return {"role": "assistant", "content": rewritten}
+            return {"role": "assistant", "content": "好的。"}
+
+        agent._call_llm = fake_llm
+        return agent, calls
+
+    def test_default_message_is_rewritten_then_sent_to_current_session(self):
+        agent, calls = self._agent()
+        answer, follow, action = agent.reply_with_action(
+            "就是那个啊 帮我把 仓库 那个上传 改一下 提交 还有写一下改了啥", "", self._conv_ctx())
+        self.assertEqual(action, {"action": "prompt_current", "text": "请帮我整理并提交仓库里的改动，并说明修改内容。"})
+        self.assertFalse(follow)
+        self.assertEqual(answer, "好呀，我理顺了，发过去啦。")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("会话消息整理器", calls[0][0][0]["content"])
+        self.assertIn("当前会话标题", calls[0][0][0]["content"])
+
+    def test_ambiguous_utterance_asks_before_sending_then_sends_after_yes(self):
+        agent, calls = self._agent()
+        answer, follow, action = agent.reply_with_action("你在吗", "", self._conv_ctx())
+        self.assertIsNone(action)
+        self.assertTrue(follow)
+        self.assertIn("发给当前会话", answer)
+        self.assertEqual(calls, [])
+        answer2, follow2, action2 = agent.reply_with_action("是的", "", self._conv_ctx())
+        self.assertEqual(action2, {"action": "prompt_current", "text": "请帮我整理并提交仓库里的改动，并说明修改内容。"})
+        self.assertFalse(follow2)
+        self.assertEqual(len(calls), 1)
+
+    def test_decline_pending_session_send_does_not_call_llm_or_send(self):
+        agent, calls = self._agent()
+        agent.reply_with_action("嗯", "", self._conv_ctx())
+        answer, follow, action = agent.reply_with_action("不发", "", self._conv_ctx())
+        self.assertEqual(answer, "好呀，那先不发。")
+        self.assertIsNone(action)
+        self.assertFalse(follow)
+        self.assertEqual(calls, [])
+
+    def test_device_command_in_conversation_still_executes_control_not_message(self):
+        agent, calls = self._agent()
+        answer, follow, action = agent.reply_with_action("音量调大", "", self._conv_ctx())
+        self.assertEqual(action.get("action"), "volume_up")
+        self.assertEqual(calls, [])
+
+    def test_sequence_prompt_text_is_rewritten_before_sending(self):
+        agent, calls = self._agent()
+        answer, follow, action = agent.reply_with_action(
+            "打开测试会话，然后告诉它 把今天的工作记一下 那个 还有语音训练", "", self._conv_ctx())
+        self.assertEqual(action.get("action"), "sequence")
+        prompt_steps = [s for s in action.get("steps", []) if s.get("action") == "prompt_current"]
+        self.assertEqual(len(prompt_steps), 1)
+        self.assertEqual(prompt_steps[0]["text"], "请帮我整理并提交仓库里的改动，并说明修改内容。")
+        self.assertEqual(len(calls), 1)
+
+    def test_rewrite_failure_falls_back_to_original_text(self):
+        agent = VoiceAgent(api_key="bogus-key", log=lambda *a: None)
+        agent._call_llm = mock.Mock(side_effect=RuntimeError("network down"))
+        answer, follow, action = agent.reply_with_action("帮我看看今天的日志", "", self._conv_ctx())
+        self.assertEqual(action, {"action": "prompt_current", "text": "帮我看看今天的日志"})
+
+    def test_prompt_includes_conversation_rules_only_in_conversation(self):
+        conv = build_system_prompt("2026-12-30 04:00", self._conv_ctx(), ACTION_SPECS)
+        self.assertIn("当前会话语音助手", conv)
+        self.assertIn("这句要发给当前会话吗", conv)
+        self.assertIn("梳理口语逻辑", conv)
+        home = build_system_prompt("2026-12-30 04:00", CTX, ACTION_SPECS)
+        self.assertNotIn("当前会话语音助手", home)

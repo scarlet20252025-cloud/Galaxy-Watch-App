@@ -4,4 +4,6 @@
     <string name="complication_status_label">Agent 状态</string>
     <string name="complication_pending_label">待审批</string>
     <string name="complication_voice_label">语音入口</string>
+    <string name="assistant_volume_accessibility_label">系统语音助手音量控制</string>
+    <string name="assistant_volume_accessibility_desc">让小腕调整系统的“人工智能语音助手”音量滑块。仅在调整音量时打开系统音量设置，不会读取其他应用内容。</string>
 </resources>

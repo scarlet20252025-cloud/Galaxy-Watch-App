@@ -136,23 +136,29 @@ object AudioSettings {
             }
         }
         val gain = assistantGainPct(context)
+        val systemReady = AssistantSystemVolume.isConnected()
         val assistant = JSONObject()
-            .put("pct", gain)
             .put("app_gain_pct", gain)
             .put("default_pct", DEFAULT_ASSISTANT_PCT)
             .put("linear_gain", ((gain / ASSISTANT_REFERENCE_PCT).coerceIn(0f, 1.5f) * 100).toInt() / 100f)
-            .put("stream_kind", "in_app_pcm_gain")
+            .put("stream_kind", if (systemReady) "system_stream" else "in_app_pcm_gain")
+            .put("system_accessibility", systemReady)
+        var sysPct = gain
         runCatching {
             if (am != null) {
                 val max = am.getStreamMaxVolume(STREAM_ASSISTANT)
                 if (max > 0) {
                     val level = am.getStreamVolume(STREAM_ASSISTANT)
+                    sysPct = pctOf(level, max)
                     assistant.put("stream_level", level)
                         .put("stream_max", max)
-                        .put("stream_pct", pctOf(level, max))
+                        .put("stream_pct", sysPct)
                 }
             }
         }
+        // When the accessibility bridge is enabled, "assistant volume" means the
+        // system STREAM_ASSISTANT slider itself; otherwise report the app gain.
+        assistant.put("pct", if (systemReady) sysPct else gain)
         out.put("assistant", assistant)
         return out
     }

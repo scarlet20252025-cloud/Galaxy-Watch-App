@@ -32,6 +32,7 @@ import org.json.JSONObject
  */
 object DeviceController {
     private const val TAG = "DeviceController"
+    private const val ASSISTANT_STREAM = 11
     private val DEVICE_ACTIONS = setOf(
         "open_app", "open_system_settings", "media_control",
         "volume_up", "volume_down", "volume_set",
@@ -236,17 +237,33 @@ object DeviceController {
         val rawStream = action.optString("stream").trim()
         val streamName = AudioSettings.normalizeStream(rawStream)
         if (streamName == "assistant") {
-            // Voice assistant TTS plays on USAGE_ASSISTANT -> hidden STREAM_ASSISTANT,
-            // which is NOT user-mutable on this watch (setStreamVolume is a silent
-            // no-op). Control it with the persistent in-app AudioTrack gain instead.
+            // STREAM_ASSISTANT (11) is rejected for third-party apps unless the
+            // caller holds MODIFY_AUDIO_ROUTING (AOSP AudioService setStreamVolume).
+            // Route the change through Settings' own volume slider via the
+            // AccessibilityService when it is enabled; otherwise fall back to the
+            // in-app AudioTrack gain (audible, but does not move the system slider).
+            val sysMin = runCatching { am.getStreamMinVolume(ASSISTANT_STREAM) }.getOrDefault(0)
+            val sysMax = runCatching { am.getStreamMaxVolume(ASSISTANT_STREAM) }.getOrDefault(15)
+            val sysBefore = runCatching { am.getStreamVolume(ASSISTANT_STREAM) }.getOrDefault(0)
+            val pct = action.optString("target").toIntOrNull()?.coerceIn(0, 100)
+                ?: AudioSettings.DEFAULT_ASSISTANT_PCT
+            val sysTarget = when (act) {
+                "volume_up" -> (sysBefore + 1).coerceAtMost(sysMax)
+                "volume_down" -> (sysBefore - 1).coerceAtLeast(sysMin)
+                else -> ((sysMax * pct + 50) / 100).coerceIn(sysMin, sysMax)
+            }
+            val systemRequested = AssistantSystemVolume.request(sysTarget)
+            Log.i(TAG, "volume $act stream=assistant(system) before=$sysBefore target=$sysTarget min=$sysMin max=$sysMax requested=$systemRequested")
+            if (systemRequested) return
             val before = AudioSettings.assistantGainPct(context)
             val target = when (act) {
                 "volume_up" -> (before + AudioSettings.ASSISTANT_PCT_STEP).coerceAtMost(100)
                 "volume_down" -> (before - AudioSettings.ASSISTANT_PCT_STEP).coerceAtLeast(0)
-                else -> action.optString("target").toIntOrNull()?.coerceIn(0, 100) ?: AudioSettings.DEFAULT_ASSISTANT_PCT
+                else -> pct
             }
             val after = AudioSettings.setAssistantGain(context, target)
-            Log.i(TAG, "volume $act stream=assistant(app) before=$before after=$after target=$target ok=true")
+            toast(context, "系统语音助手音量需要开启小腕的辅助功能权限；已调整应用内音量")
+            Log.i(TAG, "volume $act stream=assistant(app-fallback) before=$before after=$after target=$target")
             return
         }
         val stream = AudioSettings.streamIndex(streamName)
