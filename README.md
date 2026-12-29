@@ -156,3 +156,4 @@
 | [docs/92-watchagent-keeper-and-reconnect.md](docs/92-watchagent-keeper-and-reconnect.md) | WatchAgent 断连根治：常驻守护自动发现 DSH 端口并拉起 relay/gateway；手表端看门狗/网络回调/前台恢复立即重连 |
 | [docs/93-watchagent-message-sync-reading.md](docs/93-watchagent-message-sync-reading.md) | 消息同步与阅读重做：DSH 历史预加载/缓存、本地乐观消息持久化、会话全宽气泡与圆形分页全屏阅读器、语音字幕固定几何分页防跳字 |
 | [docs/94-watchagent-markdown-compat.md](docs/94-watchagent-markdown-compat.md) | 会话 Markdown 兼容显示：去原始 #/**/反引号/表格竖线，标题/粗体/列表/引用/代码块/表格转手表可读富文本与纯文本，阅读器修复超多页页码溢出 |
+| [docs/95-watchagent-fold-process-and-translucent-controls.md](docs/95-watchagent-fold-process-and-translucent-controls.md) | 思考过程与工具步骤按轮合并、默认折叠（点开才显示）；恢复顶栏按钮/输入条透明与全高滚动区，纠正裁窄阅读区的回滚 |

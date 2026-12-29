@@ -1311,6 +1311,7 @@ private fun SessionDetailScreen(
     val scope = rememberCoroutineScope()
     val m = watchMetrics()
     val ordered = remember(messages) { messages.sortedBy { it.seq } }
+    val displayMessages = remember(ordered, session.id) { collapseProcessMessages(ordered, session.id) }
     val working = session.state == RunState.WORKING || session.state == RunState.WAITING_APPROVAL
     val canStop = capabilities.supports("session.cancel")
     val hasOlder = session.hasMore && session.beforeSeq > 0L
@@ -1360,12 +1361,16 @@ private fun SessionDetailScreen(
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
+            // Full-height reading pane: messages scroll behind the fully
+            // translucent top buttons and bottom composer (never clipped into
+            // a narrow middle strip). contentPadding keeps first/last reachable.
             modifier = Modifier.fillMaxSize()
-                .padding(top = m.headerTop + m.headerButton + 2.dp)
-                .padding(horizontal = 6.dp)
-                .padding(bottom = bottomOverlay),
+                .padding(horizontal = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
-            contentPadding = PaddingValues(bottom = 4.dp),
+            contentPadding = PaddingValues(
+                top = m.headerTop + m.headerButton + 2.dp,
+                bottom = bottomOverlay + 4.dp,
+            ),
         ) {
             if (hasOlder) {
                 item {
@@ -1393,8 +1398,8 @@ private fun SessionDetailScreen(
                     )
                 }
             }
-            items(count = ordered.size, key = { index -> "msg-${ordered[index].id}" }) { index ->
-                val msg = ordered[index]
+            items(count = displayMessages.size, key = { index -> "msg-${displayMessages[index].id}" }) { index ->
+                val msg = displayMessages[index]
                 MessageBubble(msg, onOpenReader = {
                     Log.i("WatchAgent", "open reader: ${msg.id} len=${msg.text.length}")
                     readerMessage = msg
@@ -1419,8 +1424,8 @@ private fun SessionDetailScreen(
                 .height(26.dp)
                 .widthIn(min = 54.dp, max = 62.dp)
                 .clip(RoundedCornerShape(13.dp))
-                .background(WatchColors.Surface.copy(alpha = 0.18f))
-                .border(2.dp, WatchColors.Ink.copy(alpha = 0.88f), RoundedCornerShape(13.dp))
+                .background(WatchColors.Surface.copy(alpha = 0.06f))
+                .border(1.5.dp, WatchColors.Ink.copy(alpha = 0.72f), RoundedCornerShape(13.dp))
                 .clickable(onClick = onOpenAssistant)
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1531,7 +1536,7 @@ private fun SessionDetailScreen(
                 .width(m.composerWidth)
                 .animateContentSize(animationSpec = tween(220, easing = FastOutSlowInEasing))
                 .clip(composerShape)
-                .background(WatchColors.Surface.copy(alpha = 0.35f))
+                .background(WatchColors.Surface.copy(alpha = 0.10f))
                 .border(2.dp, composerBorder, composerShape),
         ) {
             Column(Modifier.fillMaxWidth()) {
@@ -1735,6 +1740,70 @@ private fun Modifier.edgeScale(listState: LazyListState, key: Any): Modifier =
         transformOrigin = TransformOrigin(0.5f, 0.5f)
     }
 
+/**
+ * Collapse each assistant turn's reasoning/tool progress into ONE folded
+ * process block, matching DSH's folded "thinking and tool steps" presentation.
+ * Intermediate assistant messages with no answer text are not shown as
+ * separate cards; their thinking snippets and tool names accumulate until the
+ * final answer (or the end of the running turn / next user message).
+ */
+private fun collapseProcessMessages(messages: List<ChatMessage>, sessionId: String): List<ChatMessage> {
+    val out = ArrayList<ChatMessage>(messages.size)
+    val thinkingParts = ArrayList<String>()
+    val toolNames = LinkedHashSet<String>()
+    var firstId: String? = null
+    var firstSeq = 0L
+    fun flushProcess() {
+        if (thinkingParts.isEmpty() && toolNames.isEmpty()) return
+        val id = "proc-" + (firstId ?: "turn")
+        out.add(
+            ChatMessage(
+                id = id,
+                role = MessageRole.AGENT,
+                text = "",
+                time = "",
+                sessionId = sessionId,
+                seq = firstSeq,
+                thinking = thinkingParts.joinToString("\n\n"),
+                tools = toolNames.toList(),
+            ),
+        )
+        thinkingParts.clear()
+        toolNames.clear()
+        firstId = null
+        firstSeq = 0L
+    }
+    for (m in messages) {
+        if (m.role == MessageRole.AGENT) {
+            val hasMeta = m.thinking.isNotBlank() || m.tools.isNotEmpty()
+            if (m.text.isBlank()) {
+                // Pure process/placeholder message: fold its metadata, never show it as a bubble.
+                if (!hasMeta) continue
+                if (firstId == null) { firstId = m.id; firstSeq = m.seq }
+                val t = m.thinking.trim()
+                if (t.isNotEmpty() && !thinkingParts.contains(t)) thinkingParts.add(t)
+                toolNames.addAll(m.tools)
+                continue
+            }
+            // Final/answer message: attach its own metadata to the same folded block,
+            // emit the folded block once before the answer, then the answer without meta.
+            if (hasMeta) {
+                if (firstId == null) { firstId = m.id; firstSeq = m.seq }
+                val t = m.thinking.trim()
+                if (t.isNotEmpty() && !thinkingParts.contains(t)) thinkingParts.add(t)
+                toolNames.addAll(m.tools)
+            }
+            flushProcess()
+            out.add(if (hasMeta) m.copy(thinking = "", tools = emptyList()) else m)
+        } else {
+            flushProcess()
+            out.add(m)
+        }
+    }
+    flushProcess()
+    return out
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
@@ -1769,6 +1838,7 @@ private fun MessageBubble(
         }
         return
     }
+    if (!isUser && message.text.isBlank() && !hasMeta) return
     val renderedText = remember(message.id, message.text) { MarkdownFormat.toAnnotated(message.text) }
     val shape = RoundedCornerShape(15.dp)
     val fill: Brush = if (isUser) {
@@ -1784,18 +1854,19 @@ private fun MessageBubble(
         .background(fill)
         .border(1.5.dp, WatchColors.Ink.copy(alpha = 0.86f), shape)
         .padding(horizontal = 8.dp, vertical = 5.dp)
+    val rowClickModifier = if (message.text.isNotBlank()) {
+        Modifier.combinedClickable(
+            onClick = {
+                Log.i("WatchAgent", "bubble clicked: ${message.id} len=${message.text.length}")
+                onOpenReader()
+            },
+            onLongClick = { copyMessage() },
+        )
+    } else {
+        Modifier
+    }
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .combinedClickable(
-                onClick = {
-                    if (message.text.isNotBlank()) {
-                        Log.i("WatchAgent", "bubble clicked: ${message.id} len=${message.text.length}")
-                        onOpenReader()
-                    }
-                },
-                onLongClick = { copyMessage() },
-            ),
+        modifier = modifier.fillMaxWidth().then(rowClickModifier),
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
     ) {
         if (message.text.isNotBlank()) {
@@ -1820,74 +1891,91 @@ private fun MessageBubble(
             }
         }
         if (!isUser && hasMeta) {
-            val summary = buildString {
-                if (message.thinking.isNotBlank()) append("💭 思考")
-                if (message.tools.isNotEmpty()) {
-                    if (isNotEmpty()) append(" · ")
-                    append("🔧 ").append(message.tools.joinToString(" / "))
-                }
-                append(if (expanded) " ▴" else " ▾")
-            }
-            Text(
-                summary,
-                color = TextSecondary,
-                fontSize = 10.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .padding(start = 4.dp, end = 4.dp, top = 4.dp)
-                    .clickable { expanded = !expanded },
+            // Like DSH, thinking and tool steps stay folded by default. The
+            // collapsed header only says what is available; tool names and
+            // thinking text appear only after the user taps it.
+            AssistantProcessBlock(
+                message = message,
+                expanded = expanded,
+                onToggle = { expanded = !expanded },
+                asCard = message.text.isBlank(),
             )
-            if (expanded) {
-                Column(
-                    modifier = Modifier.widthIn(max = 206.dp)
-                        .padding(top = 4.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(WatchColors.SurfaceRaised)
-                        .border(2.dp, WatchColors.Ink, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                ) {
-                    if (message.thinking.isNotBlank()) {
-                        Text(message.thinking, color = TextSecondary, fontSize = 11.sp, lineHeight = 15.sp)
-                    }
-                    if (message.tools.isNotEmpty()) {
-                        Text(
-                            "工具：" + message.tools.joinToString("、"),
-                            color = Accent, fontSize = 10.sp,
-                            modifier = Modifier.padding(top = if (message.thinking.isNotBlank()) 3.dp else 0.dp),
-                        )
-                    }
+        }
+    }
+}
+
+@Composable
+private fun AssistantProcessBlock(
+    message: ChatMessage,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    asCard: Boolean,
+) {
+    val thinking = message.thinking
+    val tools = message.tools
+    val title = buildString {
+        if (thinking.isNotBlank()) append("💭 思考过程")
+        if (tools.isNotEmpty()) {
+            if (isNotEmpty()) append(" · ")
+            append("🔧 ").append(tools.size).append(" 个工具")
+        }
+        append(if (expanded) " ▴" else " ▾")
+    }
+    val header: @Composable () -> Unit = {
+        Text(
+            title,
+            color = TextSecondary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 4.dp, vertical = 3.dp),
+        )
+    }
+    val detail: @Composable () -> Unit = {
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .padding(top = 3.dp)
+                    .widthIn(max = 206.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(WatchColors.SurfaceRaised)
+                    .border(1.5.dp, WatchColors.Ink.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+            ) {
+                if (thinking.isNotBlank()) {
+                    Text(thinking, color = TextSecondary, fontSize = 11.sp, lineHeight = 15.sp)
+                }
+                if (tools.isNotEmpty()) {
+                    Text(
+                        "工具：" + tools.joinToString(" · "),
+                        color = Accent,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(top = if (thinking.isNotBlank()) 3.dp else 0.dp),
+                    )
                 }
             }
         }
-        if (!isUser && message.text.isBlank()) {
-            Box(
-                modifier = Modifier.widthIn(max = 206.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(CardBg)
-                    .border(2.dp, WatchColors.SurfaceBorder, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                Column {
-                    if (message.thinking.isNotBlank()) {
-                        Text(
-                            message.thinking, color = TextSecondary, fontSize = 12.sp, lineHeight = 16.sp,
-                            maxLines = if (expanded) Int.MAX_VALUE else 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (message.tools.isNotEmpty()) {
-                        Text(
-                            "工具：" + message.tools.joinToString(" · "),
-                            color = Accent, fontSize = 10.sp,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    if (message.thinking.isBlank() && message.tools.isEmpty()) {
-                        Text("处理中…", color = TextMuted, fontSize = 11.sp)
-                    }
-                }
-            }
+    }
+    if (asCard) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(WatchColors.Surface.copy(alpha = 0.72f))
+                .border(1.dp, WatchColors.Ink.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 4.dp, vertical = 3.dp),
+        ) {
+            header()
+            detail()
+        }
+    } else {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            header()
+            detail()
         }
     }
 }

@@ -177,8 +177,8 @@ fun RoundIconButton(
                 scaleY = scale
             }
             .clip(CircleShape)
-            .background(if (enabled) WatchColors.Surface.copy(alpha = 0.18f) else WatchColors.SurfaceRaised.copy(alpha = 0.12f))
-            .border(2.dp, WatchColors.Ink.copy(alpha = 0.88f), CircleShape)
+            .background(if (enabled) WatchColors.Surface.copy(alpha = 0.06f) else WatchColors.SurfaceRaised.copy(alpha = 0.08f))
+            .border(1.5.dp, WatchColors.Ink.copy(alpha = 0.72f), CircleShape)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
