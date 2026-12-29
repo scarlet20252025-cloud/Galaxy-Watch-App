@@ -13,6 +13,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import com.scarlet.watchagent.network.AgentRuntime
+import com.scarlet.watchagent.weather.PixelWeather
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -69,6 +70,12 @@ class VoiceController(
         }
     }
     @Volatile private var stopRequested = false
+    /**
+     * Set by a single tap (or a second tap on the composer mic) while the input
+     * is still open. The capture loop then ends the utterance through the normal
+     * voice.end path; it never closes the socket the way stopRequested does.
+     */
+    @Volatile private var finishInputRequested = false
     @Volatile private var phase = VoicePhase.IDLE
     @Volatile private var turnId: String = ""
     @Volatile private var sessionId: String = ""
@@ -153,6 +160,7 @@ class VoiceController(
         if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) return
         stopReplyPlayback()
         stopRequested = false
+        finishInputRequested = false
         normalClose = false
         serverDone = false
         replyDone = true
@@ -180,6 +188,7 @@ class VoiceController(
         if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) return
         stopReplyPlayback()
         stopRequested = false
+        finishInputRequested = false
         normalClose = false
         serverDone = false
         replyDone = true
@@ -219,6 +228,7 @@ class VoiceController(
         if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) return
         stopReplyPlayback()
         stopRequested = false
+        finishInputRequested = false
         normalClose = false
         serverDone = false
         replyDone = true
@@ -258,6 +268,7 @@ class VoiceController(
         if (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR) return
         stopReplyPlayback()
         stopRequested = false
+        finishInputRequested = false
         normalClose = false
         serverDone = false
         replyDone = true
@@ -296,6 +307,7 @@ class VoiceController(
         // Fallback when the reply had no server PCM (e.g. TTS failed/none).
         val oldSocket = socket
         stopRequested = false
+        finishInputRequested = false
         normalClose = false
         serverDone = false
         replyDone = true
@@ -386,19 +398,45 @@ class VoiceController(
                 if (transcriptOnly) {
                     // Safety: never leave the conversation composer locked if the
                     // transcribe-only server answer is lost on the network.
-                    val tid = turnId
-                    main.postDelayed({
-                        if (transcriptOnly && turnId == tid && phase == VoicePhase.WAITING) {
-                            Log.w(TAG, "transcript-only timeout; releasing conversation input")
-                            normalClose = true
-                            try { socket?.close(1000, "timeout") } catch (_: Exception) {}
-                            post(VoiceUiState(phase = VoicePhase.IDLE, label = "语音输入超时", transcript = lastTranscript, reply = null))
-                        }
-                    }, 8000L)
+                    armTranscriptOnlyWatchdog()
                 }
             }
             else -> Unit
         }
+    }
+
+    /**
+     * Early end of the current input (single tap on the voice orb, or tapping
+     * the composer mic again while it is listening). Unlike [stop] this does
+     * not set stopRequested and never closes the socket: the capture loop
+     * flushes what has been recorded, sends `voice.end` and the turn continues
+     * to transcript/reply as usual. Returns true when the tap was consumed by
+     * an input phase (ACKNOWLEDGING / CONNECTING / RECORDING).
+     */
+    fun requestFinishInput(): Boolean {
+        val p = phase
+        if (p != VoicePhase.ACKNOWLEDGING && p != VoicePhase.CONNECTING && p != VoicePhase.RECORDING) {
+            Log.i(TAG, "finish input ignored phase=$p")
+            return false
+        }
+        finishInputRequested = true
+        Log.i(TAG, "finish input requested phase=$p bytesSent=$bytesSent speech=$speechDetected")
+        return true
+    }
+
+    /** Safety: never leave the conversation composer locked if the transcribe-only
+     * server answer is lost on the network. */
+    private fun armTranscriptOnlyWatchdog() {
+        if (!transcriptOnly) return
+        val tid = turnId
+        main.postDelayed({
+            if (transcriptOnly && turnId == tid && phase == VoicePhase.WAITING) {
+                Log.w(TAG, "transcript-only timeout; releasing conversation input")
+                normalClose = true
+                try { socket?.close(1000, "timeout") } catch (_: Exception) {}
+                post(VoiceUiState(phase = VoicePhase.IDLE, label = "语音输入超时", transcript = lastTranscript, reply = null))
+            }
+        }, 8000L)
     }
 
     /**
@@ -420,6 +458,13 @@ class VoiceController(
         runCatching {
             ctx.put("dnd", nm != null && nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL)
         }
+        // Pixel Weather (watch) exposes its synced snapshot through a read-only
+        // ContentProvider. Include it so "天气怎么样" is answered for the city
+        // the watch already shows instead of asking the user where they are.
+        runCatching {
+            val weather = PixelWeather.read(app)
+            if (weather != null) ctx.put("pixel_weather", weather)
+        }
         Log.i(
             TAG,
             "voice context device: canWrite=${ctx.optBoolean("can_write_settings")}" +
@@ -427,6 +472,7 @@ class VoiceController(
                 " overlay=${ctx.optBoolean("overlay")} brightness=${ctx.opt("brightness")}" +
                 " dnd=${ctx.optBoolean("dnd")}",
         )
+        Log.i(TAG, "voice context pixel_weather: ${ctx.optJSONObject("pixel_weather")?.toString() ?: "none"}")
     }
 
     private val listener = object : WebSocketListener() {
@@ -741,6 +787,7 @@ class VoiceController(
         suppressBargeInWhilePlaying = false
         val sock = socket ?: return
         stopRequested = false
+        finishInputRequested = false
         normalClose = false
         serverDone = false
         replyDone = true
@@ -939,12 +986,41 @@ class VoiceController(
             var bargeStreak = 0
             var echoGain = 1.0
             var playbackFrames = 0
+            var manualEndpoint = false
             try {
                 while (!stopRequested) {
                     val n = recorder.read(buffer, 0, buffer.size)
                     if (n <= 0) continue
                     val chunk = buffer.copyOf(n)
                     val now = System.currentTimeMillis()
+                    if (finishInputRequested) {
+                        finishInputRequested = false
+                        manualEndpoint = true
+                        // While the pre-made "我在" ACK is still playing the mic only
+                        // hears its echo; end the input without uploading that echo.
+                        val echoOnly = commandMode && replyPlaying && suppressBargeInWhilePlaying
+                        if (echoOnly) {
+                            preRoll.clear()
+                        } else {
+                            // Flush the current chunk and, before VAD onset, the buffered
+                            // pre-roll so tapping right after speaking never drops audio.
+                            try {
+                                if (commandMode && !speechDetected) {
+                                    while (preRoll.isNotEmpty()) {
+                                        val c = preRoll.removeFirst()
+                                        webSocket.send(c.toByteString())
+                                        bytesSent += c.size
+                                    }
+                                }
+                                webSocket.send(chunk.toByteString())
+                                bytesSent += n
+                            } catch (_: Exception) {
+                            }
+                        }
+                        VoiceRuntime.audioLevel = 0f
+                        Log.i(TAG, "command endpoint: manual tap bytes=%d speech=%b echoOnly=%b".format(bytesSent, speechDetected, echoOnly))
+                        break
+                    }
                     if (commandMode) {
                         if (playbackEndedSignal) {
                             playbackEndedSignal = false
@@ -1164,21 +1240,38 @@ class VoiceController(
                 echoCanceler = null
                 if (!released && !turnCancelled && phase != VoicePhase.ERROR) {
                     if (commandMode) {
-                        if (noSpeech || !speechDetected || bytesSent < MIN_VOICE_BYTES) {
+                        val manual = manualEndpoint
+                        val tooShort = if (manual) {
+                            // An explicit finish with at least a little audio is always
+                            // sent; only a tap with nothing recorded closes the turn.
+                            bytesSent <= 0
+                        } else {
+                            noSpeech || !speechDetected || bytesSent < MIN_VOICE_BYTES
+                        }
+                        if (tooShort) {
                             try {
-                                webSocket.close(1000, if (noSpeech) "no-speech" else "too-short")
+                                webSocket.close(
+                                    1000,
+                                    when {
+                                        manual -> "manual-empty"
+                                        noSpeech -> "no-speech"
+                                        else -> "too-short"
+                                    },
+                                )
                             } catch (_: Exception) {
                             }
                             post(
                                 VoiceUiState(
                                     phase = VoicePhase.IDLE,
-                                    label = if (silentAfterPlayback) "按住说话（16k PCM）" else if (noSpeech) "未听到指令 · 说唤醒词再试" else "按住说话（16k PCM）",
+                                    label = if (manual || silentAfterPlayback) "按住说话（16k PCM）" else if (noSpeech) "未听到指令 · 说唤醒词再试" else "按住说话（16k PCM）",
                                     transcript = lastTranscript,
                                     reply = lastReply,
                                 ),
                             )
                         } else {
+                            if (manual) Log.i(TAG, "command endpoint: voice.end after manual tap bytes=$bytesSent")
                             post(VoiceUiState(phase = VoicePhase.WAITING, label = if (transcriptOnly) "语音输入：识别中…" else "等待回复…", transcript = lastTranscript, reply = lastReply))
+                            if (transcriptOnly) armTranscriptOnlyWatchdog()
                             try {
                                 webSocket.send(
                                     JSONObject()
@@ -1190,7 +1283,7 @@ class VoiceController(
                             } catch (_: Exception) {
                             }
                         }
-                    } else if (bytesSent < MIN_VOICE_BYTES) {
+                    } else if (bytesSent == 0 || (bytesSent < MIN_VOICE_BYTES && !manualEndpoint)) {
                         // A scroll gesture starting on the voice button cancels the press
                         // quickly. Drop sub-0.3s recordings instead of creating chat noise.
                         try {

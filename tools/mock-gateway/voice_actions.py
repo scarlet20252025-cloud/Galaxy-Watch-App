@@ -775,7 +775,11 @@ def parse_fast_command(text: str, context: dict | None = None):
     # ---- filter the session list by a keyword
     if re.fullmatch(r"(?:清除|取消|清空)(?:会话)?(?:搜索|筛选)(?:结果|条件)?(?:吧|啊)?", t) or t in ("清除筛选", "取消筛选"):
         return "好呀，清除会话筛选。", {"action": "session_search", "target": ""}
-    m = re.match(r"(?:搜索|查找|筛选|找一下|找找)(?:会话)?(.+?)(?:的会话)?$", t)
+    # Only explicit session-filter wording is handled here.  Plain “搜索广州天气”
+    # / “搜索 DeepSeek” must fall through to the voice agent's web_search tool.
+    m = (re.match(r"(?:搜索|查找)会话(.+?)(?:的会话)?$", t)
+         or re.match(r"(?:筛选)(.+?)(?:的会话)?$", t)
+         or re.match(r"(?:找一下|找找)(.+?)(?:的会话)$", t))
     if m:
         q = re.sub(r"^(?:关于|有关)", "", m.group(1).strip("：: "))
         if q and q not in ("设置", "审批", "待审批", "首页"):

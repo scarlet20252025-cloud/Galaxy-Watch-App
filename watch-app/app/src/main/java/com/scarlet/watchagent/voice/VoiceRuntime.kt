@@ -200,8 +200,10 @@ object VoiceRuntime {
         val c = controller ?: return
         val phase = _state.value.phase
         if (conversationMode && (phase == VoicePhase.CONNECTING || phase == VoicePhase.RECORDING || phase == VoicePhase.WAITING)) {
-            // Tapping the mic again while listening ends the utterance early.
-            c.stop()
+            // Tapping the mic again while listening ends the utterance early:
+            // flush what was recorded and send voice.end (no cancel / no socket
+            // close) so the transcript still arrives and fills the draft.
+            finishInput()
             return
         }
         if (phase == VoicePhase.PLAYING) {
@@ -224,6 +226,19 @@ object VoiceRuntime {
 
     fun stop() {
         controller?.stop()
+    }
+
+    /**
+     * Single tap on the voice orb / tapping the composer mic again while
+     * listening: end the current input early through the normal voice.end path
+     * (never the cancel path). No-op outside ACKNOWLEDGING/CONNECTING/RECORDING.
+     */
+    fun finishInput() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Handler(Looper.getMainLooper()).post { finishInput() }
+            return
+        }
+        controller?.requestFinishInput()
     }
 
     /** Force exit from the floating orb's cancel button: stop TTS/mic/socket and hide. */

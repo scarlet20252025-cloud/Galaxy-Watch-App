@@ -66,6 +66,7 @@ object VoiceOverlayController {
             wm = manager
             val view = VoiceOrbView(ctx).apply {
                 setOnCancelListener { VoiceRuntime.cancel() }
+                setOnFinishInputListener { VoiceRuntime.finishInput() }
             }
             val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY

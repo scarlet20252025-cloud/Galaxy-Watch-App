@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.bluetooth.BluetoothManager
 import android.net.wifi.WifiManager
 import com.scarlet.watchagent.device.DeviceController
+import com.scarlet.watchagent.weather.PixelWeather
 import android.content.ClipData
 import android.media.AudioManager
 import android.os.BatteryManager
@@ -376,7 +377,10 @@ fun AgentApp() {
                 )
             }
             val curTitle = sessions.firstOrNull { it.id == currentSessionId }?.title ?: ""
-            JSONObject()
+            // Pixel Weather's synced snapshot (read-only provider). Omitted when
+            // unavailable so a missing provider never breaks context building.
+            val pixelWeather = PixelWeather.read(context)
+            val ctx = JSONObject()
                 .put("screen", screenName)
                 .put("session_id", currentSessionId)
                 .put("session_title", curTitle)
@@ -398,6 +402,9 @@ fun AgentApp() {
                 .put("approvals", approvalArr)
                 .put("sessions", listed)
                 .put("models", modelArr)
+            if (pixelWeather != null) ctx.put("pixel_weather", pixelWeather)
+            Log.i("WatchAgent", "voice context pixel_weather: ${pixelWeather?.toString() ?: "none"}")
+            ctx
         }
     }
 
@@ -908,6 +915,7 @@ fun AgentApp() {
                     factory = { ctx ->
                         VoiceOrbView(ctx).apply {
                             setOnCancelListener { VoiceRuntime.cancel() }
+                            setOnFinishInputListener { VoiceRuntime.finishInput() }
                         }
                     },
                     update = { view -> view.setState(voiceState) },

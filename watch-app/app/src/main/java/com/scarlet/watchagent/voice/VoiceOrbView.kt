@@ -58,10 +58,17 @@ class VoiceOrbView @JvmOverloads constructor(
     private var captionLayoutKey: String = ""
     private var replyPage: Int = 0
     private var pendingPageTap: Runnable? = null
+    private var pendingFinishTap: Runnable? = null
     private var cancelListener: (() -> Unit)? = null
+    private var finishInputListener: (() -> Unit)? = null
 
     fun setOnCancelListener(listener: () -> Unit) {
         cancelListener = listener
+    }
+
+    /** Single tap while the input is open (ACKNOWLEDGING / CONNECTING / RECORDING). */
+    fun setOnFinishInputListener(listener: () -> Unit) {
+        finishInputListener = listener
     }
 
     // Double-tap anywhere on the overlay to force-exit (no on-screen X button).
@@ -81,6 +88,7 @@ class VoiceOrbView @JvmOverloads constructor(
                 ) {
                     lastTapUpAt = 0L
                     cancelPendingPageTap()
+                    cancelPendingFinishTap()
                     cancelListener?.invoke()
                 } else {
                     lastTapUpAt = now
@@ -98,12 +106,32 @@ class VoiceOrbView @JvmOverloads constructor(
                         }
                         pendingPageTap = action
                         postDelayed(action, 300L)
+                    } else if (isFinishablePhase(phase)) {
+                        // Single tap = finish the current input early. Wait out the
+                        // 380 ms double-tap window so the second tap of a double-tap
+                        // (force exit) never also fires this. Re-check the phase when
+                        // the timer fires; the controller also validates it.
+                        cancelPendingFinishTap()
+                        val action = Runnable {
+                            pendingFinishTap = null
+                            if (isFinishablePhase(phase)) finishInputListener?.invoke()
+                        }
+                        pendingFinishTap = action
+                        postDelayed(action, SINGLE_TAP_FINISH_DELAY_MS)
                     }
                 }
             }
         }
         // Modal while visible: consume taps so they never leak to the app underneath.
         return true
+    }
+
+    private fun isFinishablePhase(p: VoicePhase): Boolean =
+        p == VoicePhase.ACKNOWLEDGING || p == VoicePhase.CONNECTING || p == VoicePhase.RECORDING
+
+    private fun cancelPendingFinishTap() {
+        pendingFinishTap?.let { removeCallbacks(it) }
+        pendingFinishTap = null
     }
 
     // Timing & continuous physics state
@@ -171,11 +199,15 @@ class VoiceOrbView @JvmOverloads constructor(
 
     fun setState(state: VoiceUiState) {
         // Preserve the last active frame while the host fades the overlay out.
-        if (state.phase == VoicePhase.IDLE) return
+        if (state.phase == VoicePhase.IDLE) {
+            cancelPendingFinishTap()
+            return
+        }
         if (dismissing) cancelDismiss()
 
         val wasIdle = (phase == VoicePhase.IDLE)
         phase = state.phase
+        if (!isFinishablePhase(phase)) cancelPendingFinishTap()
         label = labelFor(state.phase, state.label)
 
         val rawTranscript = state.transcript?.trim().orEmpty()
@@ -222,6 +254,7 @@ class VoiceOrbView @JvmOverloads constructor(
 
     fun startDismiss() {
         cancelPendingPageTap()
+        cancelPendingFinishTap()
         if (!dismissing) {
             dismissing = true
             postInvalidateOnAnimation()
@@ -237,6 +270,7 @@ class VoiceOrbView @JvmOverloads constructor(
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         cancelPendingPageTap()
+        cancelPendingFinishTap()
         lastFrameNanos = 0L
     }
 
@@ -770,6 +804,9 @@ class VoiceOrbView @JvmOverloads constructor(
     }
 
     companion object {
+        /** Double-tap window is 380 ms; a single tap finishes the input just after it. */
+        private const val SINGLE_TAP_FINISH_DELAY_MS = 400L
+
         /**
          * AGSL shader combining:
          * 1. Deep AMOLED radial vignette

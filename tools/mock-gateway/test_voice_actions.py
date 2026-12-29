@@ -151,6 +151,10 @@ class VoiceActionsTests(unittest.TestCase):
             {"action": "session_search", "target": ""},
         )
         self.assertIsNone(action("搜索设置"))
+        # Web-search utterances must fall through to the voice agent, not filter sessions.
+        self.assertIsNone(action("搜索广州天气"))
+        self.assertIsNone(action("帮我搜一下 DeepSeek 最新消息"))
+        self.assertIsNone(action("搜索 DeepSeek 最新消息"))
 
     def test_wakeword(self):
         self.assertEqual(action("开启语音唤醒"), {"action": "wakeword_on"})
