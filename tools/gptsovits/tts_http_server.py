@@ -136,10 +136,15 @@ def hf_shelf(audio, sr, gain_db=-6.0, cut=8000.0):
 
 
 def resample_to_16k(y, sr):
+    """抗混叠下采样到 16 kHz（polyphase FIR 低通；旧版 np.interp 会把 8–16k 折叠成混叠噪声）。"""
+    y = np.asarray(y, dtype=np.float32)
     if sr == 16000:
-        return y.astype(np.float32)
-    n = max(1, int(round(len(y) * 16000.0 / sr)))
-    return np.interp(np.linspace(0, len(y) - 1, n), np.arange(len(y)), y).astype(np.float32)
+        return y
+    from math import gcd
+    from scipy.signal import resample_poly
+    sr = int(sr)
+    g = gcd(sr, 16000)
+    return resample_poly(y, 16000 // g, sr // g).astype(np.float32)
 
 
 class _ShelfStream:
@@ -307,6 +312,28 @@ def load_models(gpt_path, sovits_path):
 def _norm_emotion(emotion):
     emo = ALIAS.get(str(emotion), str(emotion))
     return emo if emo in REFS else "neutral"
+
+
+_EMO_EXCITED = re.compile(r"(哈哈|嘿嘿|好耶|太棒|太好了|真棒|开心|高兴|兴奋|超喜欢|超级|哇|耶|赞)")
+_EMO_GENTLE = re.compile(r"(休息|慢慢|别着急|没关系|辛苦|陪着你|抱抱|晚安|乖)")
+_EMO_HAPPY = re.compile(r"(谢谢|感谢|你好|您好|早上好|早安|晚上好|欢迎回来)")
+_EMO_QUESTION = re.compile(r"(吗|呢)\s*[?？]?$")
+
+
+def detect_emotion(text):
+    """按回复文本粗选参考语气（仅在请求 emotion=auto/未指定时使用）。"""
+    t = (text or "").strip()
+    if not t:
+        return "neutral"
+    if ("？" in t) or ("?" in t) or re.search(r"[吗呢]\s*[。.!！]?$", t):
+        return "question"
+    if _EMO_EXCITED.search(t) or ("！" in t or "!" in t) and re.search(r"[好棒喜欢谢开心高兴爱]", t):
+        return "excited"
+    if _EMO_HAPPY.search(t):
+        return "happy"
+    if _EMO_GENTLE.search(t):
+        return "gentle"
+    return "neutral"
 
 
 def _get_prompt_bundle(emo):
@@ -560,13 +587,17 @@ def _iter_stream_audio32(bundle, text_used, temp, top_p, top_k,
         yield np.zeros(int(iw.hps.data.sampling_rate * 0.3), dtype=np.float32)
 
 
-def synth_pcm16k(text, emotion="neutral", temp=0.45, top_p=0.75, top_k=30,
+def synth_pcm16k(text, emotion="auto", temp=0.45, top_p=0.75, top_k=30,
                  use_cache=True):
-    """整段合成，返回 (pcm_bytes, info_dict)。与旧版输出逐字节等价（固定随机种子时）。"""
-    text = apply_rewrites((text or "").strip())
+    """整段合成，返回 (pcm_bytes, info_dict)。emotion=auto 时按文本自动选参考语气。"""
+    raw_text = text or ""
+    text = apply_rewrites(raw_text.strip())
     if not text:
         raise ValueError("empty text")
-    emo = _norm_emotion(emotion)
+    if str(emotion or "auto") == "auto":
+        emo = detect_emotion(raw_text)
+    else:
+        emo = _norm_emotion(emotion)
     key = (text, emo, float(temp), float(top_p), int(top_k))
     if use_cache:
         cached = _pcm_cache.get(key)
@@ -707,18 +738,19 @@ class Handler(BaseHTTPRequestHandler):
             t0 = time.time()
             with _synth_lock:
                 pcm, info = synth_pcm16k(
-                    text, req.get("emotion", "neutral"),
+                    text, req.get("emotion", "auto"),
                     req.get("temp", 0.45), req.get("top_p", 0.75), req.get("top_k", 30),
                     use_cache=use_cache)
-            print("TTS %s -> %.2fs audio in %.2fs (%d bytes) cache=%s" % (
+            print("TTS %s -> %.2fs audio in %.2fs (%d bytes) cache=%s emo=%s" % (
                 info["text_used"][:40], info["seconds"], time.time() - t0,
-                len(pcm), info.get("cache")), flush=True)
+                len(pcm), info.get("cache"), info.get("emotion")), flush=True)
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(len(pcm)))
             self.send_header("X-Sample-Rate", "16000")
             self.send_header("X-Audio-Seconds", str(info["seconds"]))
             self.send_header("X-Cache", str(info.get("cache", "")))
+            self.send_header("X-Emotion", str(info.get("emotion", "")))
             self.end_headers()
             self.wfile.write(pcm)
         except Exception as exc:

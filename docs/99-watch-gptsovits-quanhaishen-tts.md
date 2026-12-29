@@ -123,3 +123,28 @@
 - 回退网关：`git checkout -- tools/mock-gateway/server.py`，重启 `WatchVoiceGateway`。
 - 警告：P106 为 3GB 卡，禁止同时跑第二个 GPU 推理进程；worker 内存异常增大时先查是否误开流式
   或 Accel/CUDA Graph。每次重启网关/worker 都要确认 worker `/health` 后再重启，避免 sherpa 回退。
+
+## 6. 2026-12-30 02:20 音质与情绪改进（不动权重）
+
+- **16k 重采样抗混叠**：worker 的 `resample_to_16k` 从 `np.interp` 线性插值换成
+  `scipy.signal.resample_poly` 多相 FIR 低通（先低通再 32k→16k，去掉 8–16k 折叠混叠）。
+- **自动语气参考**：`/tts` 未指定 `emotion`（或 `emotion:"auto"`）时，按回复文本自动选
+  `REFS` 语气（question/excited/happy/gentle/neutral，规则见 worker `detect_emotion`）。
+  网关不改，仍 POST 纯文本；worker 返回头 `X-Emotion` 记录所用语气，日志带 `emo=...`。
+- **实测（本机 5 句×6 语气 raw 32k → 4 种 16k 后处理，DNSMOS 均值、越高越好）**：
+
+| 后处理 | OVRL | SIG | BAK | P808 |
+|---|---|---|---|---|
+| 旧：shelf-6 + np.interp | 2.999 | 3.338 | 3.935 | 3.645 |
+| 新：shelf-6 + resample_poly（已上线） | **3.019** | **3.356** | **3.947** | **3.661** |
+| shelf-3 + resample_poly | 3.016 | 3.355 | 3.943 | 3.657 |
+| 无 shelf + resample_poly | 1.770 | 2.706 | 1.912 | 2.357 |
+
+  谱质心 1331→1341 Hz；无 shelf 会让高频噪声 DNSMOS 崩到 1.77 → **6dB 柔化必须保留**。
+  自动语气在各句选中的参考：问句→question（F0std 36.0 vs neutral 29.8）、感叹/开心→excited
+  （37.9）、温柔→gentle（32.3）、问候/感谢→excited/happy。
+- **部署**：已上传 `D:\GPT-SoVITS\scripts\tts_http_server.py`（备份
+  `tts_http_server.py.bak-before-quality-20261230`）并重启 `WatchGPTSovitsTTS` + `WatchVoiceGateway`
+  （33/33 预热完成，health OK）。试听/对照包：`E:\作业\交付\泉海参手表语音-音质与情绪改进-20261230\`。
+- **重新训练不影响当前模型**：权重是独立文件（`fix2ft_sfxclean-e2.ckpt` + `quanhaishen_sp_soup_e12e16.pth`），
+  新训练写新文件不改它们；切权重后必须重启 worker + 网关以清 PCM/回复缓存（缓存只存当前权重产物）。
