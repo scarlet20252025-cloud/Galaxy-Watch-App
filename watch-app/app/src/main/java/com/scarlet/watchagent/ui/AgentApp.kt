@@ -1,6 +1,10 @@
 package com.scarlet.watchagent.ui
 
 import android.Manifest
+import android.app.NotificationManager
+import android.bluetooth.BluetoothManager
+import android.net.wifi.WifiManager
+import com.scarlet.watchagent.device.DeviceController
 import android.content.ClipData
 import android.media.AudioManager
 import android.os.BatteryManager
@@ -343,16 +347,47 @@ fun AgentApp() {
             }
             val bm = context.getSystemService(BatteryManager::class.java)
             val battery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+            val charging = runCatching { bm?.isCharging == true }.getOrDefault(false)
+            val wifiOn = runCatching {
+                context.getSystemService(WifiManager::class.java)?.isWifiEnabled == true
+            }.getOrNull()
+            val btOn = runCatching {
+                context.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled
+            }.getOrNull()
+            val dndOn = runCatching {
+                context.getSystemService(NotificationManager::class.java)
+                    ?.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+            }.getOrDefault(false)
+            val brightnessRaw = runCatching {
+                Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, -1)
+            }.getOrDefault(-1)
+            val brightnessPct = if (brightnessRaw >= 0) (brightnessRaw * 100 + 127) / 255 else -1
+            val approvalArr = JSONArray()
+            approvals.take(5).forEach { ap ->
+                approvalArr.put(
+                    JSONObject().put("id", ap.id).put("session_id", ap.sessionId)
+                        .put("tool", ap.tool).put("summary", ap.summary.take(180))
+                        .put("session_title", sessions.firstOrNull { it.id == ap.sessionId }?.title ?: "")
+                )
+            }
             val curTitle = sessions.firstOrNull { it.id == currentSessionId }?.title ?: ""
             JSONObject()
                 .put("screen", screenName)
                 .put("session_id", currentSessionId)
                 .put("session_title", curTitle)
                 .put("workspace", sessions.firstOrNull { it.id == currentSessionId }?.workspace ?: lastWorkspace)
+                .put("connected", store.connection == ConnectionState.CONNECTED)
+                .put("connection", store.connection.name.lowercase())
                 .put("pending_approvals", approvals.size)
                 .put("running_sessions", sessions.count { it.state == RunState.WORKING || it.state == RunState.WAITING_APPROVAL })
                 .put("wakeword_enabled", wakeWordEnabled)
                 .put("battery", battery)
+                .put("charging", charging)
+                .put("wifi", wifiOn)
+                .put("bluetooth", btOn)
+                .put("dnd", dndOn)
+                .put("brightness", brightnessPct)
+                .put("approvals", approvalArr)
                 .put("sessions", listed)
                 .put("models", modelArr)
         }
@@ -393,6 +428,9 @@ fun AgentApp() {
     LaunchedEffect(Unit) {
         VoiceRuntime.actions.collect { a ->
             val act = a.optString("action")
+            // Device/system actions were already executed by DeviceController
+            // from VoiceRuntime (works even when this screen is not composed).
+            if (DeviceController.handles(act)) return@collect
             when (act) {
                 "navigate" -> {
                     when (a.optString("target")) {

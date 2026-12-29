@@ -1,0 +1,464 @@
+package com.scarlet.watchagent.device
+
+import android.app.NotificationManager
+import android.media.AudioManager
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.AlarmClock
+import android.provider.Settings
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.TextView
+import android.widget.Toast
+import com.scarlet.watchagent.MainActivity
+import com.scarlet.watchagent.network.AgentRuntime
+import org.json.JSONObject
+
+/**
+ * Executes voice-issued device actions that do not depend on the Compose UI.
+ *
+ * Kept process-wide (called from VoiceRuntime) so commands like "打开天气"
+ * work even when WatchAgent's Activity is not in the foreground.  Only the
+ * fixed, safe action list in [DEVICE_ACTIONS] is accepted; there is no generic
+ * intent/URI/component injection path here.
+ */
+object DeviceController {
+    private val DEVICE_ACTIONS = setOf(
+        "open_app", "open_system_settings", "media_control",
+        "volume_up", "volume_down", "volume_set",
+        "dnd_on", "dnd_off",
+        "brightness_set", "brightness_up", "brightness_down",
+        "torch_on", "torch_off", "torch_toggle",
+        "alarm_set", "alarm_show", "timer_set",
+        "reconnect",
+    )
+
+    fun handles(action: String): Boolean = action in DEVICE_ACTIONS
+
+    /** Returns true when this action belongs to the device controller. */
+    fun handle(context: Context, action: JSONObject): Boolean {
+        val act = action.optString("action")
+        if (!handles(act)) return false
+        val app = context.applicationContext
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Handler(Looper.getMainLooper()).post { handle(app, action) }
+            return true
+        }
+        try {
+            when (act) {
+                "open_app" -> openApp(app, action.optString("target").trim())
+                "open_system_settings" -> openSystemSettings(app, action.optString("target").trim())
+                "media_control" -> mediaControl(app, action.optString("target").trim())
+                "volume_up", "volume_down", "volume_set" -> volume(app, act, action)
+                "dnd_on" -> setDnd(app, true)
+                "dnd_off" -> setDnd(app, false)
+                "brightness_set" -> brightnessSet(app, action.optString("target").toIntOrNull() ?: 50)
+                "brightness_up" -> brightnessStep(app, 20)
+                "brightness_down" -> brightnessStep(app, -20)
+                "torch_on" -> TorchOverlay.set(app, true)
+                "torch_off" -> TorchOverlay.set(app, false)
+                "torch_toggle" -> TorchOverlay.set(app, !TorchOverlay.isOn())
+                "alarm_set" -> setAlarm(app, action.optString("target"), action.optString("text"))
+                "alarm_show" -> showAlarms(app)
+                "timer_set" -> setTimer(app, action.optString("target").toIntOrNull(), action.optString("text"))
+                "reconnect" -> {
+                    runCatching { AgentRuntime.ensureStarted(app); AgentRuntime.client.wakeOrReconnect() }
+                    toast(app, "正在重新连接…")
+                }
+            }
+        } catch (e: Exception) {
+            toast(app, "操作失败：${e.message?.take(40) ?: "未知错误"}")
+        }
+        return true
+    }
+
+    // ------------------------------------------------------------ open apps
+
+    private val APP_PACKAGES = mapOf(
+        "天气" to listOf("com.scarlet.pixelweather"),
+        "三星健康" to listOf("com.samsung.android.wear.shealth"),
+        "健康监测" to listOf("com.samsung.android.shealthmonitors", "com.samsung.android.shealthmonitor"),
+    )
+    private val APP_LABELS = mapOf(
+        "天气" to listOf("天气", "像素天气", "Weather", "Pixel Weather"),
+        "音乐" to listOf("音乐", "Music", "网易云音乐", "QQ音乐", "Spotify"),
+        "时钟" to listOf("时钟", "闹钟", "Clock", "Alarm", "Desk Clock"),
+        "日历" to listOf("日历", "Calendar"),
+        "计算器" to listOf("计算器", "Calculator"),
+        "秒表" to listOf("秒表", "计时器", "Stopwatch", "Timer"),
+        "三星健康" to listOf("三星健康", "Samsung Health", "Health"),
+        "健康监测" to listOf("健康监测", "Health Monitor", "Samsung Health Monitor"),
+        "指南针" to listOf("指南针", "Compass"),
+        "地图" to listOf("地图", "Maps"),
+        "心率" to listOf("心率", "Heart Rate"),
+        "睡眠" to listOf("睡眠", "Sleep"),
+        "录音机" to listOf("录音机", "Recorder"),
+        "电话" to listOf("电话", "Phone"),
+        "联系人" to listOf("联系人", "Contacts"),
+        "信息" to listOf("信息", "短信", "Messages"),
+    )
+
+    private fun openApp(context: Context, target: String) {
+        if (target.isBlank()) {
+            toast(context, "要打开哪个应用？")
+            return
+        }
+        val key = target.trim().lowercase()
+        if (key in listOf("watchagent", "手表助手", "小腕", "助手")) {
+            val i = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(i) }
+            return
+        }
+        if (key in listOf("天气", "像素天气", "weather", "pixelweather")) {
+            if (launchPackage(context, "com.scarlet.pixelweather")) return
+        }
+        // Normalise parser aliases (e.g. "weather") to the canonical Chinese key.
+        val canonical = when (key) {
+            "weather", "像素天气", "天气预报" -> "天气"
+            "music", "网易云音乐", "qq音乐", "spotify" -> "音乐"
+            "health", "samsunghealth" -> "三星健康"
+            "shm", "healthmonitor" -> "健康监测"
+            "clock", "alarm" -> "时钟"
+            else -> target.trim()
+        }
+        for (pkg in APP_PACKAGES[canonical].orEmpty()) {
+            if (launchPackage(context, pkg)) return
+        }
+        val labels = APP_LABELS[canonical].orEmpty() + listOf(target.trim())
+        if (launchByLabel(context, labels)) return
+        if (canonical == "时钟" || canonical == "秒表") {
+            if (showAlarms(context, quiet = true)) return
+        }
+        toast(context, "没有找到“$target”")
+    }
+
+    private fun launchPackage(context: Context, pkg: String): Boolean {
+        val intent = context.packageManager.getLaunchIntentForPackage(pkg)
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) ?: return false
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun launchByLabel(context: Context, labels: List<String>): Boolean {
+        val q = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val infos = runCatching { context.packageManager.queryIntentActivities(q, 0) }.getOrDefault(emptyList())
+        val wanted = labels.map { it.lowercase() }.filter { it.isNotBlank() }
+        for (ri in infos) {
+            val label = runCatching { ri.loadLabel(context.packageManager).toString() }.getOrDefault("")
+            val pkg = ri.activityInfo.packageName
+            val hay = (label + " " + pkg).lowercase()
+            if (wanted.any { it.isNotBlank() && (hay == it || hay.contains(it)) }) {
+                val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setClassName(pkg, ri.activityInfo.name)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                return try {
+                    context.startActivity(i)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }
+        return false
+    }
+
+    // ------------------------------------------------------ system settings
+
+    private fun openSystemSettings(context: Context, rawTarget: String) {
+        val target = rawTarget.trim().lowercase().ifBlank { "root" }
+        val intent = when (target) {
+            "wifi" -> Intent(Settings.ACTION_WIFI_SETTINGS)
+            "bluetooth" -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+            "sound", "dnd" -> Intent(Settings.ACTION_SOUND_SETTINGS)
+            "display" -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
+            "location" -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+            "date" -> Intent(Settings.ACTION_DATE_SETTINGS)
+            "apps" -> Intent(Settings.ACTION_APPLICATION_SETTINGS)
+            "battery" -> Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
+            "storage" -> Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
+            "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            "airplane" -> Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)
+            "nfc" -> Intent(Settings.ACTION_NFC_SETTINGS)
+            "security" -> Intent(Settings.ACTION_SECURITY_SETTINGS)
+            "developer" -> Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+            "unknown_sources" -> Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:" + context.packageName),
+            )
+            "watchface" -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
+            else -> Intent(Settings.ACTION_SETTINGS)
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            try {
+                context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                if (target != "root") toast(context, "手表上没有这个设置页，已打开设置")
+            } catch (_: Exception) {
+                toast(context, "无法打开系统设置")
+            }
+        }
+    }
+
+    // --------------------------------------------------------- media/volume
+
+    private fun mediaControl(context: Context, target: String) {
+        val code = when (target.lowercase()) {
+            "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous", "prev" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
+            else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        }
+        val am = context.getSystemService(AudioManager::class.java) ?: return
+        val now = android.os.SystemClock.uptimeMillis()
+        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0))
+        am.dispatchMediaKeyEvent(KeyEvent(now, now + 20, KeyEvent.ACTION_UP, code, 0))
+    }
+
+    private fun streamIndex(name: String): Int = when (name.lowercase()) {
+        "media" -> AudioManager.STREAM_MUSIC
+        "alarm" -> AudioManager.STREAM_ALARM
+        else -> 11 // hidden STREAM_ASSISTANT used by VoiceController TTS
+    }
+
+    private fun volume(context: Context, act: String, action: JSONObject) {
+        val am = context.getSystemService(AudioManager::class.java) ?: return
+        val stream = streamIndex(action.optString("stream", "assistant"))
+        try {
+            when (act) {
+                "volume_up" -> am.adjustStreamVolume(stream, AudioManager.ADJUST_RAISE, 0)
+                "volume_down" -> am.adjustStreamVolume(stream, AudioManager.ADJUST_LOWER, 0)
+                else -> {
+                    val pct = action.optString("target").toIntOrNull()?.coerceIn(0, 100) ?: 50
+                    val max = am.getStreamMaxVolume(stream)
+                    am.setStreamVolume(stream, (max * pct + 50) / 100, 0)
+                }
+            }
+        } catch (_: Exception) {
+            // Some OEMs reject the hidden assistant stream; fall back to media.
+            if (stream == 11) {
+                val fallback = AudioManager.STREAM_MUSIC
+                when (act) {
+                    "volume_up" -> am.adjustStreamVolume(fallback, AudioManager.ADJUST_RAISE, 0)
+                    "volume_down" -> am.adjustStreamVolume(fallback, AudioManager.ADJUST_LOWER, 0)
+                    else -> {
+                        val pct = action.optString("target").toIntOrNull()?.coerceIn(0, 100) ?: 50
+                        val max = am.getStreamMaxVolume(fallback)
+                        am.setStreamVolume(fallback, (max * pct + 50) / 100, 0)
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------- brightness and DND
+
+    private fun brightnessStep(context: Context, delta: Int) {
+        val current = runCatching {
+            Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+        }.getOrDefault(128)
+        val pct = ((current * 100 + 127) / 255).coerceIn(0, 100) + delta
+        brightnessSet(context, pct.coerceIn(1, 100))
+    }
+
+    private fun brightnessSet(context: Context, percent: Int) {
+        val pct = percent.coerceIn(1, 100)
+        if (!Settings.System.canWrite(context)) {
+            toast(context, "需要允许“修改系统设置”权限")
+            try {
+                val i = Intent(
+                    Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                    Uri.parse("package:" + context.packageName),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(i)
+            } catch (_: Exception) {
+                try { context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+            }
+            return
+        }
+        val value = (pct * 255 + 50) / 100
+        Settings.System.putInt(
+            context.contentResolver,
+            Settings.System.SCREEN_BRIGHTNESS_MODE,
+            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+        )
+        Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, value.coerceIn(1, 255))
+        toast(context, "亮度已调到 $pct%")
+    }
+
+    private fun setDnd(context: Context, on: Boolean) {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        if (!nm.isNotificationPolicyAccessGranted) {
+            toast(context, "需要允许“勿扰模式访问”权限")
+            try {
+                context.startActivity(
+                    Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (_: Exception) {
+                openSystemSettings(context, "sound")
+            }
+            return
+        }
+        val filter = if (on) NotificationManager.INTERRUPTION_FILTER_NONE else NotificationManager.INTERRUPTION_FILTER_ALL
+        nm.setInterruptionFilter(filter)
+        toast(context, if (on) "已开启勿扰" else "已关闭勿扰")
+    }
+
+    // ------------------------------------------------------- alarms & timer
+
+    private fun setAlarm(context: Context, target: String, label: String) {
+        val parts = target.trim().split(":")
+        if (parts.size != 2) { toast(context, "闹钟时间格式不对"); return }
+        val hour = parts[0].toIntOrNull()
+        val minute = parts[1].toIntOrNull()
+        if (hour == null || minute == null || hour !in 0..23 || minute !in 0..59) {
+            toast(context, "闹钟时间格式不对")
+            return
+        }
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, hour)
+            putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            if (label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label.take(60))
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (intent.resolveActivity(context.packageManager) == null) {
+            if (!showAlarms(context, quiet = true)) toast(context, "手表上没有可用的闹钟应用")
+            return
+        }
+        try {
+            context.startActivity(intent)
+            toast(context, "已设置 ${"%02d:%02d".format(hour, minute)} 的闹钟")
+        } catch (_: Exception) {
+            toast(context, "闹钟设置失败")
+        }
+    }
+
+    private fun setTimer(context: Context, seconds: Int?, label: String) {
+        if (seconds == null || seconds < 1) { toast(context, "计时时长不对"); return }
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            if (label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label.take(60))
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (intent.resolveActivity(context.packageManager) == null) {
+            toast(context, "手表上没有可用的计时器，已尝试打开时钟")
+            openApp(context, "时钟")
+            return
+        }
+        try {
+            context.startActivity(intent)
+            toast(context, "已设置 ${seconds} 秒计时器")
+        } catch (_: Exception) {
+            toast(context, "计时器设置失败")
+        }
+    }
+
+    private fun showAlarms(context: Context, quiet: Boolean = false): Boolean {
+        val intent = Intent(AlarmClock.ACTION_SHOW_ALARMS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (intent.resolveActivity(context.packageManager) == null) {
+            if (!quiet) toast(context, "手表上没有可用的闹钟应用")
+            return false
+        }
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun toast(context: Context, text: String) {
+        runCatching { Toast.makeText(context, text, Toast.LENGTH_SHORT).show() }
+    }
+}
+
+/**
+ * Full-screen white overlay torch.  Uses the same SYSTEM_ALERT_WINDOW path as
+ * VoiceOverlayController; tap anywhere to dismiss, auto-off after 10 minutes.
+ */
+private object TorchOverlay {
+    private val main = Handler(Looper.getMainLooper())
+    private var view: View? = null
+    private var timeout: Runnable? = null
+    private var lastContext: Context? = null
+
+    fun isOn(): Boolean = view != null
+
+    fun set(context: Context, on: Boolean) {
+        val app = context.applicationContext
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { set(app, on) }
+            return
+        }
+        if (on == isOn()) return
+        if (!on) {
+            timeout?.let { main.removeCallbacks(it) }
+            timeout = null
+            val v = view
+            view = null
+            if (v != null) {
+                runCatching { app.getSystemService(WindowManager::class.java)?.removeView(v) }
+            }
+            return
+        }
+        val wm = app.getSystemService(WindowManager::class.java)
+        if (wm == null) {
+            runCatching { Toast.makeText(app, "无法打开手电筒", Toast.LENGTH_SHORT).show() }
+            return
+        }
+        val density = app.resources.displayMetrics.density
+        val root = FrameLayout(app).apply { setBackgroundColor(0xFFFFFFFF.toInt()) }
+        val hint = TextView(app).apply {
+            text = "手电筒 · 点按关闭"
+            setTextColor(0xFF2A1A0A.toInt())
+            textSize = 12f
+            gravity = Gravity.CENTER
+        }
+        val hintLp = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+        ).apply { bottomMargin = (56 * density).toInt() }
+        root.addView(hint, hintLp)
+        root.setOnClickListener { set(app, false) }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            android.graphics.PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            screenBrightness = 1.0f
+        }
+        try {
+            wm.addView(root, params)
+            view = root
+            lastContext = app
+            val r = Runnable { set(app, false) }
+            timeout = r
+            main.postDelayed(r, 10 * 60 * 1000L)
+        } catch (e: Exception) {
+            runCatching { Toast.makeText(app, "无法打开手电筒：${e.message?.take(40) ?: "权限不足"}", Toast.LENGTH_SHORT).show() }
+        }
+    }
+}

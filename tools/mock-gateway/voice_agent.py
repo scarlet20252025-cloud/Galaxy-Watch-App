@@ -23,7 +23,13 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from voice_actions import parse_fast_command, ALLOWED_ACTIONS
+from voice_actions import (
+    parse_fast_command, ALLOWED_ACTIONS, ACTION_SPECS,
+    validate_watch_action, needs_confirmation, normalize,
+)
+from watch_persona import (
+    AFFIRM_WORDS, CANCEL_WORDS, build_system_prompt, get_persona_card,
+)
 
 DEFAULT_BASE_URL = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
 DEFAULT_MODEL = "deepseek-v4.1-flash-1214"
@@ -79,7 +85,9 @@ class VoiceAgent:
         self._log_sink = log
         self.history: list[dict] = []
         self._pending_action = None
+        self._pending_confirmation = None
         self._turn_context = {}
+        self._current_text = ""
 
     def log(self, *args):
         try:
@@ -130,17 +138,18 @@ class VoiceAgent:
                 "type": "function",
                 "function": {
                     "name": "watch_action",
-                    "description": "在手表上执行真实操作：导航、打开/新建/停止会话、允许或拒绝审批、开关语音唤醒、调音量、向当前 DSH 会话发送消息等。用户要求操作时调用。",
+                    "description": "在手表上执行真实且已获准的操作：WatchAgent 页面/会话/审批、打开应用或系统设置页、媒体与音量、亮度、勿扰、手电筒、闹钟/计时器、重连等。只在用户本轮亲口提出操作意图时调用；审批允许/拒绝必须用户本轮明确说出对应词。只可选枚举中的动作。",
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "action": {
                                 "type": "string",
                                 "enum": sorted(ALLOWED_ACTIONS),
-                                "description": "要执行的操作",
+                                "description": "要执行的操作；含义与参数提示见系统提示中的可用动作列表",
                             },
-                            "target": {"type": "string", "description": "navigate 的目标(home/settings/approvals)、session_open 的标题关键词、volume_set 的百分比等"},
-                            "text": {"type": "string", "description": "prompt_current 要发送的消息内容"},
+                            "target": {"type": "string", "description": "动作目标：如 navigate 的 home/settings/approvals/diagnostics；session_open 的标题或 id；open_app 的应用名；open_system_settings 的 wifi/bluetooth/...；media_control 的 play/pause/next/previous/stop；volume_set/brightness_set 的 0-100；alarm_set 的 HH:MM；timer_set 的秒数"},
+                            "text": {"type": "string", "description": "prompt_current 要发送的消息、session_rename 的新标题、alarm/timer 的标签等"},
+                            "stream": {"type": "string", "description": "仅音量动作可选：assistant（默认语音回复）、media（媒体）、alarm（闹钟）", "enum": ["assistant", "media", "alarm"]},
                         },
                         "required": ["action"],
                     },
@@ -227,24 +236,23 @@ class VoiceAgent:
             act = {"action": action}
             target = str(arguments.get("target") or "").strip()
             body = str(arguments.get("text") or "").strip()
+            stream = str(arguments.get("stream") or "").strip().lower()
             if target:
                 act["target"] = target
             if body:
                 act["text"] = body
-            if action == "session_open" and not target:
-                return "需要告诉我要打开的会话标题或关键词。"
-            if action == "session_rename" and not body:
-                return "需要提供新的会话标题。"
-            if action == "session_model" and not (target or body):
-                return "需要提供要切换的模型 id 或名称。"
+            if stream:
+                act["stream"] = stream
             if action == "session_model" and not target and body:
                 act["target"] = body
                 act.pop("text", None)
-            if action == "prompt_current" and not body:
-                return "需要提供要发送给当前会话的内容。"
+                target = body
             if action in ("approval_allow", "approval_deny") and int(self._turn_context.get("pending_approvals") or 0) <= 0:
                 return "当前没有待审批的事项，不需要调用允许或拒绝。"
-            self._pending_action = act
+            checked, err = validate_watch_action(act, self._current_text)
+            if checked is None:
+                return "不能执行这个手表操作：%s 请直接向用户说明原因，不要声称已完成。" % (err or "不符合规则")
+            self._pending_action = checked
             return "已记录手表操作 %s，手表会在本轮回复后执行；请简短向用户确认。" % action
         return "未知工具：%s" % name
 
@@ -304,6 +312,8 @@ class VoiceAgent:
 
     def reset(self):
         self.history = []
+        self._pending_action = None
+        self._pending_confirmation = None
 
     def reply(self, transcript: str, session_id: str = "") -> str:
         """Answer one user utterance. Never raises; returns fallback text."""
@@ -315,6 +325,50 @@ class VoiceAgent:
         answer, follow_up, _action = self.reply_with_action(transcript, session_id)
         return answer, follow_up
 
+    @staticmethod
+    def _is_affirmation(text: str) -> bool:
+        t = normalize(text)
+        if not t:
+            return False
+        return t in AFFIRM_WORDS or t in (
+            "确认打开", "确认执行", "确认继续", "是的确认", "确认吧", "打开吧",
+            "执行吧", "继续吧", "好的确认", "可以打开",
+        )
+
+    @staticmethod
+    def _is_cancel(text: str) -> bool:
+        t = normalize(text)
+        return t in CANCEL_WORDS or t in (
+            "取消吧", "不用了", "算了", "不要了", "不打开", "不执行", "取消操作",
+        )
+
+    @staticmethod
+    def _confirmation_prompt(action: dict) -> str:
+        target = str((action or {}).get("target") or "")
+        labels = {
+            "accessibility": "无障碍设置", "developer": "开发者选项",
+            "unknown_sources": "安装未知应用权限", "security": "安全设置",
+            "device_admin": "设备管理员设置",
+        }
+        if (action or {}).get("action") == "open_system_settings":
+            what = labels.get(target, "这项设置")
+            return "打开%s可能涉及手表的敏感权限或安全，确认要打开吗？回复“确认”打开，或说“取消”。" % what
+        return "这个操作需要确认，确定要执行吗？回复“确认”执行，或说“取消”。"
+
+    def _finalize_action(self, answer: str, action, user_text: str, follow_up: bool = False):
+        """Apply allowlist validation and the confirmation gate to an action."""
+        if action is None:
+            return answer, follow_up, None
+        checked, err = validate_watch_action(action, user_text)
+        if checked is None:
+            self._pending_action = None
+            return "这个操作我不能执行：%s" % (err or "不符合规则。"), follow_up, None
+        if needs_confirmation(checked):
+            self._pending_confirmation = checked
+            self._pending_action = None
+            return self._confirmation_prompt(checked), True, None
+        return answer, follow_up, checked
+
     def reply_with_action(self, transcript: str, session_id: str = "", context: dict | None = None) -> tuple[str, bool, dict | None]:
         """Return (answer, follow_up, action_or_None).
 
@@ -325,9 +379,24 @@ class VoiceAgent:
         """
         text = (transcript or "").strip()
         self._pending_action = None
+        self._current_text = text
         self._turn_context = context if isinstance(context, dict) else {}
         if not text:
             return "我没有听清，请再说一次。", False, None
+        # A guarded action (e.g. opening developer options) waits for an explicit yes/no.
+        if self._pending_confirmation is not None:
+            pending = self._pending_confirmation
+            if self._is_affirmation(text):
+                self._pending_confirmation = None
+                checked, err = validate_watch_action(dict(pending), text)
+                if checked is None:
+                    return "这个操作不能执行：%s" % (err or "不符合规则。"), False, None
+                self.log("VoiceAgent confirmation accepted: %s" % checked)
+                return "好，已确认。", False, checked
+            if self._is_cancel(text):
+                self._pending_confirmation = None
+                return "好的，已取消。", False, None
+            self._pending_confirmation = None
         t_start = time.monotonic()
         if any(k in text for k in ("清空对话", "重新开始", "忘掉之前", "新话题", "清空记忆")):
             self.history = []
@@ -335,23 +404,16 @@ class VoiceAgent:
         fast = parse_fast_command(text, self._turn_context)
         if fast is not None:
             answer, action = fast
+            answer, _follow, action = self._finalize_action(answer, action, text, False)
             self.log("VoiceAgent fast-command: %r -> action=%s" % (text, action))
             self.history.append({"role": "user", "content": text})
             self.history.append({"role": "assistant", "content": answer})
             self._trim_history()
-            return answer, False, action
+            return answer, _follow, action
         if not self.api_key:
             return "语音助手还没有配置模型密钥，请检查 VOICE_AGENT_API_KEY。", False, None
         tools = self._tool_schemas()
-        context_text = ""
-        if self._turn_context:
-            try:
-                context_text = json.dumps(self._turn_context, ensure_ascii=False)
-            except Exception:
-                context_text = str(self._turn_context)
-        system = _SYSTEM_PROMPT + " 当前本地时间：" + self._current_time_text() + "。"
-        if context_text:
-            system += " 当前手表状态（JSON）：" + context_text + "。请结合状态回答；如有待审批或运行中任务，可在回答里主动提醒用户。"
+        system = build_system_prompt(self._current_time_text(), self._turn_context, ACTION_SPECS)
         messages: list[dict] = [
             {"role": "system", "content": system},
         ] + list(self.history) + [{"role": "user", "content": text}]
@@ -394,11 +456,12 @@ class VoiceAgent:
                 if not answer:
                     answer = "我没想好怎么回答，请再说一次。"
                 follow_up = follow_up or self._looks_like_follow_up(answer)
+                action = self._pending_action
+                self._pending_action = None
+                answer, follow_up, action = self._finalize_action(answer, action, text, follow_up)
                 self.history.append({"role": "user", "content": text})
                 self.history.append({"role": "assistant", "content": answer})
                 self._trim_history()
-                action = self._pending_action
-                self._pending_action = None
                 self.log("VoiceAgent timing: total=%.2fs llm_calls=%d tool_time=%.2fs reply_len=%d follow_up=%s action=%s" % (
                     time.monotonic() - t_start, llm_calls, tool_time, len(answer), follow_up, action))
                 return answer, follow_up, action

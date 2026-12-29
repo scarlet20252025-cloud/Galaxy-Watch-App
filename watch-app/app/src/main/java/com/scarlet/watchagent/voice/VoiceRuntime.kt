@@ -3,6 +3,7 @@ package com.scarlet.watchagent.voice
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import com.scarlet.watchagent.device.DeviceController
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -90,7 +91,12 @@ object VoiceRuntime {
                 onFinalTranscript = { text ->
                     if (text.isNotBlank()) _conversationDraft.tryEmit(text)
                 },
-                onVoiceAction = { action -> _actions.tryEmit(action) },
+                onVoiceAction = { action ->
+                    // Device/system controls execute process-wide, so they also
+                    // work from the wake-word overlay without MainActivity open.
+                    DeviceController.handle(app, action)
+                    _actions.tryEmit(action)
+                },
             )
         }
     }
