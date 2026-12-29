@@ -67,6 +67,7 @@
 - 快速路径上线后（18:52）：
   - 首轮：`end_t=1.766`，`voice.reply=2.047`（**end_to_reply=0.281 s**），首帧 PCM 3.344 s（**reply→first=1.297 s**，Qwen 首块），`done=5.313 s`；回复“你在哪个城市呀？告诉我，我帮你查。”，`follow_up=true`。
   - 第二轮（同一文本，缓存命中）：`end_to_reply=0.109 s`，首帧 PCM 与 `voice.reply` 同一时刻（**reply→first=0.0 s**），总 PCM 130,560 字节。
+  - 33 条预热部署后终验（19:02）：`end_to_reply=0.25 s`，`reply→first=0.0 s`（PCM 与 `voice.done` 同 tick 到达，130,560 字节全部为缓存直出），`reply="你在哪个城市呀？告诉我，我帮你查。"`。
 - 真机日志（18:57 轮，用户语音/回环测试）：
   - 手表：`command endpoint: silence=700 ms`；`voice.reply received follow_up=true` 18:57:08.704；`AudioTrack ready` 18:57:09.429；`stream playback first chunk bytes=3200` 18:57:09.458；`command audio source=6`（开始提前续听）18:57:11.518；`stream playback finished bytes=69120` 18:57:11.793。
   - 服务器：`voice standalone reply sent ... tts_s=1.99 first_pcm_s=1.31`；另一轮 `VoiceAgent timing: total=0.75s llm_calls=1 ...`，`end_to_reply=0.83s`，`first_pcm_s=1.26s`；长句轮 `llm=0.85s`，`end_to_reply=1.10s`，`first_pcm_s=1.03s`。
@@ -79,7 +80,7 @@
 
 ## 7. 部署状态
 
-- PCSERVER：`coopanion_tts.py`、`voice_pipeline.py`、`server.py`、`voice_agent.py`、`watch_persona.py` 已上传并重启 `WatchVoiceGateway`；本次流式/快速路径/提示压缩/KeepAlive 已生效（18:52–18:57 实测来自远端）。`server.py` 的 33 条预热列表在此后追加，需再上传并重启一次；启动后后台预热约 55 s。
+- PCSERVER：`coopanion_tts.py`、`voice_pipeline.py`、`server.py`、`voice_agent.py`、`watch_persona.py` 已上传并重启 `WatchVoiceGateway`；本次流式/快速路径/提示压缩/KeepAlive 已生效（18:52–18:57 实测来自远端）。`server.py` 的 33 条预热列表已于 19:00 上传并重启；日志 `coopanion reply cache prewarmed: 33 phrases in 60.07s`，19:02 终验确认天气追问 PCM 与 `voice.reply` 同 tick 到达。
 - 手表：流式播放 + 600 ms 端点 APK 已构建并安装（`lastUpdateTime=2026-12-29 18:45:41`）；debug 回环服务版本在 18:56 构建但未安装（不影响主功能）。真机 `stream playback first chunk/finished` 已确认。
 - 代码尚未提交；待提交/推送（`git -c http.version=HTTP/1.1 push origin main`）。
 
