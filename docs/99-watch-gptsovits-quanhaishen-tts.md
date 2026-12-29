@@ -148,3 +148,14 @@
   （33/33 预热完成，health OK）。试听/对照包：`E:\作业\交付\泉海参手表语音-音质与情绪改进-20261230\`。
 - **重新训练不影响当前模型**：权重是独立文件（`fix2ft_sfxclean-e2.ckpt` + `quanhaishen_sp_soup_e12e16.pth`），
   新训练写新文件不改它们；切权重后必须重启 worker + 网关以清 PCM/回复缓存（缓存只存当前权重产物）。
+
+## 7. 2026-12-30 02:37 按用户听感回退自动语气
+
+- 用户反馈：“旧语气好一点，音质我听不出什么区别。但是跟我在手表里听到的不一样”。
+- 处理：worker 默认 emotion 改回 `neutral`（`emotion="auto"` 仅在请求显式给出时启用，规则保留）；
+  保留抗混叠 `resample_poly`；重启 `WatchGPTSovitsTTS` + `WatchVoiceGateway`，33/33 预热完成。
+- “手表里听到的不一样”的原因已定位：02:24 左右用户对表说话时正好赶上 worker 重启，
+  网关日志 `gptsovits TTS failed ([WinError 10061] 目标计算机积极拒绝) → falling back to sherpa`，
+  那一轮听到的是 sherpa xiao_ya 的回退音色，不是泉海参。02:37 复测日志确认
+  `tts=gptsovits`，无回退。
+- 回退提交：worker 默认中性（本文件提交 x）。显式 emotion 仍可用（后续做 A/B 时再评估）。

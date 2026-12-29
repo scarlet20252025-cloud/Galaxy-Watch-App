@@ -587,14 +587,14 @@ def _iter_stream_audio32(bundle, text_used, temp, top_p, top_k,
         yield np.zeros(int(iw.hps.data.sampling_rate * 0.3), dtype=np.float32)
 
 
-def synth_pcm16k(text, emotion="auto", temp=0.45, top_p=0.75, top_k=30,
+def synth_pcm16k(text, emotion="neutral", temp=0.45, top_p=0.75, top_k=30,
                  use_cache=True):
-    """整段合成，返回 (pcm_bytes, info_dict)。emotion=auto 时按文本自动选参考语气。"""
+    """整段合成，返回 (pcm_bytes, info_dict)。默认中性参考；仅显式 emotion=auto 才按文本选语气。"""
     raw_text = text or ""
     text = apply_rewrites(raw_text.strip())
     if not text:
         raise ValueError("empty text")
-    if str(emotion or "auto") == "auto":
+    if str(emotion or "neutral") == "auto":
         emo = detect_emotion(raw_text)
     else:
         emo = _norm_emotion(emotion)
@@ -738,7 +738,7 @@ class Handler(BaseHTTPRequestHandler):
             t0 = time.time()
             with _synth_lock:
                 pcm, info = synth_pcm16k(
-                    text, req.get("emotion", "auto"),
+                    text, req.get("emotion", "neutral"),
                     req.get("temp", 0.45), req.get("top_p", 0.75), req.get("top_k", 30),
                     use_cache=use_cache)
             print("TTS %s -> %.2fs audio in %.2fs (%d bytes) cache=%s emo=%s" % (
