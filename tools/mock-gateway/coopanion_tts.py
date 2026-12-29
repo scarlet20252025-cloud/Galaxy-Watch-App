@@ -16,6 +16,7 @@ soft-child-design-2 reference voice.  The full CUDA/PyTorch runtime is needed
 for arbitrary voice packs.
 """
 import argparse
+import base64
 import json
 import os
 import sys
@@ -61,6 +62,79 @@ def synth_to_wav(engine, text, out_path):
         "pieces": len(pieces),
     }
 
+
+
+def _stream_resampler(in_rate, out_rate=16000):
+    """Stateful float32 -> PCM16 linear resampler; 24k -> 16k with no big buffer."""
+    step = float(in_rate) / float(out_rate)
+    state = {"buf": np.empty(0, dtype=np.float32), "pos": 0.0}
+
+    def feed(audio):
+        x = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if x.size == 0:
+            return b""
+        buf = np.concatenate((state["buf"], x)) if state["buf"].size else x
+        pos = state["pos"]
+        n = len(buf)
+        if pos + 1.0 >= n:
+            state["buf"] = buf.copy()
+            return b""
+        count = int((n - 1 - pos) / step) + 1
+        idx = pos + np.arange(count, dtype=np.float64) * step
+        i0 = idx.astype(np.int32)
+        frac = (idx - i0).astype(np.float32)
+        out = buf[i0] * (1.0 - frac) + buf[i0 + 1] * frac
+        new_pos = pos + count * step
+        consumed = int(new_pos)
+        state["buf"] = buf[consumed:].copy()
+        state["pos"] = new_pos - consumed
+        return (np.clip(out, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+
+    def flush():
+        if state["buf"].size == 0:
+            return b""
+        tail = np.clip(state["buf"][:1], -1.0, 1.0)
+        state["buf"] = np.empty(0, dtype=np.float32)
+        state["pos"] = 0.0
+        return (tail * 32767.0).astype("<i2").tobytes()
+
+    return feed, flush
+
+
+def synth_stream(engine, text, request_id, emit):
+    """Synthesize *text* and emit 16 kHz PCM16 chunks as they become ready."""
+    from coopanion_soft_voice.speech_text import model_speech_pieces
+
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("empty text")
+    pieces = model_speech_pieces(engine, text)
+    rate = int(getattr(engine, "sample_rate", 24000))
+    feed, flush = _stream_resampler(rate, 16000)
+    started = time.perf_counter()
+    state = {"bytes": 0, "chunks": 0, "first_ms": None}
+
+    def send_pcm(pcm):
+        if not pcm:
+            return
+        if state["first_ms"] is None:
+            state["first_ms"] = round((time.perf_counter() - started) * 1000)
+        state["bytes"] += len(pcm)
+        state["chunks"] += 1
+        emit({"ok": True, "event": "chunk", "id": request_id,
+              "pcm": base64.b64encode(pcm).decode("ascii")})
+
+    for piece in pieces:
+        def on_audio(audio, *rest, _piece=piece):
+            send_pcm(feed(audio))
+        engine.synthesize_stream(piece, "accepted", on_audio)
+    send_pcm(flush())
+    emit({"ok": True, "event": "done", "id": request_id,
+          "seconds": round(state["bytes"] / 32000.0, 3),
+          "bytes": state["bytes"], "chunks": state["chunks"],
+          "firstMs": state["first_ms"],
+          "elapsedMs": round((time.perf_counter() - started) * 1000),
+          "pieces": len(pieces)})
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
@@ -114,10 +188,23 @@ def main(argv=None):
                 text = req.get("text", "")
                 if not text.strip():
                     raise ValueError("empty text")
-                out = req.get("output") or os.path.join(
-                    tempfile.gettempdir(), "coopanion_tts_%d.wav" % int(time.time() * 1000))
                 if req.get("language"):
                     engine.language = req["language"]
+                if req.get("stream"):
+                    try:
+                        synth_stream(
+                            engine, text, str(req.get("id") or ""),
+                            lambda obj: print(json.dumps(obj, ensure_ascii=False),
+                                              file=protocol, flush=True),
+                        )
+                    except Exception as e:
+                        print(json.dumps({"ok": False, "event": "error",
+                                          "id": str(req.get("id") or ""),
+                                          "error": "%s: %s" % (type(e).__name__, e)},
+                                         ensure_ascii=False), file=protocol, flush=True)
+                    continue
+                out = req.get("output") or os.path.join(
+                    tempfile.gettempdir(), "coopanion_tts_%d.wav" % int(time.time() * 1000))
                 result = synth_to_wav(engine, text, out)
             except Exception as e:
                 result = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}

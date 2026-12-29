@@ -7,6 +7,7 @@ runtime.  This is still an MVP: there is no real LLM here (canned reply), and
 Vosk is optional.
 """
 import array
+import base64
 import json
 import os
 import re
@@ -234,6 +235,58 @@ def synth_coopanion_pcm(text, runtime):
                 except OSError:
                     pass
         raise RuntimeError("coopanion TTS failed: %s" % last_err)
+
+
+def synth_coopanion_stream(text, runtime, on_pcm):
+    """Stream Qwen3-TTS 16 kHz PCM chunks via the persistent helper process.
+
+    Calls on_pcm(pcm16k_bytes) for each ~0.4 s chunk as it is synthesized, so the
+    gateway can forward audio to the watch while the rest is still generating.
+    Returns total bytes.  On error the helper is killed so the next call restarts.
+    """
+    global _qwen_proc, _qwen_stderr
+    runtime = os.path.abspath(runtime)
+    if not os.path.isdir(runtime):
+        raise RuntimeError("coopanion runtime dir not found: " + runtime)
+    with _qwen_lock:
+        proc = _qwen_ensure(runtime)
+        try:
+            proc.stdin.write(json.dumps({"text": text, "stream": True}, ensure_ascii=False) + "\n")
+            proc.stdin.flush()
+            total = 0
+            while True:
+                line = proc.stdout.readline()
+                if not line:
+                    raise RuntimeError("coopanion helper closed stdout")
+                line = line.strip()
+                if not line.startswith("{"):
+                    continue
+                resp = json.loads(line)
+                if resp.get("ok") is False:
+                    raise RuntimeError(resp.get("error") or "coopanion helper failed")
+                event = resp.get("event")
+                if event == "chunk":
+                    pcm = base64.b64decode(resp.get("pcm") or "")
+                    if pcm:
+                        total += len(pcm)
+                        on_pcm(pcm)
+                elif event == "done":
+                    return total
+                elif resp.get("ok") and not event:
+                    raise RuntimeError("unexpected non-stream response from coopanion helper")
+        except Exception:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            _qwen_proc = None
+            if _qwen_stderr is not None:
+                try:
+                    _qwen_stderr.close()
+                except OSError:
+                    pass
+                _qwen_stderr = None
+            raise
 
 
 _sherpa_tts = None

@@ -16,9 +16,11 @@ Configuration (CLI args on server.py or environment variables):
 from __future__ import annotations
 
 import datetime as _dt
+import http.client
 import json
 import os
 import re
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -90,6 +92,7 @@ class VoiceAgent:
         self._awaiting_prompt = False
         self._turn_context = {}
         self._current_text = ""
+        self._http_conn = None
 
     def log(self, *args):
         try:
@@ -224,6 +227,49 @@ class VoiceAgent:
             pass
         return "；".join(parts) + "。"
 
+    _CITY_NAMES = (
+        "北京", "上海", "广州", "深圳", "杭州", "南京", "成都", "重庆", "武汉", "西安",
+        "苏州", "天津", "长沙", "郑州", "青岛", "大连", "厦门", "福州", "昆明", "贵阳",
+        "南宁", "海口", "太原", "济南", "合肥", "南昌", "沈阳", "长春", "哈尔滨", "石家庄",
+        "兰州", "银川", "西宁", "乌鲁木齐", "呼和浩特", "拉萨", "香港", "澳门", "台北",
+        "佛山", "东莞", "珠海", "中山", "惠州", "宁波", "温州", "无锡", "常州", "徐州",
+        "南通", "扬州", "嘉兴", "绍兴", "金华", "台州", "泉州", "漳州", "汕头", "湛江",
+    )
+
+    @staticmethod
+    def _fast_follow_up_answer(text: str, reasons) -> str:
+        t = normalize(text)
+        r = " ".join(str(x or "") for x in (reasons or ()))
+        if any(k in t for k in ("天气", "气温", "温度", "下雨", "刮风")) or "城市" in r or "地点" in r:
+            return "你在哪个城市呀？告诉我，我帮你查。"
+        if any(k in t for k in ("时间", "几点", "日期", "星期几", "几号")):
+            return "你想问的是哪个时间呀？"
+        if any(k in t for k in ("提醒", "闹钟", "日程", "安排")):
+            return "你想定在几点呀？"
+        return "能再说具体一点吗？"
+
+    def _fast_weather_reply(self, text: str):
+        """Answer simple weather questions without an LLM roundtrip.
+
+        Returns (answer, follow_up) or None when this is not a weather query.
+        """
+        if not any(k in text for k in ("天气", "气温", "温度", "下雨", "下雪", "刮风")):
+            return None
+        city = ""
+        for name in self._CITY_NAMES:
+            if name in text:
+                city = name
+                break
+        if not city:
+            m = re.search(r"([\u4e00-\u9fff]{2,4})(?:市)?(?:的)?(?:天气|气温|温度)", text)
+            if m:
+                cand = m.group(1)
+                if cand not in ("今天", "明天", "现在", "今日", "实时", "外面", "这里", "那边", "最近", "这几", "一下"):
+                    city = cand
+        if not city:
+            return "你在哪个城市呀？告诉我，我帮你查。", True
+        return self._get_weather(city), False
+
     def _run_tool(self, name: str, arguments: dict) -> str:
         if name == "get_current_time":
             return self._current_time_text()
@@ -270,6 +316,14 @@ class VoiceAgent:
         return any(cue in text for cue in cues)
 
     # -------------------------------------------------------------- LLM calls
+    def _close_http(self):
+        if self._http_conn is not None:
+            try:
+                self._http_conn.close()
+            except Exception:
+                pass
+            self._http_conn = None
+
     def _post_chat(self, messages: list[dict], tools: list[dict]) -> dict:
         body = {
             "model": self.model,
@@ -280,24 +334,46 @@ class VoiceAgent:
             "temperature": 0.5,
             "max_tokens": 400,
         }
-        req = urllib.request.Request(
-            self.base_url + "/chat/completions",
-            data=json.dumps(body).encode("utf-8"),
-            headers={
-                "Authorization": "Bearer " + self.api_key,
-                "Content-Type": "application/json",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return json.load(resp)
-        except urllib.error.HTTPError as e:
-            detail = ""
+        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        target = urllib.parse.urlsplit(self.base_url + "/chat/completions")
+        path = target.path + (("?" + target.query) if target.query else "")
+        headers = {
+            "Authorization": "Bearer " + self.api_key,
+            "Content-Type": "application/json",
+            "Content-Length": str(len(payload)),
+            "Connection": "keep-alive",
+        }
+        last_error = None
+        for attempt in (0, 1):
             try:
-                detail = e.read().decode("utf-8", "replace")[:200]
-            except Exception:
-                pass
-            raise RuntimeError("LLM HTTP %s: %s" % (e.code, detail))
+                if self._http_conn is None:
+                    if target.scheme == "https":
+                        self._http_conn = http.client.HTTPSConnection(
+                            target.hostname, target.port or 443, timeout=self.timeout,
+                            context=ssl.create_default_context())
+                    else:
+                        self._http_conn = http.client.HTTPConnection(
+                            target.hostname, target.port or 80, timeout=self.timeout)
+                    self._http_conn.connect()
+                self._http_conn.request("POST", path, body=payload, headers=headers)
+                resp = self._http_conn.getresponse()
+                raw = resp.read()
+                if resp.status != 200:
+                    self._close_http()
+                    raise RuntimeError("LLM HTTP %s: %s" % (
+                        resp.status, raw.decode("utf-8", "replace")[:200]))
+                return json.loads(raw.decode("utf-8"))
+            except Exception as e:
+                last_error = e
+                self._close_http()
+                if isinstance(e, RuntimeError) and str(e).startswith("LLM HTTP"):
+                    raise
+                # Idle keep-alive connection may have been closed by the server;
+                # retry once on a fresh connection before surfacing the error.
+                if attempt == 0:
+                    continue
+                raise RuntimeError("LLM connection failed: %s" % str(e)[:200])
+        raise RuntimeError("LLM connection failed: %s" % str(last_error)[:200])
 
     def _call_llm(self, messages: list[dict], tools: list[dict]):
         data = self._post_chat(messages, tools)
@@ -461,10 +537,36 @@ class VoiceAgent:
             self.history.append({"role": "assistant", "content": answer})
             self._trim_history()
             return answer, _follow, action
+        weather_fast = self._fast_weather_reply(text)
+        if weather_fast is not None:
+            answer, follow = weather_fast
+            self.history.append({"role": "user", "content": text})
+            self.history.append({"role": "assistant", "content": answer})
+            self._trim_history()
+            self.log("VoiceAgent fast-weather: %r -> reply_len=%d follow_up=%s" % (text, len(answer), follow))
+            return answer, follow, None
         if not self.api_key:
             return "语音助手还没有配置模型密钥，请检查 VOICE_AGENT_API_KEY。", False, None
         tools = self._tool_schemas()
-        system = build_system_prompt(self._current_time_text(), self._turn_context, ACTION_SPECS)
+        # Trim bloated lists before injecting context into the system prompt:
+        # 40 models / 10 sessions add hundreds of tokens to every LLM prefill.
+        prompt_ctx = dict(self._turn_context or {})
+        try:
+            if isinstance(prompt_ctx.get("sessions"), list):
+                prompt_ctx["sessions"] = [
+                    {k: s.get(k) for k in ("id", "title", "state", "workspace") if k in s}
+                    for s in prompt_ctx["sessions"][:6] if isinstance(s, dict)
+                ]
+            if isinstance(prompt_ctx.get("models"), list):
+                prompt_ctx["models"] = [
+                    {k: m.get(k) for k in ("provider", "id", "name") if k in m}
+                    for m in prompt_ctx["models"][:8] if isinstance(m, dict)
+                ]
+            if isinstance(prompt_ctx.get("approvals"), list):
+                prompt_ctx["approvals"] = prompt_ctx["approvals"][:3]
+        except Exception:
+            prompt_ctx = dict(self._turn_context or {})
+        system = build_system_prompt(self._current_time_text(), prompt_ctx, ACTION_SPECS)
         messages: list[dict] = [
             {"role": "system", "content": system},
         ] + list(self.history) + [{"role": "user", "content": text}]
@@ -482,6 +584,7 @@ class VoiceAgent:
                         "content": msg.get("content") or "",
                         "tool_calls": tool_calls,
                     })
+                    follow_reasons = []
                     for call in tool_calls:
                         fn = call.get("function") or {}
                         name = str(fn.get("name") or "")
@@ -495,6 +598,7 @@ class VoiceAgent:
                         tool_time += time.monotonic() - t_tool
                         if name == "request_follow_up":
                             follow_up = True
+                            follow_reasons.append(str(args.get("reason") or ""))
                         self.log("VoiceAgent tool: %s(%.70s) -> %.100s [%.2fs]" % (
                             name, json.dumps(args, ensure_ascii=False), result, time.monotonic() - t_tool))
                         messages.append({
@@ -502,6 +606,17 @@ class VoiceAgent:
                             "tool_call_id": call.get("id", ""),
                             "content": result,
                         })
+                    if follow_up and not self._pending_actions:
+                        # The first LLM call already asked for follow-up; a second
+                        # LLM call only to restate the question wastes 1-2 seconds.
+                        answer = self._fast_follow_up_answer(text, follow_reasons)
+                        answer, follow_up, action = self._finalize_action(answer, None, text, True)
+                        self.history.append({"role": "user", "content": text})
+                        self.history.append({"role": "assistant", "content": answer})
+                        self._trim_history()
+                        self.log("VoiceAgent timing: total=%.2fs llm_calls=%d tool_time=%.2fs reply_len=%d follow_up=%s action=%s fast_follow_up=1" % (
+                            time.monotonic() - t_start, llm_calls, tool_time, len(answer), follow_up, action))
+                        return answer, follow_up, action
                     continue
                 answer = str(msg.get("content") or "").strip()
                 if not answer:

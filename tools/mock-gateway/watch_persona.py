@@ -146,21 +146,33 @@ def get_persona_card() -> dict:
 
 
 def build_action_catalog(action_specs: dict) -> str:
-    """Render ACTION_SPECS into a compact list for the system prompt."""
-    lines = []
-    for name in sorted(action_specs):
-        spec = action_specs[name]
-        desc = spec.get("desc") or spec.get("summary") or name
-        extra = []
-        if spec.get("target_hint"):
-            extra.append("target: " + spec["target_hint"])
-        if spec.get("text_hint"):
-            extra.append("text: " + spec["text_hint"])
-        if spec.get("risk"):
-            extra.append("risk=" + spec["risk"])
-        suffix = (" [" + "; ".join(extra) + "]") if extra else ""
-        lines.append("- %s：%s%s" % (name, desc, suffix))
-    return "\n".join(lines)
+    """Render a compact grouped action list (all names still present).
+
+    The full ACTION_SPECS descriptions made every LLM call pay ~2.5 KB of prompt
+    prefill; the LLM only needs the action names and argument spellings, while
+    deterministic parsing and watch-side validation enforce the details.
+    """
+    groups = [
+        ("- 导航/会话：navigate(target home/back/settings/approvals/diagnostics)、session_open(target 会话标题或关键词)、"
+         "session_current、session_new(target 工作区名，可选)、session_cancel、session_settings、"
+         "session_rename(text 新标题)、session_pin、session_unpin、session_archive、session_unarchive、"
+         "session_search(target 关键词，空=清除)、session_model(target 模型 id 或名称)、"
+         "session_effort(target off/low/medium/high/xhigh/max/ultra)、prompt_current(text 发到当前会话)、voice_close"),
+        ("- 审批/系统：approval_allow、approval_deny（仅用户本轮亲口允许/拒绝且有审批时）、"
+         "wakeword_on、wakeword_off、reconnect"),
+        ("- 设备：open_app(target 天气/音乐/时钟/日历/计算器/三星健康/健康监测/watchagent 等)、"
+         "open_system_settings(target wifi/bluetooth/sound/display/location/date/apps/battery/storage/"
+         "accessibility/airplane/nfc/security/developer/unknown_sources/root/watchface)、"
+         "media_control(target play/pause/toggle/next/previous/stop)、volume_up、volume_down、"
+         "volume_set(target 0-100, stream assistant/media/alarm)、brightness_up、brightness_down、"
+         "brightness_set(target 0-100)、dnd_on、dnd_off、torch_on、torch_off、torch_toggle、"
+         "alarm_set(target HH:MM, text 标签)、alarm_show、timer_set(target 秒, text 标签)"),
+    ]
+    text = "\n".join(groups)
+    missing = [name for name in sorted(action_specs) if name not in text]
+    if missing:
+        text += "\n- 其他：" + "、".join(missing)
+    return text
 
 
 def build_system_prompt(now_text: str, context: Optional[dict] = None,

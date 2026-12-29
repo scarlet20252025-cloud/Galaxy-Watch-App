@@ -98,6 +98,14 @@ class VoiceController(
     @Volatile private var suppressBargeInWhilePlaying = false
     private var pendingPlaybackPcm: ByteArray? = null
     private var pendingPlaybackEnv: FloatArray? = null
+    // Progressive playback: server streams 16k PCM chunks while Qwen is still
+    // synthesizing. Playback starts on the first chunk instead of waiting for
+    // voice.done; old servers that send everything at once still work.
+    private val playbackQueue = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+    @Volatile private var streamPlaybackStarted = false
+    @Volatile private var streamInputEnded = false
+    @Volatile private var replyHeaderReceived = false
+    @Volatile private var streamBytesWritten = 0L
 
     private fun post(update: VoiceUiState) {
         // Keep the previous ASR/TTS lines until the new turn replaces them. Besides being
@@ -342,6 +350,11 @@ class VoiceController(
     }
 
     private fun openVoiceSocket() {
+        replyHeaderReceived = false
+        streamPlaybackStarted = false
+        streamInputEnded = false
+        streamBytesWritten = 0L
+        playbackQueue.clear()
         val url = voiceUrl()
         val request = try {
             val builder = Request.Builder().url(url)
@@ -473,6 +486,12 @@ class VoiceController(
                         main.post { onVoiceAction?.invoke(action) }
                     }
                     Log.i(TAG, "voice.reply received follow_up=$followUpRequested: ${(lastReply ?: "").take(40)}")
+                    stopReplyPlayback()
+                    playbackQueue.clear()
+                    streamPlaybackStarted = false
+                    streamInputEnded = false
+                    streamBytesWritten = 0L
+                    replyHeaderReceived = true
                     serverDone = false
                     replyDone = false
                     synchronized(replyPcm) { replyPcm.reset() }
@@ -528,9 +547,14 @@ class VoiceController(
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
             if (webSocket !== socket) return
             if (bytes.size == 0) return
-            // Buffer the whole server PCM; playback starts on voice.done while a
-            // new command socket simultaneously listens for barge-in.
-            synchronized(replyPcm) { replyPcm.write(bytes.toByteArray()) }
+            val data = bytes.toByteArray()
+            synchronized(replyPcm) { replyPcm.write(data) }
+            if (replyHeaderReceived && !transcriptOnly && phase == VoicePhase.PLAYING) {
+                // Start playing as soon as the first PCM chunk arrives; later
+                // chunks are queued to the playback thread as they stream in.
+                startStreamingPlaybackIfNeeded()
+                playbackQueue.offer(data)
+            }
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -572,6 +596,68 @@ class VoiceController(
         } else {
             finishIfDone()
         }
+        finishStreamingPlaybackInput()
+    }
+
+    /** Begin streaming AudioTrack playback at the very first received PCM chunk. */
+    private fun startStreamingPlaybackIfNeeded() {
+        if (streamPlaybackStarted) return
+        streamPlaybackStarted = true
+        streamInputEnded = false
+        streamBytesWritten = 0L
+        playbackStop = false
+        replyPlaying = true
+        if (audioTrack == null) startTrack()
+        try {
+            audioTrack?.play()
+        } catch (e: Exception) {
+            Log.w(TAG, "stream AudioTrack play failed: ${e.message}")
+        }
+        playbackThread = Thread({
+            val track = audioTrack
+            var firstLogged = false
+            try {
+                while (!playbackStop) {
+                    val chunk = playbackQueue.poll(50, TimeUnit.MILLISECONDS)
+                    if (chunk != null) {
+                        if (chunk.isEmpty()) break
+                        if (!firstLogged) {
+                            firstLogged = true
+                            Log.i(TAG, "stream playback first chunk bytes=${chunk.size}")
+                        }
+                        var off = 0
+                        while (off < chunk.size && !playbackStop) {
+                            val n = minOf(1600, chunk.size - off)
+                            track?.write(chunk, off, n)
+                            off += n
+                        }
+                        streamBytesWritten += chunk.size
+                    } else if (streamInputEnded) {
+                        break
+                    }
+                }
+                val totalFrames = (streamBytesWritten / 2).toInt()
+                while (!playbackStop && replyPlaying) {
+                    val head = try { track?.playbackHeadPosition ?: 0 } catch (_: Exception) { 0 }
+                    if (head >= totalFrames - 80) break
+                    Thread.sleep(20)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "stream playback error: ${e.message}")
+            }
+            val stopped = playbackStop
+            if (!stopped) {
+                replyPlaying = false
+                Log.i(TAG, "stream playback finished bytes=$streamBytesWritten")
+                main.post { onPlaybackFinished() }
+            }
+        }, "reply-playback").also { it.start() }
+    }
+
+    private fun finishStreamingPlaybackInput() {
+        if (!streamPlaybackStarted) return
+        streamInputEnded = true
+        playbackQueue.offer(ByteArray(0))
     }
 
     /**
@@ -601,6 +687,8 @@ class VoiceController(
         lastTranscript = null
         playbackEndedSignal = false
         val env = buildEnvelope(pcm)
+        replyEnvelope = env
+        replyHeaderReceived = false
         turnId = UUID.randomUUID().toString()
         // Reuse the same reply WebSocket: send voice.start for the next turn and
         // listen while the reply PCM is still playing. This avoids the old-socket
@@ -623,7 +711,9 @@ class VoiceController(
             return
         }
         startRecording(sock)
-        startPlayback(pcm, env)
+        if (!streamPlaybackStarted) {
+            startPlayback(pcm, env)
+        }
         post(VoiceUiState(
             phase = VoicePhase.PLAYING,
             label = if (fu) "正在播放回复…可直接说话" else "正在播放回复…",
@@ -691,6 +781,8 @@ class VoiceController(
     private fun stopReplyPlayback() {
         playbackStop = true
         replyPlaying = false
+        streamInputEnded = true
+        playbackQueue.offer(ByteArray(0))
         playbackThread = null
         releaseTrack()
     }
@@ -1163,6 +1255,12 @@ class VoiceController(
     }
 
     private fun releaseTrack() {
+        playbackStop = true
+        streamInputEnded = true
+        try {
+            playbackQueue.offer(ByteArray(0))
+        } catch (_: Exception) {
+        }
         try {
             audioTrack?.stop()
         } catch (_: Exception) {
@@ -1206,7 +1304,7 @@ class VoiceController(
         private const val KEEP_RMS = 180.0
         private const val PREROLL_CHUNKS = 3
         private const val NO_SPEECH_TIMEOUT_MS = 8000L
-        private const val SILENCE_END_MS = 1300L
+        private const val SILENCE_END_MS = 600L
         private const val MAX_COMMAND_MS = 15000L
     }
 }

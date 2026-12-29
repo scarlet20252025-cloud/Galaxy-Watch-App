@@ -35,7 +35,7 @@ import struct
 import sys
 import time
 
-from voice_pipeline import is_usable_transcript, make_reply, strip_wake_prefix, synth_tts_pcm, transcribe
+from voice_pipeline import is_usable_transcript, make_reply, strip_wake_prefix, synth_tts_pcm, synth_coopanion_stream, synth_sherpa_pcm, transcribe
 from dsh_bridge import DshBridge
 from dsh_voice import DshVoiceLoop
 from voice_agent import VoiceAgent
@@ -759,25 +759,76 @@ class Gateway:
                                 if voice_action:
                                     reply_payload["action"] = voice_action
                                 await self.send(writer, reply_payload)
-                                pcm = b""
+                                pcm_total = 0
                                 t_tts0 = time.monotonic()
+                                t_first_pcm = None
                                 if self.tts_backend != "none":
-                                    try:
-                                        pcm = await asyncio.to_thread(
-                                            synth_tts_pcm, reply_text, backend=self.tts_backend,
-                                            coopanion_runtime=self.coopanion_runtime,
-                                            sherpa_tts_model=self.sherpa_tts_model)
-                                    except Exception as e:
-                                        log("voice standalone tts failed:", e)
-                                        pcm = b""
+                                    if self.tts_backend == "qwen" and self.coopanion_runtime:
+                                        loop = asyncio.get_running_loop()
+                                        pcm_q = asyncio.Queue()
+                                        def _on_pcm(chunk):
+                                            loop.call_soon_threadsafe(pcm_q.put_nowait, chunk)
+                                        def _stream_worker():
+                                            try:
+                                                synth_coopanion_stream(reply_text, self.coopanion_runtime, _on_pcm)
+                                                loop.call_soon_threadsafe(pcm_q.put_nowait, None)
+                                            except Exception as exc:
+                                                loop.call_soon_threadsafe(pcm_q.put_nowait, exc)
+                                        fut = loop.run_in_executor(None, _stream_worker)
+                                        stream_err = None
+                                        try:
+                                            while True:
+                                                item = await pcm_q.get()
+                                                if item is None:
+                                                    break
+                                                if isinstance(item, Exception):
+                                                    stream_err = item
+                                                    break
+                                                if t_first_pcm is None:
+                                                    t_first_pcm = time.monotonic()
+                                                pcm_total += len(item)
+                                                for i in range(0, len(item), 3200):
+                                                    writer.write(encode_frame(0x2, item[i:i + 3200]))
+                                                await writer.drain()
+                                            await fut
+                                        except Exception as exc:
+                                            stream_err = exc
+                                        if stream_err is not None:
+                                            log("voice standalone qwen stream failed:", stream_err)
+                                            if pcm_total == 0 and self.sherpa_tts_model:
+                                                try:
+                                                    fallback_pcm = await asyncio.to_thread(
+                                                        synth_sherpa_pcm, reply_text, self.sherpa_tts_model)
+                                                    if fallback_pcm and t_first_pcm is None:
+                                                        t_first_pcm = time.monotonic()
+                                                    pcm_total += len(fallback_pcm)
+                                                    for i in range(0, len(fallback_pcm), 3200):
+                                                        writer.write(encode_frame(0x2, fallback_pcm[i:i + 3200]))
+                                                    await writer.drain()
+                                                    log("voice standalone tts fallback=sherpa pcm_bytes=%d" % len(fallback_pcm))
+                                                except Exception as e:
+                                                    log("voice standalone tts fallback failed:", e)
+                                    else:
+                                        try:
+                                            pcm = await asyncio.to_thread(
+                                                synth_tts_pcm, reply_text, backend=self.tts_backend,
+                                                coopanion_runtime=self.coopanion_runtime,
+                                                sherpa_tts_model=self.sherpa_tts_model)
+                                        except Exception as e:
+                                            log("voice standalone tts failed:", e)
+                                            pcm = b""
+                                        if pcm:
+                                            t_first_pcm = time.monotonic()
+                                        pcm_total = len(pcm)
+                                        for i in range(0, len(pcm), 3200):
+                                            writer.write(encode_frame(0x2, pcm[i:i + 3200]))
+                                            await writer.drain()
                                 t_tts1 = time.monotonic()
-                                for i in range(0, len(pcm), 3200):
-                                    writer.write(encode_frame(0x2, pcm[i:i + 3200]))
-                                    await writer.drain()
                                 await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t})
-                                log("voice standalone reply sent wall=%s transcript=%r follow_up=%s tts=%s pcm_bytes=%d tts_s=%.2f" % (
+                                log("voice standalone reply sent wall=%s transcript=%r follow_up=%s tts=%s pcm_bytes=%d tts_s=%.2f first_pcm_s=%.2f" % (
                                     time.strftime("%H:%M:%S"), transcript, follow_up,
-                                    self.tts_backend, len(pcm), t_tts1 - t_tts0))
+                                    self.tts_backend, pcm_total, t_tts1 - t_tts0,
+                                    (t_first_pcm - t_tts0) if t_first_pcm is not None else -1.0))
                             else:
                                 # Noise / silence / placeholder: silently end the turn.
                                 # No LLM call and no TTS "didn't catch that" prompt.
@@ -1244,6 +1295,14 @@ async def main():
     if gateway.tts_backend == "qwen" and gateway.coopanion_runtime:
         async def _prewarm_reply_cache():
             phrases = [
+                "你在哪个城市呀？告诉我，我帮你查。",
+                "能再说具体一点吗？",
+                "没听清呢，你再说一遍好吗？",
+                "嗯？我没太听懂，能再说具体一点吗？",
+                "好呀，确认啦。",
+                "好的，已取消。",
+                "好呀，我们重新开始。",
+                "我是小腕呀，能陪你聊天，也能帮你操作手表。",
                 "好呀，打开啦。要对它说什么？",
                 "好，发过去啦。",
                 "好呀，那先不发了。",

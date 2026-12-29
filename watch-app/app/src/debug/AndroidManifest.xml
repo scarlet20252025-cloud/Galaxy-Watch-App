@@ -9,5 +9,8 @@
             android:name="com.scarlet.watchagent.debug.MarkdownPreviewActivity"
             android:exported="true"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <service
+            android:name="com.scarlet.watchagent.debug.VoiceEchoService"
+            android:exported="true" />
     </application>
 </manifest>
