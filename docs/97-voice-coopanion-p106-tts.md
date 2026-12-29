@@ -81,3 +81,28 @@
 - 手表目前 ADB/Wi‑Fi 离线（用户收尾时关闭了手表 Wi‑Fi），本轮是服务端接入与端到端 WS 验证，**尚未在手表真机上实际听新音色**；手表联网并唤醒即可验证。
 - 若 Qwen 2.9s 的 TTS 等待体感过长：可后续实现服务端流式 PCM + 手表边收边播（或对短确认保留 sherpa/更短文本），需改 `server.py` 发送帧逻辑和 `VoiceController` 播放缓冲策略。
 - 远端 `coopanion_tts.py` 异常/超时恢复：当前 helper 失败后 `_qwen_ensure` 会杀进程并下一轮重启；没有单独给 `readline` 设超时，若 runtime 卡死需重启 WatchVoiceGateway。
+
+## 6. 2026-12-29 18:27–18:30 提速优化（服务器火力全开）
+
+按用户要求“服务器性能不需要节省不需要休眠，火力全开达到最好效果”做了以下调整：
+
+### 6.1 已落地的加速
+1. **扩大回复缓存**：`coopanion_tts.py` 在启动引擎后把 `engine.pcm_cache.maximum` 从运行时默认 4 MiB 调到 **128 MiB**（`COOPANION_PCM_CACHE_MB` 可覆盖），并强制 `cache_repeated=True`；重复的精确文本直接走 PCM 缓存（不重新合成）。
+2. **启动后台预热 25 条固定回复**：`server.py` 在网关监听后启动 `_prewarm_reply_cache()`，按顺序预合成快速指令的固定确认语（音量、开关、打开应用/设置、手电筒、勿扰、重连等）以及“打开会话/发过去”等。日志：`coopanion reply cache prewarmed: 25 phrases in 41.79s`。预热在后台进行，不阻塞监听；与用户请求共用 `_qwen_lock`，首次对话若正好撞上最多等当前一句的合成。
+3. **恢复短句上限**：`watch_persona.py` 把“尽量不超过 25 个汉字 / 两句 45 字”收紧到 **20 / 35 个汉字**，身份介绍也缩短；真实 E2E 天气回复从 18 字/3.52s 音频变成 16 字/2.96s 音频，TTS 从 2.91s 降到 **2.59s**。
+4. **TTS 助手进程高优先级**：Windows 下 `subprocess.HIGH_PRIORITY_CLASS` 启动 `coopanion_tts.py`，减少空闲服务器上被其他任务抢占。
+5. **电源/GPU**：PCSERVER 当前电源计划已是 `Bitsum Highest Performance`；已把 AC 的睡眠/休眠/关屏/硬盘超时都设为 0（`powercfg /change ...-timeout-ac 0`），不会休眠。合成负载下实测 P106：**1835 MHz、80–91% 利用率、48–67 W（上限 75 W）、60°C**，已有明显加速；没有观察到降频。
+
+### 6.2 提速实测
+- **预热的固定指令**（`volup.wav`“音量大一点”经真实 `/ws/voice`）：
+  - 1.03s `voice.transcript: "音量大一点。"`
+  - 1.062s `voice.reply: "好呀，调大啦。"`（action=volume_up）
+  - 1.062s 同时收到 `voice.done` / 第一帧 PCM，`tts_delta=0.0s`，pcm_bytes=53,760（1.68s 音频）→ **缓存命中，TTS 等待几乎为 0**。
+- **未被缓存的自由回复**（`cmd_only.wav`“今天天气怎么样？”）：
+  - 3.86s `voice.reply: "你在哪个城市呀？我帮你查查天气。"`
+  - 6.45s 第一帧 PCM / `voice.done`，2.96s 音频；TTS≈2.59s（RTF≈0.87，含重采样与调度）；较短文本+高优先级比 18:09 的 2.91s 略快。
+- **GPU 负载观测**（预热期间）：6 次采样均为 1835 MHz、80–91% 利用率、48–67 W、59–62°C。
+
+### 6.3 还能继续提速的方向（未做，需改手表 APK）
+- 当前手表 `VoiceController` 把 PCM 整段缓存到 `voice.done` 才开播；而运行时在 24k 合成过程中约 **1.0s** 就产生第一块音频，全部 2.4–2.6s 才完成。若改为“helper 流式吐块 → gateway 边收边发 16k PCM → 手表边收边播”，自由回复的首声等待可从约 **2.4–2.9s 降到约 1.0–1.3s**（省 1.4–1.9s）；改动涉及 `coopanion_tts.py`（分块重采样输出）、`server.py`（发送逻辑）、`VoiceController.kt`（AudioTrack 流式播放与早听衔接），且当前手表 ADB/联网离线，需新 APK 真机验证。
+- 进一步换更强 GPU（RTX 4050 参考 RTF 0.39/1660 0.44）可把首次合成再压一半以上；P106 本身约 AMD 核显水平，软件方面已接近该卡上限。

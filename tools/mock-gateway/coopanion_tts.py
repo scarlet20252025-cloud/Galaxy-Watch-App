@@ -85,6 +85,15 @@ def main(argv=None):
         json.dumps({"event": "stage", "stage": name, "detail": detail}, ensure_ascii=False),
         file=sys.stderr, flush=True) if args.serve else None)
     try:
+        # Server has plenty of RAM: keep a much larger exact-phrase PCM cache
+        # (default in the runtime is only 4 MiB) so repeated short replies
+        # such as fast-command confirmations are served in a few milliseconds.
+        try:
+            cache_mb = int(os.environ.get("COOPANION_PCM_CACHE_MB", "128"))
+            engine.pcm_cache.maximum = max(4, cache_mb) * 1024 * 1024
+            engine.cache_repeated = True
+        except Exception:
+            pass
         engine.language = args.language
         if args.text:
             if not args.output:

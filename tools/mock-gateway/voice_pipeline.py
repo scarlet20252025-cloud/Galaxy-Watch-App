@@ -132,6 +132,7 @@ def _qwen_start(runtime):
         bufsize=1,
         cwd=runtime,
         env=env,
+        creationflags=getattr(subprocess, "HIGH_PRIORITY_CLASS", 0) if os.name == "nt" else 0,
     )
     # Wait for the ready line.  The helper writes stages to stderr, so stdout
     # only contains JSON.  If it dies early, include the stderr tail in the error.

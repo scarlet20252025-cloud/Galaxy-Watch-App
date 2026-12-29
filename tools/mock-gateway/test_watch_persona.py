@@ -332,7 +332,7 @@ class FollowUpPromptTests(unittest.TestCase):
 
     def test_short_gentle_anime_persona(self):
         prompt = build_system_prompt("2026-12-29 16:30", CTX, ACTION_SPECS)
-        self.assertIn("不超过 25 个汉字", prompt)
+        self.assertIn("不超过 20 个汉字", prompt)
         self.assertIn("温柔", prompt)
         self.assertIn("二次元", prompt)
         card = get_persona_card()

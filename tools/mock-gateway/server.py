@@ -1241,6 +1241,49 @@ async def main():
             log("hub bridge: enabled ->", args.hub_url, "channel=", args.hub_channel)
             bridge_task = asyncio.create_task(
                 run_hub_bridge(args.hub_url, args.hub_channel, local_url, auth_token, bridge_ssl))
+    if gateway.tts_backend == "qwen" and gateway.coopanion_runtime:
+        async def _prewarm_reply_cache():
+            phrases = [
+                "好呀，打开啦。要对它说什么？",
+                "好，发过去啦。",
+                "好呀，那先不发了。",
+                "好呀，调大啦。",
+                "好呀，调小啦。",
+                "好呀，已静音。",
+                "好呀，打开设置。",
+                "好呀，回到首页。",
+                "好呀，打开天气。",
+                "好呀，打开音乐。",
+                "好呀，打开审批。",
+                "好呀，手电筒亮啦。",
+                "好呀，手电筒关啦。",
+                "好呀，打开系统设置。",
+                "好呀，打开WiFi设置。",
+                "好呀，打开勿扰模式。",
+                "好呀，关闭勿扰模式。",
+                "好呀，调亮屏幕。",
+                "好呀，调暗屏幕。",
+                "好呀，正在重新连接。",
+                "好呀，退出。",
+                "好呀，新建一个会话。",
+                "好呀，打开当前会话设置。",
+                "好呀，回到当前会话。",
+                "好呀，打开诊断。",
+            ]
+            t0 = time.monotonic()
+            done = 0
+            for phrase in phrases:
+                try:
+                    await asyncio.to_thread(
+                        synth_tts_pcm, phrase, backend="qwen",
+                        coopanion_runtime=gateway.coopanion_runtime,
+                        sherpa_tts_model=gateway.sherpa_tts_model)
+                    done += 1
+                except Exception as e:
+                    log("coopanion reply cache prewarm failed:", e)
+                    break
+            log("coopanion reply cache prewarmed: %d phrases in %.2fs" % (done, time.monotonic() - t0))
+        asyncio.create_task(_prewarm_reply_cache())
     await asyncio.gather(*(srv.serve_forever() for srv in servers))
 
 
