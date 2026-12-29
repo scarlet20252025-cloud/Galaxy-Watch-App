@@ -663,12 +663,13 @@ class VoiceAgent:
         body = {
             "model": self.model,
             "messages": messages,
-            "tools": tools,
-            "tool_choice": "auto",
             "stream": False,
             "temperature": 0.5,
             "max_tokens": 400,
         }
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
         payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
         target = urllib.parse.urlsplit(self.base_url + "/chat/completions")
         path = target.path + (("?" + target.query) if target.query else "")
@@ -721,12 +722,13 @@ class VoiceAgent:
         body = {
             "model": self.model,
             "messages": messages,
-            "tools": tools,
-            "tool_choice": "auto",
             "stream": True,
             "temperature": 0.5,
             "max_tokens": 400,
         }
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
         payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
         target = urllib.parse.urlsplit(self.base_url + "/chat/completions")
         path = target.path + (("?" + target.query) if target.query else "")
@@ -1040,9 +1042,16 @@ class VoiceAgent:
         llm_calls = 0
         tool_time = 0.0
         follow_up = False
+        search_calls = 0
+        search_seen = set()
         if pre_search_query:
             t_pre = time.monotonic()
             pre_result = self._run_tool("web_search", {"query": pre_search_query})
+            search_calls += 1
+            try:
+                search_seen.add(_websearch.normalize_query(pre_search_query).lower())
+            except Exception:
+                search_seen.add(pre_search_query.lower())
             pre_elapsed = time.monotonic() - t_pre
             tool_time += pre_elapsed
             call_id = "call_voice_search_1"
@@ -1062,7 +1071,7 @@ class VoiceAgent:
             self.log("VoiceAgent pre-search: query=%r -> result_len=%d [%.2fs]" % (
                 pre_search_query, len(pre_result), pre_elapsed))
         try:
-            for _ in range(4):
+            for _ in range(6):
                 if self._stream_on_sentence is not None:
                     # Only stream plain text while no action is pending: action
                     # turns may override the answer (session_open / confirmation).
@@ -1095,7 +1104,23 @@ class VoiceAgent:
                         except Exception:
                             args = {}
                         t_tool = time.monotonic()
-                        result = self._run_tool(name, args)
+                        if name == "web_search":
+                            q = str(args.get("query") or "").strip()
+                            try:
+                                key = _websearch.normalize_query(q).lower()
+                            except Exception:
+                                key = q.lower()
+                            if search_calls >= 3 or key in search_seen:
+                                result = ("本轮已经搜索过这个关键词或搜索次数已达上限（3 次）。"
+                                          "请不要再调用 web_search，立即根据已有工具结果用一句短话回答用户；"
+                                          "如果资料不足，就如实说没查到明确答案。")
+                                self.log("VoiceAgent web_search skipped (limit/repeat): query=%r search_calls=%d" % (q, search_calls))
+                            else:
+                                search_calls += 1
+                                search_seen.add(key)
+                                result = self._run_tool(name, args)
+                        else:
+                            result = self._run_tool(name, args)
                         tool_time += time.monotonic() - t_tool
                         if name == "request_follow_up":
                             follow_up = True
@@ -1131,8 +1156,31 @@ class VoiceAgent:
                 self.log("VoiceAgent timing: total=%.2fs llm_calls=%d tool_time=%.2fs reply_len=%d follow_up=%s action=%s" % (
                     time.monotonic() - t_start, llm_calls, tool_time, len(answer), follow_up, action))
                 return answer, follow_up, action
-            self.log("VoiceAgent: tool loop exceeded; returning fallback")
-            return "这个问题我想得有点久，请换个说法再试一次。", False, None
+            self.log("VoiceAgent: tool loop exhausted; forcing final answer without tools")
+            try:
+                final_messages = list(messages) + [{
+                    "role": "system",
+                    "content": ("工具调用轮次已经用完。不要再调用任何工具，只根据上面的对话和工具结果，"
+                                "用简短口语化的中文直接回答用户；资料不足就如实说没查到明确答案，"
+                                "不要编造，也不要让用户换个说法。"),
+                }]
+                final_msg = self._call_llm(final_messages, [])
+                llm_calls += 1
+                answer = str(final_msg.get("content") or "").strip()
+            except Exception as exc:
+                self.log("VoiceAgent forced-final error: %s" % str(exc)[:160])
+                answer = ""
+            if not answer:
+                answer = "我查了一下，暂时没找到明确答案，换个更具体的问法试试？"
+            follow_up = self._looks_like_follow_up(answer)
+            action = self._take_pending_action()
+            answer, follow_up, action = self._finalize_action(answer, action, text, follow_up)
+            self.history.append({"role": "user", "content": text})
+            self.history.append({"role": "assistant", "content": answer})
+            self._trim_history()
+            self.log("VoiceAgent timing: total=%.2fs llm_calls=%d tool_time=%.2fs reply_len=%d follow_up=%s action=%s forced_final=1" % (
+                time.monotonic() - t_start, llm_calls, tool_time, len(answer), follow_up, action))
+            return answer, follow_up, action
         except Exception as e:
             self.log("VoiceAgent error: %s: %s" % (type(e).__name__, str(e)[:200]))
             return "语音助手暂时出错了，请稍后再试。", False, None
