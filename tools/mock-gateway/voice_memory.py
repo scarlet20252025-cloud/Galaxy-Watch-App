@@ -492,6 +492,16 @@ class VoiceMemoryStore:
         parts = []
         if prof_text:
             parts.append("【用户画像】\n" + prof_text)
+        with self._lock:
+            recent_eps = list(self._data.get("episodes", [])[-3:])
+        recent_lines = []
+        for ep in recent_eps:
+            u = str(ep.get("user") or ep.get("user_text") or "").strip()[:70]
+            a = str(ep.get("assistant") or ep.get("assistant_text") or "").strip()[:60]
+            if u:
+                recent_lines.append("- 用户：%s%s" % (u, (" / 小腕：" + a) if a else ""))
+        if recent_lines:
+            parts.append("【最近聊过（按时间先后，用于接续话题）】\n" + "\n".join(recent_lines))
         hits = self.search(query, top_k=5, now=now) if query else []
         if hits:
             lines = []

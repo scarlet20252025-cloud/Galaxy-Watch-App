@@ -178,7 +178,7 @@ class _SentenceBuffer:
 class VoiceAgent:
     def __init__(self, base_url: str = "", model: str = "", api_key: str = "",
                  credentials_path: str = "", timeout: float = 30.0,
-                 max_history: int = 12, log=print, memory=None):
+                 max_history: int = 16, log=print, memory=None):
         self.base_url = (base_url or os.environ.get("VOICE_AGENT_BASE_URL")
                          or DEFAULT_BASE_URL).rstrip("/")
         self.model = model or os.environ.get("VOICE_AGENT_MODEL") or DEFAULT_MODEL
@@ -744,7 +744,7 @@ class VoiceAgent:
             "messages": messages,
             "stream": False,
             "temperature": 0.5,
-            "max_tokens": 400,
+            "max_tokens": 600,
         }
         if tools:
             body["tools"] = tools
@@ -803,7 +803,7 @@ class VoiceAgent:
             "messages": messages,
             "stream": True,
             "temperature": 0.5,
-            "max_tokens": 400,
+            "max_tokens": 600,
         }
         if tools:
             body["tools"] = tools
@@ -838,6 +838,8 @@ class VoiceAgent:
                 raise RuntimeError("LLM HTTP %s: %s" % (resp.status, raw.decode("utf-8", "replace")[:200]))
             content_parts = []
             tool_calls: dict[int, dict] = {}
+            finish_reason = ""
+            reasoning_chars = 0
             while True:
                 raw = resp.readline()
                 if not raw:
@@ -855,7 +857,12 @@ class VoiceAgent:
                 choices = obj.get("choices") or []
                 if not choices:
                     continue
+                if choices[0].get("finish_reason"):
+                    finish_reason = str(choices[0].get("finish_reason"))
                 delta = choices[0].get("delta") or {}
+                rc = delta.get("reasoning_content")
+                if rc:
+                    reasoning_chars += len(rc if isinstance(rc, str) else str(rc))
                 c = delta.get("content")
                 if c:
                     if isinstance(c, list):
@@ -886,6 +893,9 @@ class VoiceAgent:
             msg = {"role": "assistant", "content": "".join(content_parts)}
             if tool_calls:
                 msg["tool_calls"] = [tool_calls[k] for k in sorted(tool_calls)]
+            if not msg["content"].strip() and not tool_calls:
+                self.log("VoiceAgent stream empty: finish=%s reasoning_chars=%d" % (finish_reason or "?", reasoning_chars))
+            msg["finish_reason"] = finish_reason
             return msg
         except Exception as e:
             self._close_http()
@@ -1247,19 +1257,24 @@ class VoiceAgent:
         elif self._pending_confirmation is not None:
             fallback = "刚才的操作还等你确认哦。"
         elif idle_count <= 1:
-            fallback = "怎么安静下来啦？在想什么呢？"
+            fallback = "怎么这么安静呀，是在想事情吗？"
         elif idle_count == 2:
-            fallback = "还在这儿呢，想聊点什么呀？"
+            fallback = "我还在听着呢，想聊什么都可以呀。"
         else:
-            fallback = "我先安静听着，想聊了叫我呀。"
+            fallback = "那我先安静陪着你，想聊了叫我一声呀。"
         if not self.api_key:
             return fallback
         slim = {}
         for key in ("screen", "phone_mode", "session_id", "session_title", "workspace",
                     "current_session", "pixel_weather", "running_sessions",
-                    "pending_approvals", "battery", "charging"):
+                    "pending_approvals", "battery", "charging", "reminders"):
             if key in ctx:
                 slim[key] = ctx[key]
+        if isinstance(ctx.get("health"), dict):
+            h = ctx["health"]
+            slim["health"] = {k: h.get(k) for k in (
+                "available", "sleep_minutes", "sleep_start_ms", "sleep_7d_avg_minutes",
+                "sleep_7d_nights", "heart_rate", "steps", "updated_at", "missing") if k in h}
         cur = slim.get("current_session")
         if isinstance(cur, dict):
             msgs = cur.get("messages") if isinstance(cur.get("messages"), list) else []
@@ -1281,8 +1296,10 @@ class VoiceAgent:
                      "不要催促，不要重复之前的问题，不超过 20 个汉字，不要提沉默了多久。")
         else:
             guide = ("用户沉默了一会儿，没有新的话。请你像电话里的贴心搭档一样主动开口："
-                     "如果上面的对话里正聊着某个话题，就顺着这个话题自然追问、补充或推进一句，让对话继续；"
-                     "如果还没聊开，就轻轻关心一下，或抛出一个具体、轻松、日常的话题。"
+                     "优先接着上面的对话或长期记忆里最近聊到的话题继续（比如练车预约、项目、找工作、作息），"
+                     "自然追问、补一句自己的想法或推进一点；如果还没有话题，就结合此刻时间和记忆轻轻关心一句，"
+                     "或抛出一个具体、轻松、有生活感的话题（比如吃饭、天气、正在忙什么），不要泛泛问“在想什么呢”。"
+                     "如果健康数据里有睡眠/步数信息，也可以自然关心作息，但不要生硬报数据。"
                      "只回一句简短口语（尽量不超过 25 个汉字），不要提“沉默/等待/计时”，不要复述上一句，"
                      "不要编造用户没说过的事，不要列清单或 Markdown，不要调用工具或操作手表。")
         memory_note = self.memory.context_for("", max_chars=1000) if self.memory is not None else ""
@@ -1775,7 +1792,26 @@ class VoiceAgent:
                     continue
                 answer = str(msg.get("content") or "").strip()
                 if not answer:
-                    answer = "我没想好怎么回答，请再说一次。"
+                    # Empty content (reasoning budget / transient provider hiccup): retry once
+                    # without tools and with an explicit nudge instead of a canned "say again".
+                    self.log("VoiceAgent empty reply: finish=%s llm_calls=%d; retrying once" % (
+                        msg.get("finish_reason") or "?", llm_calls))
+                    try:
+                        retry_messages = list(messages) + [{
+                            "role": "system",
+                            "content": ("上一轮没有产生可见回复。请直接用 1-2 句自然口语回应用户刚才的话，"
+                                        "像朋友聊天一样接住对方的意思；不要只输出思考，不要空着，"
+                                        "也不要说“请再说一次/没想好怎么回答”。"),
+                        }]
+                        retry_msg = self._call_llm(retry_messages, [])
+                        llm_calls += 1
+                        answer = str(retry_msg.get("content") or "").strip()
+                        if answer:
+                            self.log("VoiceAgent empty retry recovered: len=%d" % len(answer))
+                    except Exception as exc:
+                        self.log("VoiceAgent empty retry error: %s" % str(exc)[:160])
+                    if not answer:
+                        answer = "嗯……我刚刚有点走神，你再跟我说一遍好不好？"
                 follow_up = follow_up or self._looks_like_follow_up(answer)
                 action = self._take_pending_action()
                 answer, follow_up, action = self._finalize_action(answer, action, text, follow_up)

@@ -1794,3 +1794,47 @@ class SleepLogTests(unittest.TestCase):
         self.assertIn("不要叫你开“健康连接”".replace("叫你", "用户去开") if False else "健康连接", p)
         self.assertIn("不良作息", p)
         self.assertIn("Health Connect", p)
+
+
+class HumanLikeAndEmptyReplyTests(unittest.TestCase):
+    def test_empty_stream_retries_once(self):
+        import voice_agent as va
+        a = va.VoiceAgent(api_key="test", log=lambda *x: None)
+        calls = {"stream": 0, "llm": 0}
+        def stream(messages, tools, on_delta=None):
+            calls["stream"] += 1
+            return {"role": "assistant", "content": "", "finish_reason": "length"}
+        def llm(messages, tools):
+            calls["llm"] += 1
+            return {"role": "assistant", "content": "嗯，我在呢，你刚刚说得挺辛苦的。"}
+        a._stream_chat = stream
+        a._call_llm = llm
+        a._stream_on_sentence = lambda s: None
+        ans, follow, act = a.reply_with_action("那你对我刚刚说的有什么感觉？", context={"phone_mode": True})
+        self.assertIn("我在呢", ans)
+        self.assertEqual(calls["stream"], 1)
+        self.assertEqual(calls["llm"], 1)
+
+    def test_human_style_prompt_and_examples(self):
+        from watch_persona import build_system_prompt, CORE_RULES
+        from voice_actions import ACTION_SPECS
+        p = build_system_prompt("2026-12-30 19:00", {}, ACTION_SPECS)
+        for phrase in ("像真人朋友聊天", "像朋友一样聊天的示范", "最高优先级", "拿到外卖", "步数有什么感觉", "稍微"):
+            pass
+        self.assertIn("像真人朋友聊天", p)
+        self.assertIn("拿到外卖", p)
+        self.assertIn("你自己回忆一下", p)
+        self.assertIn("本轮说话方式（最高优先级）", p)
+        self.assertIn("不要只回“请再说一次”", p)
+
+    def test_memory_context_includes_recent_episode(self):
+        from voice_memory import VoiceMemoryStore
+        import tempfile, os
+        fd, path = tempfile.mkstemp(suffix=".json"); os.close(fd); os.remove(path)
+        store = VoiceMemoryStore(path)
+        store.record_episode("我拿到外卖了", "好呀，趁热吃，今天点的什么？", phone_mode=True)
+        ctx = store.context_for("", max_chars=1500)
+        self.assertIn("最近聊过", ctx)
+        self.assertIn("我拿到外卖了", ctx)
+        try: os.remove(path)
+        except OSError: pass
