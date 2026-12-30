@@ -286,3 +286,11 @@
 - 对 12 条 sv<0.79 或 OVRL<2.90 的弱句追加 5 参考×3 roll（165 个新候选），按 sv+0.25*OVRL 重选；
   mean sv .8165→.8136（噪声内），OVRL 2.974→3.027；最差 OVRL 2.668→2.885。
 - 重启 worker/网关：33/33 预热 0.36s；交付 `E:\作业\交付\泉海参GPT-SoVITS-33条固定回复质量强化-20261231.zip`。
+
+## 21. 2026-12-31 04:59 固定回复缓存 33 → 80 条
+
+- voice_actions.py 中 47 条静态“好呀…”回复（上一首/暂停/置顶/取消提醒/手电筒…）加入 prewarm：3 参考×2 roll，
+  sv+0.15*OVRL 选优；80 条合计 mean sv .8151 / OVRL 3.028。
+- gateway server.py 预热清单 33→80（备份 server.py.bak-before-80）；worker manifest 80 条，pcm_cache_entries=81；
+  预热 80/80 in 0.46s；POST “好呀，上一首。” → cache=hit emo=coquettish 49280 bytes。
+- 交付 `E:\作业\交付\泉海参GPT-SoVITS-固定回复扩至80条-20261231.zip`。
