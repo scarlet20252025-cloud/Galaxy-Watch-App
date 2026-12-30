@@ -189,3 +189,15 @@
   33 条 OVRL 均值 2.887→2.970，最低 2.21→2.62；「能再说具体一点吗？」2.21→2.68。
   未命中缓存的自由回复单句合成多花约 1 次采样（约 +0.7–1.5s）；固定短语命中缓存无影响。
 - 备份：worker 旧版 `tts_http_server.py.bak-before-bestof-20261230`（见 PCSERVER scripts 目录）
+
+## 10. 2026-12-31 01:39 新素材（25664292732 / 31404786599）入训 + blend30 上线
+
+- 用户新增两份视频素材：`E:\Downloads\25664292732-1-192.mp4`（1:08）与 `E:\Downloads\31404786599-1-192.mp4`（2:04）。
+  经提取双声道 44.1k→bs368→anvuew dereverb→85/15 blend→VAD→Whisper→DNSMOS/sv：第一份 8 条/27.7s（采用 4 条），第二份 14 条/96.2s（采用 6 条）。
+- 训练集 `quanhaishen_en4.list` = 214 条（clean-180 + 英文补充 24 + 新素材 10）；混合语言特征（prep_en_text）。
+  GPT 从 fix2ft_sfxclean-e2 续训 4 轮（评测不采用）；SoVITS 从 soup 初始化、lr 2e-5、3 轮 → `quanhaishen_en4_e1/e2/e3_s214/428/642.pth`。
+- 评测（7 句，sv/OVRL）：soup 0.781/3.089；en_e3（上一版）0.765/3.063；en4_e3 0.781/2.800；
+  权重插值 blend30（0.3 soup + 0.7 en4_e3）0.786/3.019（本轮上线）；blendE2_70（soup+en4_e2）sv 0.804/OVRL 2.899（备选）。
+- 上线 `quanhaishen_en4blend30.pth`（worker 默认 + weight.json 更新，重启两个计划任务，best-of-2 质量选样生效，33/33 预热 83.9s）。
+  交付 `E:\作业\交付\泉海参GPT-SoVITS-新素材与相似度版-20261231.zip`。
+- 后台继续把 en4 SoVITS 从 e3 续训到 e6（`s2_en4_train2.log`），下轮评 e4–e6。
