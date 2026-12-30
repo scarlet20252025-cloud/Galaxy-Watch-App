@@ -57,8 +57,14 @@
   `cd watch-app && gradle --no-daemon :app:assembleDebug --console=plain` → `BUILD SUCCESSFUL in 1m`；APK `watch-app/app/build/outputs/apk/debug/app-debug.apk`。
 - PCSERVER 已上传 `voice_agent.py`、`watch_persona.py`、`voice_actions.py`、`server.py` 并重启 `WatchVoiceGateway`；Hub `/health` 返回 `backend:true`，网关日志显示 `voice agent: standalone direct-LLM module enabled`、`33/33 phrases prewarmed`。
 - **服务端 idle 协议无声验证**（2026-12-30 14:30，直连 `wss://10.13.24.1:8766/ws/voice`，仅收包不播放）：发送 `voice.start(phone=true)` + `voice.end(idle=true)` 后，1.34s 收到 `voice.reply="诶，你下午这会儿忙不忙呀？"`（`follow_up=true`），随后收到 80,000 字节 PCM 与 `voice.done`（5.62s），证明服务端主动开口链路、上下文、TTS 与续听标记正常。
-- **手表 APK 未能安装**：尝试过 ADB `192.168.137.184:44173`、用户后续提供的 `192.168.137.184:33067` 均连接超时；`adb mdns services` 为空，热点网段 `192.168.137.0/24` 与电脑所在 `10.113.64.0/22` 中均未发现开放 33067 端口的主机（ARP 中仍有 192.168.137.184 条目，但 ping 超时）。待手表屏幕点亮、保持无线调试开启并提供当前无线调试页面的 IP:端口后再安装并做真机（含真实静默 20 秒）验收。
-- 按用户要求没有做带声音的语音/TTS 实测；验证为静默单元测试、构建、部署健康检查与无声协议收包。
+- **真机安装与验证（2026-12-30 14:35–14:39，ADB `192.168.137.184:36001`）**：
+  - 新 APK `app-debug.apk` 安装成功（`lastUpdateTime=2026-12-30 14:35:21`）。
+  - 调试电话页面截图确认底部三个按钮「主动开 / 静音 / 挂断」不越界；真实电话页截图 `phone-proactive-live.png` 显示倒计时 00:29、字幕「诶，还在吗？要不要听听我随便说点啥？」与三按钮。
+  - **静默 20 秒实测**：测试前先把系统 `STREAM_ASSISTANT` 音量设为 0，确保全程无声；启动电话模式后保持沉默，logcat 出现 `VoiceController: phone idle voice.end`（14:37:05.383），随后 `voice.reply received follow_up=true: 诶，还在吗？要不要听听我随便说点啥？`（14:37:07.804），证明 20 秒静默触发、服务端主动开口与续听均正常。
+  - **主动开关实测**：点击「主动开」→ UI 变「主动关」，日志 `phone proactive set enabled=false` / `phone proactive=false`；保持安静 24 秒无任何 `phone idle` 或主动回复；再点击恢复「主动开」。
+  - **静音按钮实测**：点击后 UI 变为「已静音」，再次点击恢复；随后返回键挂断回到 `MainActivity`。
+  - 收尾已恢复：`STREAM_ASSISTANT` 调回 7/15（`volume_set 47` 后 `streamVolume:7`）、`screen_off_timeout=15000`、`stay_on_while_plugged_in=0`、回到 HOME。
+- 带声音的语音/TTS 实测未做；真机验收在系统语音助手音量为 0 的条件下进行，其余为静默单元测试、构建、部署健康检查与无声协议收包。
 
 ## 4. 已知边界
 - 电话模式静默 20 秒触发；连续主动开口最多 3 次，期间用户没有有效语音则不再主动发言，用户一开口即重置次数。
