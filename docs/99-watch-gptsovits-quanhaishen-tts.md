@@ -175,3 +175,17 @@
   备份 `tts_http_server.py.bak-before-en-20261230`。英文 ASR 对比（旧→新）：`happy happy happy` 均识别成功，
   `A B C D E F G` 旧被识别成英文句/新 `ABCDEFG`，中文控制句基本持平（1 句轻微退化）；DNSMOS OVRL 3.021→3.007。
 - 交付包：`E:\作业\交付\泉海参GPT-SoVITS-英文与Happy训练版-20261230.zip`（含权重与旧→新试听）。
+
+## 9. 2026-12-30 18:33 修复“手表里偶尔沙沙”：worker 增加 DNSMOS 质量选样
+
+- 用户反馈：手表里泉海参声音偶尔沙沙，试听无问题（不是 sherpa 回退；日志 17:33 以后全是 tts=gptsovits）。
+- 诊断：审计网关预热的 33 条固定回复音频，DNSMOS OVRL 范围 2.21–3.22（均值 2.89），
+  最低如「能再说具体一点吗？」OVRL 2.21 / SIG 2.73——是 GPT-SoVITS 单次采样抽到噪声较大的 roll；
+  网关又按文本缓存固定回复，坏 roll 会被一直复用。同一句重采 6 次 OVRL 2.67–2.96，单次波动确实存在。
+- 修复：worker 的 `synth_pcm16k` 在未命中缓存时生成 **GPT_BEST_OF=2** 个候选，用 DNSMOS P.835
+  （`D:\GPT-SoVITS\dnsmos\sig_bak_ovr.onnx`，onnxruntime CPU）算 OVRL 取较干净的一版
+  （OVRL≥3.35 提前停止）；`/health` 增加 `best_of`/`dnsmos` 字段；缓存仍按文本存最终选中的 PCM。
+- 结果：重启 worker 后重置 gateway 缓存并重预热 33/33（81s，best-of-2 使其变慢）：
+  33 条 OVRL 均值 2.887→2.970，最低 2.21→2.62；「能再说具体一点吗？」2.21→2.68。
+  未命中缓存的自由回复单句合成多花约 1 次采样（约 +0.7–1.5s）；固定短语命中缓存无影响。
+- 备份：worker 旧版 `tts_http_server.py.bak-before-bestof-20261230`（见 PCSERVER scripts 目录）

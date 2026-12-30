@@ -81,6 +81,8 @@ ALIAS = {"1": "neutral", "2": "happy", "3": "excited", "4": "angry", "5": "gentl
          "6": "coquettish", "7": "sad", "8": "surprised", "9": "question", "10": "tease"}
 DEF_GPT = r"D:\GPT-SoVITS\weights\fix2ft_sfxclean-e2.ckpt"
 DEF_SOVITS = r"D:\GPT-SoVITS\weights\quanhaishen_en_e3_s540.pth"
+DNSMOS_DIR = os.environ.get("GPT_DNSMOS_DIR", r"D:\GPT-SoVITS\dnsmos")
+BEST_OF = max(1, int(os.environ.get("GPT_BEST_OF", "2")))
 AI_FIX = lambda t: re.sub(r"(?i)(?<![A-Za-z])AI(?![A-Za-z])", "诶艾", t)
 DEFAULT_REWRITES = [("集火", "集中火力"), ("等一下", "等等"), ("不是吧", "不会吧")]
 
@@ -587,6 +589,40 @@ def _iter_stream_audio32(bundle, text_used, temp, top_p, top_k,
         yield np.zeros(int(iw.hps.data.sampling_rate * 0.3), dtype=np.float32)
 
 
+_DNSMOS_SESS = None
+_DNSMOS_FAILED = False
+
+
+def _dnsmos_ovrl(pcm):
+    """用 DNSMOS P.835 (sig_bak_ovr.onnx, CPU) 给 16k PCM16 打分，返回 OVRL（越高越干净）。"""
+    global _DNSMOS_SESS, _DNSMOS_FAILED
+    if _DNSMOS_FAILED:
+        return 0.0
+    if _DNSMOS_SESS is None:
+        try:
+            import onnxruntime as ort
+            so = ort.SessionOptions(); so.log_severity_level = 3
+            _DNSMOS_SESS = ort.InferenceSession(os.path.join(DNSMOS_DIR, "sig_bak_ovr.onnx"), so,
+                                                providers=["CPUExecutionProvider"])
+        except Exception:
+            _DNSMOS_FAILED = True
+            traceback.print_exc()
+            return 0.0
+    y = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+    n = int(9.01 * 16000)
+    while len(y) < n:
+        y = np.concatenate([y, y]) if len(y) else np.zeros(n, dtype=np.float32)
+    hops = int(np.floor(len(y) / 16000.0 - 9.01)) + 1
+    ovrs = []
+    for i in range(min(max(1, hops), 4)):
+        seg = y[i * 16000:i * 16000 + n]
+        if len(seg) < n:
+            seg = np.pad(seg, (0, n - len(seg)))
+        s, b, o = [float(x) for x in _DNSMOS_SESS.run(None, {"input_1": seg[None, :].astype(np.float32)})[0][0]]
+        ovrs.append(-0.06766283 * o * o + 1.11546468 * o + 0.04602535)
+    return float(np.mean(ovrs))
+
+
 def synth_pcm16k(text, emotion="neutral", temp=0.45, top_p=0.75, top_k=30,
                  use_cache=True):
     """整段合成，返回 (pcm_bytes, info_dict)。默认中性参考；仅显式 emotion=auto 才按文本选语气。"""
@@ -607,10 +643,20 @@ def synth_pcm16k(text, emotion="neutral", temp=0.45, top_p=0.75, top_k=30,
                             "seconds": round(len(cached) / 32000.0, 2),
                             "synth_sec": 0.0, "bytes": len(cached), "cache": "hit"}
     t0 = time.time()
-    sr, audio = _synth_raw_full(text, emo, float(temp), float(top_p), int(top_k))
-    pcm, n16 = _finalize_full_pcm(audio, sr)
+    rolls = BEST_OF if BEST_OF > 1 else 1
+    best_pcm, best_n16, best_q, best_k = None, 0, -1.0, 0
+    for k in range(rolls):
+        sr, audio = _synth_raw_full(text, emo, float(temp), float(top_p), int(top_k))
+        pcm_k, n16_k = _finalize_full_pcm(audio, sr)
+        q = _dnsmos_ovrl(pcm_k) if (rolls > 1 and not _DNSMOS_FAILED) else 0.0
+        if best_pcm is None or q > best_q:
+            best_pcm, best_n16, best_q, best_k = pcm_k, n16_k, q, k
+        if k + 1 < rolls and best_q >= 3.35:
+            break
+    pcm, n16 = best_pcm, best_n16
     info = {"text_used": text, "emotion": emo, "seconds": round(n16 / 16000.0, 2),
-            "synth_sec": round(time.time() - t0, 2), "bytes": len(pcm), "cache": "miss"}
+            "synth_sec": round(time.time() - t0, 2), "bytes": len(pcm), "cache": "miss",
+            "rolls": rolls, "pick": best_k, "quality": round(best_q, 3) if best_q >= 0 else None}
     if use_cache and pcm:
         _pcm_cache_put(key, pcm)
     return pcm, info
@@ -701,6 +747,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.split("?")[0] in ("/health", "/"):
             self._send_json(200, {"ok": _loaded["ok"], "loaded": _loaded["ok"],
                                   "error": _loaded["error"],
+                                  "best_of": BEST_OF, "dnsmos": not _DNSMOS_FAILED,
                                   "pcm_cache_entries": len(_pcm_cache),
                                   "pcm_cache_bytes": _pcm_cache_bytes})
         else:
@@ -741,9 +788,10 @@ class Handler(BaseHTTPRequestHandler):
                     text, req.get("emotion", "neutral"),
                     req.get("temp", 0.45), req.get("top_p", 0.75), req.get("top_k", 30),
                     use_cache=use_cache)
-            print("TTS %s -> %.2fs audio in %.2fs (%d bytes) cache=%s emo=%s" % (
+            print("TTS %s -> %.2fs audio in %.2fs (%d bytes) cache=%s emo=%s rolls=%s pick=%s q=%s" % (
                 info["text_used"][:40], info["seconds"], time.time() - t0,
-                len(pcm), info.get("cache"), info.get("emotion")), flush=True)
+                len(pcm), info.get("cache"), info.get("emotion"),
+                info.get("rolls"), info.get("pick"), info.get("quality")), flush=True)
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(len(pcm)))
