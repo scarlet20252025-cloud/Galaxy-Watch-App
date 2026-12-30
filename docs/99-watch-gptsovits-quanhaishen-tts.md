@@ -294,3 +294,11 @@
 - gateway server.py 预热清单 33→80（备份 server.py.bak-before-80）；worker manifest 80 条，pcm_cache_entries=81；
   预热 80/80 in 0.46s；POST “好呀，上一首。” → cache=hit emo=coquettish 49280 bytes。
 - 交付 `E:\作业\交付\泉海参GPT-SoVITS-固定回复扩至80条-20261231.zip`。
+
+## 22. 2026-12-31 05:23 soup 无增益 + 日志高频句片段预热（80→94）
+
+- SoVITS cl208 e1–e4 soup 对比 e3（3 roll×7 句）：sv .7882 vs .7857、OVRL 2.992 vs 2.995 → 噪声内，不换。
+- 解析 voice.log 历史回复：自由回复按标点切句 TTS → 高频句子级片段“你在哪个城市呀？”(27)、“告诉我，我帮你查。”(26)、
+  “要对它说什么？”(4) 等 14 条未预热；3 参考×2 roll 选优加入 manifest（80→94）；gateway 预热清单同步 94 条。
+- 验证：worker pcm_cache_entries=95；POST “你在哪个城市呀？” cache=hit emo=coquettish；预热 94/94 in 0.96s。
+- 交付 `E:\作业\交付\泉海参GPT-SoVITS-高频片段补充预热-20261231.zip`。
