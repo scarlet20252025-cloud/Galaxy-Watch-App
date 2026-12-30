@@ -340,6 +340,15 @@ object HealthManager {
         }
     }
 
+    private fun readPhoneSleep(ctx: Context): JSONObject? {
+        return runCatching {
+            val uri = android.net.Uri.parse("content://com.scarlet.pixelweather.weather/sleep")
+            ctx.contentResolver.query(uri, arrayOf("payload"), null, null, null)?.use { c ->
+                if (c.moveToFirst()) JSONObject(c.getString(0)) else null
+            }
+        }.onFailure { Log.w(TAG, "read phone sleep failed: ${it.message}") }.getOrNull()
+    }
+
     private fun isStale(ctx: Context, maxAgeMs: Long): Boolean {
         val updated = prefs(ctx).getLong("snapshot_updated_at", 0L)
         return System.currentTimeMillis() - updated > maxAgeMs
@@ -358,8 +367,17 @@ object HealthManager {
         val now = System.currentTimeMillis()
         val manualMinutes = p.getInt("manual_sleep_minutes", -1)
         val manualAt = p.getLong("manual_sleep_at", 0L)
+        val manualEnd = p.getLong("manual_sleep_end", manualAt)
         val useManual = manualMinutes > 0 && now - manualAt < 36L * 3600_000L
-        out.put("available", (raw.optBoolean("available", false) || useManual) && hasAnyPermission)
+        // Phone Health Connect bridge (PixelWeather provider /sleep): Samsung Health
+        // sleep synced to the phone and pushed over RFCOMM to the watch.
+        val phoneSleep = readPhoneSleep(ctx)
+        val phoneMinutes = phoneSleep?.optInt("sleep_minutes", 0) ?: 0
+        val phoneEnd = phoneSleep?.optLong("sleep_end_ms", 0L) ?: 0L
+        val phoneFresh = phoneSleep != null && phoneMinutes in 30..1440 && phoneEnd > 0 &&
+                now - phoneEnd < 36L * 3600_000L
+        val usePhone = phoneFresh
+        out.put("available", (raw.optBoolean("available", false) && hasAnyPermission) || useManual || usePhone)
         out.put("permission", perm)
         out.put("updated_at", p.getLong("snapshot_updated_at", 0L))
         out.put("source", raw.optString("source", ""))
@@ -369,12 +387,19 @@ object HealthManager {
         }
         // Manual sleep log (voice: "昨晚睡了6小时") is the reliable sleep source
         // on Wear OS where Samsung Health's sleep history is not exposed to third-party apps.
-        if (useManual) {
+        if (usePhone && phoneSleep != null) {
+            out.put("sleep_minutes", phoneMinutes)
+            out.put("sleep_start_ms", phoneSleep.optLong("sleep_start_ms", phoneEnd - phoneMinutes * 60_000L))
+            out.put("sleep_end_ms", phoneEnd)
+            if (!phoneSleep.isNull("sleep_7d_avg_minutes")) out.put("sleep_7d_avg_minutes", phoneSleep.optDouble("sleep_7d_avg_minutes"))
+            if (!phoneSleep.isNull("sleep_7d_nights")) out.put("sleep_7d_nights", phoneSleep.optInt("sleep_7d_nights"))
+        } else if (useManual) {
             out.put("sleep_minutes", manualMinutes)
             out.put("sleep_start_ms", p.getLong("manual_sleep_start", manualAt - manualMinutes * 60_000L))
-            out.put("sleep_end_ms", p.getLong("manual_sleep_end", manualAt))
+            out.put("sleep_end_ms", manualEnd)
         }
-        out.put("sleep_manual", useManual)
+        out.put("sleep_manual", useManual && !usePhone)
+        out.put("sleep_phone", usePhone)
         val histRaw = runCatching { JSONArray(p.getString("manual_sleep_history", "[]") ?: "[]") }.getOrDefault(JSONArray())
         val recent = ArrayList<Int>()
         for (i in 0 until histRaw.length()) {
