@@ -56,8 +56,9 @@
 - 手表端构建：
   `cd watch-app && gradle --no-daemon :app:assembleDebug --console=plain` → `BUILD SUCCESSFUL in 1m`；APK `watch-app/app/build/outputs/apk/debug/app-debug.apk`。
 - PCSERVER 已上传 `voice_agent.py`、`watch_persona.py`、`voice_actions.py`、`server.py` 并重启 `WatchVoiceGateway`；Hub `/health` 返回 `backend:true`，网关日志显示 `voice agent: standalone direct-LLM module enabled`、`33/33 phrases prewarmed`。
-- **手表 APK 未能安装**：2026-12-30 14:23 尝试 ADB `192.168.137.184:44173` 连接超时，`adb mdns services` 为空，端口 30000–60000 扫描无开放端口；待用户打开无线调试并提供新端口后再安装并做真机（含真实静默 20 秒）验收。
-- 按用户要求没有做语音/TTS 实测，避免深夜打扰；全部验证为静默单元测试/构建/部署健康检查。
+- **服务端 idle 协议无声验证**（2026-12-30 14:30，直连 `wss://10.13.24.1:8766/ws/voice`，仅收包不播放）：发送 `voice.start(phone=true)` + `voice.end(idle=true)` 后，1.34s 收到 `voice.reply="诶，你下午这会儿忙不忙呀？"`（`follow_up=true`），随后收到 80,000 字节 PCM 与 `voice.done`（5.62s），证明服务端主动开口链路、上下文、TTS 与续听标记正常。
+- **手表 APK 未能安装**：尝试过 ADB `192.168.137.184:44173`、用户后续提供的 `192.168.137.184:33067` 均连接超时；`adb mdns services` 为空，热点网段 `192.168.137.0/24` 与电脑所在 `10.113.64.0/22` 中均未发现开放 33067 端口的主机（ARP 中仍有 192.168.137.184 条目，但 ping 超时）。待手表屏幕点亮、保持无线调试开启并提供当前无线调试页面的 IP:端口后再安装并做真机（含真实静默 20 秒）验收。
+- 按用户要求没有做带声音的语音/TTS 实测；验证为静默单元测试、构建、部署健康检查与无声协议收包。
 
 ## 4. 已知边界
 - 电话模式静默 20 秒触发；连续主动开口最多 3 次，期间用户没有有效语音则不再主动发言，用户一开口即重置次数。
