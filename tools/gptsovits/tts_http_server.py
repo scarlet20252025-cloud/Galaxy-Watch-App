@@ -756,6 +756,34 @@ def _pcm_cache_put(key, pcm):
         _pcm_cache_bytes -= len(_v)
 
 
+BEST_PCM_DIR = os.environ.get("GPT_BEST_PCM_DIR", r"D:\GPT-SoVITS\prewarm_best")
+
+
+def _load_best_pcm_cache():
+    """启动时预载离线挑选的 33 条固定回复最优 PCM（与 /tts 默认参数同 key）。"""
+    man = os.path.join(BEST_PCM_DIR, "manifest.json")
+    if not os.path.exists(man):
+        return 0
+    try:
+        items = json.load(open(man, encoding="utf-8"))
+    except Exception:
+        traceback.print_exc()
+        return 0
+    n = 0
+    for it in items:
+        try:
+            pcm = open(os.path.join(BEST_PCM_DIR, it["file"]), "rb").read()
+            if not pcm:
+                continue
+            emo = it.get("emotion", "neutral")
+            _pcm_cache_put((it["text"], emo, 0.45, 0.75, 30), pcm)
+            n += 1
+        except Exception:
+            traceback.print_exc()
+    print("best pcm cache loaded: %d" % n, flush=True)
+    return n
+
+
 def synth_stream_pcm(text, emotion="neutral", temp=0.45, top_p=0.75, top_k=30,
                      chunk_tokens=STREAM_CHUNK_TOKENS, overlap_tokens=STREAM_OVERLAP_TOKENS,
                      use_cache=True, on_chunk=None):
@@ -965,6 +993,11 @@ def main():
     except Exception as exc:
         traceback.print_exc()
         _loaded["error"] = str(exc)
+    if _loaded["ok"]:
+        try:
+            _load_best_pcm_cache()
+        except Exception:
+            traceback.print_exc()
     if _loaded["ok"] and not a.no_warm:
         try:
             t_warm = time.time()

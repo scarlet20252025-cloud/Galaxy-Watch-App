@@ -264,3 +264,11 @@
   但 ABC/中文句变差（t4 .8284→.8004、c2 .7966→.7684），净负。
 - 另测 happy 标点/大小写变体（Happy！×3、逗号等）sv .753~.770 无显著差异，不改写。
 - 交付 `E:\作业\交付\泉海参GPT-SoVITS-GPT-cl208复验-20261231.zip`；线上仍 old GPT + cl208_e3。
+
+## 18. 2026-12-31 04:05 33 条固定回复离线 best-of-4 预载缓存
+
+- `E:\GPT-SoVITS-data\scripts\prewarm_best.py`：从 gateway 33 条固定回复各生成 4 roll（旧 GPT + cl208_e3、中性参考、C_mid、6dB 柔化），
+  按 `sv + 0.15*OVRL` 选优 → `D:\GPT-SoVITS\prewarm_best\{manifest.json,00..32.pcm}`。
+- 33 条均值：单 roll sv .7793/OVRL 2.914；在线 best-of-2 .7863/2.957；best-of-4 .7971/2.973。
+- worker 新增 `_load_best_pcm_cache()` 启动预载（pcm_cache_entries=34）；网关预热 76.67s → 0.37s（33/33），e2e 正常。
+- 交付 `E:\作业\交付\泉海参GPT-SoVITS-33条固定回复最优选样-20261231.zip`。
