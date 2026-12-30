@@ -238,3 +238,12 @@
   **cl208_e3 0.7866/3.045（上线）**；e4 0.7763/3.007。全部 sfx=0。
 - 上线 `quanhaishen_cl208_e3_s624.pth`：worker 默认 + weight.json 更新，重启两任务，33/33 预热 81.1s。
   交付 `E:\作业\交付\泉海参GPT-SoVITS-cl208-e3版-20261231.zip`。
+
+## 15. 2026-12-31 03:30 英文单字母台词换 Happy 原句参考
+
+- 用户反馈“happy happy happy 三句跟原音完全不一样”：训练语料里没有任何 A B C D E F G 朗读素材（搜索全部转写/清单 0 条），happy 只在 qhs_sp_0004/0005 自然出现 2 次。
+- 参考对照（4 参考 × 4 句 × 2 rolls，cl208_e3）：含单字母的 t3/t4 用 qhs_sp_0004 当参考：sv .7879→.8056 / .7772→.8315；
+  OVRL 2.870→3.101 / 2.945→3.029；happy 句四种参考无差别。
+- worker `tts_http_server.py`：新增 REFS["english"]=qhs_sp_0004.wav（refs_clean/english_happy.wav）+ `_pick_emotion`：中性 emotion 且文本里
+  有 ≥2 个独立拉丁单字母时路由 english；`POST /tts "A B C D E F G"` → X-Emotion: english，85120 bytes。重启后 33/33 预热 76.67s。
+- 交付 `E:\作业\交付\泉海参GPT-SoVITS-英文单字母参考路由-20261231.zip`。

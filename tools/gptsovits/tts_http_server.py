@@ -76,7 +76,16 @@ REFS = {
     "surprised": (CLEAN + r"\tone_surprised.wav", "那它跟复仇有什么关系呢?哦,这是高级的复仇。"),
     "question": (CLEAN + r"\tone_question.wav", "这个性格是根据什么决定的呀?"),
     "tease": (CLEAN + r"\tone_tease.wav", "每周3%是高利贷吧。"),
+    # 英文单字母（A B C D E F G）用含 Happy 的原句参考：两轮对照 sv t3 .788->.806、t4 .777->.832，OVRL 同步更高
+    "english": (CLEAN + r"\english_happy.wav", "好像也不需要那么久。开心的时候说Happy Happy Happy!那肯定是我自己说的呀。"),
 }
+LETTER_RE = re.compile(r"(?<![A-Za-z])[A-Za-z](?![A-Za-z])")
+
+def _pick_emotion(text, emo):
+    emo = _norm_emotion(emo)
+    if emo == "neutral" and len(LETTER_RE.findall(text or "")) >= 2:
+        return "english"
+    return emo
 ALIAS = {"1": "neutral", "2": "happy", "3": "excited", "4": "angry", "5": "gentle",
          "6": "coquettish", "7": "sad", "8": "surprised", "9": "question", "10": "tease"}
 DEF_GPT = r"D:\GPT-SoVITS\weights\fix2ft_sfxclean-e2.ckpt"
@@ -634,6 +643,7 @@ def synth_pcm16k(text, emotion="neutral", temp=0.45, top_p=0.75, top_k=30,
         emo = detect_emotion(raw_text)
     else:
         emo = _norm_emotion(emotion)
+    emo = _pick_emotion(text, emo)
     key = (text, emo, float(temp), float(top_p), int(top_k))
     if use_cache:
         cached = _pcm_cache.get(key)
@@ -681,7 +691,7 @@ def synth_stream_pcm(text, emotion="neutral", temp=0.45, top_p=0.75, top_k=30,
     text = apply_rewrites((text or "").strip())
     if not text:
         raise ValueError("empty text")
-    emo = _norm_emotion(emotion)
+    emo = _pick_emotion(text, _norm_emotion(emotion))
     key = (text, emo, float(temp), float(top_p), int(top_k))
     t0 = time.time()
     if use_cache:
