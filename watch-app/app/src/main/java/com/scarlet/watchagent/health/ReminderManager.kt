@@ -11,6 +11,7 @@ import android.os.Build
 import android.util.Log
 import com.scarlet.watchagent.MainActivity
 import com.scarlet.watchagent.R
+import com.scarlet.watchagent.voice.AnnouncementManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -25,6 +26,7 @@ object ReminderManager {
     private const val PREFS = "watchagent_reminders"
     private const val KEY = "items"
     private const val CHANNEL = "watchagent_reminders"
+    private const val CHANNEL_SILENT = "watchagent_reminders_silent"
     const val ACTION_REMIND = "com.scarlet.watchagent.action.REMINDER"
     const val EXTRA_ID = "reminder_id"
     const val EXTRA_TEXT = "reminder_text"
@@ -189,17 +191,27 @@ object ReminderManager {
                 }
             )
         }
+        if (nm.getNotificationChannel(CHANNEL_SILENT) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_SILENT, "小腕提醒（仅视觉）", NotificationManager.IMPORTANCE_LOW).apply {
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+            )
+        }
     }
 
     private fun notifyReminder(ctx: Context, id: String, text: String) {
         ensureChannel(ctx)
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+        val spoken = AnnouncementManager.speakOrQueue(ctx, "小腕提醒：$text", "reminder")
+        val channel = if (spoken) CHANNEL_SILENT else CHANNEL
         val pi = PendingIntent.getActivity(
             ctx, id.hashCode(),
             Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val n = Notification.Builder(ctx, CHANNEL)
+        val n = Notification.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle("小腕提醒")
             .setContentText(text)

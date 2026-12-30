@@ -23,6 +23,7 @@ import com.scarlet.watchagent.health.HealthManager
 import com.scarlet.watchagent.health.HealthSetupActivity
 import com.scarlet.watchagent.health.ReminderManager
 import com.scarlet.watchagent.network.AgentRuntime
+import com.scarlet.watchagent.voice.AnnouncementManager
 import org.json.JSONObject
 
 /**
@@ -46,6 +47,7 @@ object DeviceController {
         "reconnect",
         "health_refresh", "health_monitor_on", "health_monitor_off",
         "health_rule_set", "reminder_set", "reminder_cancel",
+        "announce_on", "announce_off",
     )
 
     fun handles(action: String): Boolean = action in DEVICE_ACTIONS
@@ -119,6 +121,22 @@ object DeviceController {
                 "reminder_cancel" -> {
                     val n = ReminderManager.cancel(app, action.optString("target", ""))
                     toast(app, if (n > 0) "已取消 $n 个提醒" else "没有找到要取消的提醒")
+                }
+                "announce_on" -> {
+                    AnnouncementManager.setEnabled(app, true)
+                    if (!AnnouncementManager.hasNotificationAccess(app)) {
+                        toast(app, "请允许小腕的通知使用权")
+                        runCatching {
+                            app.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    } else {
+                        toast(app, "语音播报已开启")
+                    }
+                }
+                "announce_off" -> {
+                    AnnouncementManager.setEnabled(app, false)
+                    toast(app, "语音播报已关闭")
                 }
             }
         } catch (e: Exception) {
@@ -245,6 +263,7 @@ object DeviceController {
                 Uri.parse("package:" + context.packageName),
             )
             "watchface" -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
+            "notification_access" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
             else -> Intent(Settings.ACTION_SETTINGS)
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

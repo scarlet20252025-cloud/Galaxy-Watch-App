@@ -171,3 +171,4 @@
 - [docs/107-voice-hangup-audio-text-consistency.md](docs/107-voice-hangup-audio-text-consistency.md)
 - [docs/108-watchagent-persistent-memory.md](docs/108-watchagent-persistent-memory.md)
 - [docs/109-watchagent-health-and-proactive-alerts.md](docs/109-watchagent-health-and-proactive-alerts.md)
+- [docs/110-watchagent-announcement-arbitration.md](docs/110-watchagent-announcement-arbitration.md)

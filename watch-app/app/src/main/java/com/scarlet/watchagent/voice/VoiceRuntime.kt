@@ -160,6 +160,7 @@ object VoiceRuntime {
 
     /** Called by WakeWordService on a KWS hit; always dispatches to the main thread. */
     fun handleWake(context: Context, keyword: String) {
+        AnnouncementManager.onUserVoiceStarted()
         val app = context.applicationContext
         if (Looper.myLooper() != Looper.getMainLooper()) {
             Handler(Looper.getMainLooper()).post { handleWake(app, keyword) }
@@ -193,6 +194,7 @@ object VoiceRuntime {
      * action and the in-app quick button. It never enables the always-on KWS.
      */
     fun startQuickVoice(context: Context) {
+        AnnouncementManager.onUserVoiceStarted()
         val app = context.applicationContext
         if (Looper.myLooper() != Looper.getMainLooper()) {
             Handler(Looper.getMainLooper()).post { startQuickVoice(app) }
@@ -225,6 +227,7 @@ object VoiceRuntime {
      * composer field -> final text becomes an editable draft, not a VoiceAgent chat.
      */
     fun startConversationInput(context: Context, sessionId: String) {
+        AnnouncementManager.onUserVoiceStarted()
         val app = context.applicationContext
         if (Looper.myLooper() != Looper.getMainLooper()) {
             Handler(Looper.getMainLooper()).post { startConversationInput(app, sessionId) }
@@ -256,6 +259,7 @@ object VoiceRuntime {
 
     /** Start a phone-mode call: one tap opens a continuous hands-free voice chat. */
     fun startPhoneMode(context: Context) {
+        AnnouncementManager.onUserVoiceStarted()
         val app = context.applicationContext
         if (Looper.myLooper() != Looper.getMainLooper()) {
             Handler(Looper.getMainLooper()).post { startPhoneMode(app) }
@@ -293,6 +297,7 @@ object VoiceRuntime {
     }
 
     fun retryPhoneMode() {
+        AnnouncementManager.onUserVoiceStarted()
         if (Looper.myLooper() != Looper.getMainLooper()) {
             Handler(Looper.getMainLooper()).post { retryPhoneMode() }
             return
@@ -362,6 +367,7 @@ object VoiceRuntime {
 
     /** Force exit from the floating orb's cancel button: stop TTS/mic/socket and hide. */
     fun cancel() {
+        AnnouncementManager.onUserVoiceStarted()
         if (Looper.myLooper() != Looper.getMainLooper()) {
             Handler(Looper.getMainLooper()).post { cancel() }
             return

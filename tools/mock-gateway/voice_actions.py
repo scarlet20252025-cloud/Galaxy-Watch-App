@@ -58,11 +58,13 @@ ACTION_SPECS = {
     "phone_hangup": _spec("在电话模式里先说完告别，再挂断通话", "moderate", category="watchagent"),
     "phone_proactive_on": _spec("开启电话模式长时间安静后的主动搭话/话题", "low", category="watchagent"),
     "phone_proactive_off": _spec("关闭电话模式主动搭话，保持安静聆听", "low", category="watchagent"),
+    "announce_on": _spec("开启小腕语音播报通知（提醒/健康/原生通知由小腕念出）", "low", category="watchagent"),
+    "announce_off": _spec("关闭小腕语音播报通知", "low", category="watchagent"),
     "reconnect": _spec("立即请求 WatchAgent 重新连接网关", "low", category="watchagent"),
 
     # ---- device / Android controls executed by WatchAgent
     "open_app": _spec("打开手表上的应用", "low", "应用名：天气/音乐/时钟/日历/计算器/三星健康/健康监测/watchagent 等", category="device"),
-    "open_system_settings": _spec("打开手表系统设置页（只打开页面，不代替用户修改）", "low", "wifi/bluetooth/sound/display/location/date/apps/battery/storage/accessibility/airplane/nfc/security/developer/unknown_sources/root/watchface", category="device"),
+    "open_system_settings": _spec("打开手表系统设置页（只打开页面，不代替用户修改）", "low", "wifi/bluetooth/sound/display/location/date/apps/battery/storage/accessibility/airplane/nfc/security/developer/unknown_sources/root/watchface/notification_access", category="device"),
     "media_control": _spec("控制正在播放的媒体", "low", "play/pause/toggle/next/previous/stop", category="device"),
     "volume_up": _spec("调大音量", "low", "stream 可选 assistant/media/system/ring/notification/alarm/voice_call；assistant=语音助手播报增益（含“说话大声/小声”），media=媒体，system=系统，ring=铃声，notification=通知，alarm=闹钟，voice_call=通话", category="device"),
     "volume_down": _spec("调小音量", "low", "stream 可选 assistant/media/system/ring/notification/alarm/voice_call；assistant=语音助手播报增益（含“说话大声/小声”），media=媒体，system=系统，ring=铃声，notification=通知，alarm=闹钟，voice_call=通话", category="device"),
@@ -218,6 +220,7 @@ _SYSTEM_SETTINGS_PATTERNS = [
     (r"(?:打开|进入|去)?(?:手表|系统)?(?:的)?开发者选项(?:设置|设置页|页面|界面)?(?:页|吧)?", "developer"),
     (r"(?:打开|进入|去)?(?:手表|系统)?(?:的)?(?:未知来源|安装未知应用|未知来源应用)(?:设置|设置页|页面|界面)?(?:页|吧)?", "unknown_sources"),
     (r"(?:打开|进入|去)?(?:手表|系统)?(?:的)?(?:免打扰|勿扰)(?:设置|设置页|页面|界面)?(?:页|吧)?", "sound"),
+    (r"(?:打开|进入|去|开启|启用)?(?:手表|系统)?(?:的)?(?:通知使用权|通知访问权限|通知使用权设置|通知访问|通知使用权页)(?:设置|设置页|页面|界面)?(?:页|吧)?", "notification_access"),
 ]
 _SYSTEM_SETTINGS_RES = [(re.compile(p), t) for p, t in _SYSTEM_SETTINGS_PATTERNS]
 
@@ -1040,7 +1043,7 @@ def validate_watch_action(action, user_text: str = ""):
         target = target.lower()
         allowed = {"root", "wifi", "bluetooth", "sound", "display", "location", "date",
                    "apps", "battery", "storage", "accessibility", "airplane", "nfc",
-                   "security", "developer", "unknown_sources", "dnd", "watchface"}
+                   "security", "developer", "unknown_sources", "dnd", "watchface", "notification_access"}
         if target and target not in allowed:
             return None, "不支持打开这个系统设置页：%s" % target
         action["target"] = target or "root"
@@ -1889,6 +1892,12 @@ def parse_fast_command(text: str, context: dict | None = None):
     if res is not None:
         return res
 
+    # ---- voice announcement (conflict-safe proactive speech) toggle
+    if re.fullmatch(r"(?:开启|打开|启用|开)(?:小腕)?(?:的)?(?:语音播报(?:通知)?|播报通知|通知播报|语音通知|语音播报开关)(?:吧|啊|呀|啦)?", t):
+        return "好呀，语音播报已开启。", {"action": "announce_on"}
+    if re.fullmatch(r"(?:关闭|关掉|停用|取消|关)(?:小腕)?(?:的)?(?:语音播报(?:通知)?|播报通知|通知播报|语音通知|语音播报开关)(?:吧|啊|呀|啦)?", t):
+        return "好呀，语音播报已关闭。", {"action": "announce_off"}
+
     # ---- system settings pages (must precede the plain "打开设置" navigation)
     sys_target = _match_system_settings(t)
     if sys_target is not None:
@@ -1899,7 +1908,7 @@ def parse_fast_command(text: str, context: dict | None = None):
             "location": "位置", "date": "日期和时间", "apps": "应用", "battery": "电池",
             "storage": "存储", "accessibility": "无障碍", "airplane": "飞行模式",
             "nfc": "NFC", "security": "安全", "developer": "开发者选项",
-            "unknown_sources": "未知来源", "dnd": "勿扰",
+            "unknown_sources": "未知来源", "dnd": "勿扰", "notification_access": "通知使用权",
         }.get(sys_target, sys_target)
         return "好呀，打开%s设置。" % label, {"action": "open_system_settings", "target": sys_target}
 

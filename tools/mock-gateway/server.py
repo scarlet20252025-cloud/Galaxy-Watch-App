@@ -790,6 +790,43 @@ class Gateway:
         except Exception as e:
             log("voice partial error:", e)
 
+    async def handle_voice_speak(self, writer, obj):
+        """TTS-only announcement for watch-initiated proactive speech.
+
+        The watch connects to /ws/voice, sends voice.speak {text}, and receives
+        voice.reply + PCM frames + voice.done without any ASR/LLM/memory work.
+        """
+        text = str(obj.get("text") or "").strip()[:300]
+        tid = obj.get("turn_id") or ("speak-%d" % int(time.time() * 1000))
+        if not text:
+            return
+        t0 = time.monotonic()
+        pcm = b""
+        try:
+            if self.tts_backend == "gptsovits":
+                pcm = await self.synth_tts_cached(text, allow_fallback=True)
+            elif self.tts_backend and self.tts_backend != "none":
+                pcm = await asyncio.to_thread(
+                    synth_tts_pcm, text, backend=self.tts_backend,
+                    coopanion_runtime=self.coopanion_runtime,
+                    sherpa_tts_model=self.sherpa_tts_model,
+                    gptsovits_url=self.gptsovits_url)
+        except Exception as e:
+            log("voice.speak synth failed: %s: %s" % (type(e).__name__, str(e)[:160]))
+            if self.sherpa_tts_model:
+                try:
+                    pcm = await asyncio.to_thread(synth_sherpa_pcm, text, self.sherpa_tts_model)
+                except Exception:
+                    pcm = b""
+        await self.send(writer, {"v": 1, "type": "voice.reply", "turn_id": tid,
+                                 "text": text, "follow_up": False, "announce": True})
+        for i in range(0, len(pcm), 3200):
+            writer.write(encode_frame(0x2, pcm[i:i + 3200]))
+            await writer.drain()
+        await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": tid,
+                                 "text": text, "follow_up": False, "announce": True})
+        log("voice.speak sent text=%r bytes=%d elapsed=%.2fs" % (text, len(pcm), time.monotonic() - t0))
+
     async def handle_voice(self, reader, writer):
         voice_buffer = bytearray()
         turn_id = None
@@ -810,6 +847,9 @@ class Gateway:
                 except Exception:
                     continue
                 typ = obj.get("type")
+                if typ == "voice.speak":
+                    await self.handle_voice_speak(writer, obj)
+                    continue
                 if typ == "voice.start":
                     if partial_task is not None:
                         partial_stop.set()

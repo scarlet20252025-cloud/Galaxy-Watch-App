@@ -10,6 +10,7 @@ import android.os.BatteryManager
 import android.util.Log
 import com.scarlet.watchagent.MainActivity
 import com.scarlet.watchagent.R
+import com.scarlet.watchagent.voice.AnnouncementManager
 import org.json.JSONObject
 import java.util.Calendar
 
@@ -18,6 +19,7 @@ object HealthAlertNotifier {
     private const val TAG = "HealthAlert"
     private const val PREFS = "health_state"
     const val CHANNEL_ID = HealthManager.CHANNEL_ALERTS
+    private const val CHANNEL_SILENT = "watchagent_health_silent"
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -33,17 +35,27 @@ object HealthAlertNotifier {
             }
             nm.createNotificationChannel(ch)
         }
+        if (nm.getNotificationChannel(CHANNEL_SILENT) == null) {
+            val silent = NotificationChannel(CHANNEL_SILENT, "健康提醒（仅视觉）", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "语音播报时的静默视觉通知"
+                setSound(null, null)
+                enableVibration(false)
+            }
+            nm.createNotificationChannel(silent)
+        }
     }
 
     private fun notify(ctx: Context, id: Int, title: String, text: String) {
         ensureChannel(ctx)
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+        val spoken = AnnouncementManager.speakOrQueue(ctx, "小腕健康提醒：$text", "health")
+        val channel = if (spoken) CHANNEL_SILENT else CHANNEL_ID
         val pi = PendingIntent.getActivity(
             ctx, id,
             Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val n = Notification.Builder(ctx, CHANNEL_ID)
+        val n = Notification.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle(title)
             .setContentText(text)
@@ -97,6 +109,12 @@ object HealthAlertNotifier {
         }
 
         if (isNight(now)) {
+            updateSedentaryBaseline(ctx, snap, now)
+            return
+        }
+        // Native Samsung Health alert took priority for the same window: do
+        // not post our own duplicate for 10 minutes (the relay already spoke it).
+        if (now - p.getLong("native_health_any_at", 0L) <= 10 * 60_000L) {
             updateSedentaryBaseline(ctx, snap, now)
             return
         }
