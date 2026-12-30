@@ -302,3 +302,11 @@
   “要对它说什么？”(4) 等 14 条未预热；3 参考×2 roll 选优加入 manifest（80→94）；gateway 预热清单同步 94 条。
 - 验证：worker pcm_cache_entries=95；POST “你在哪个城市呀？” cache=hit emo=coquettish；预热 94/94 in 0.96s。
 - 交付 `E:\作业\交付\泉海参GPT-SoVITS-高频片段补充预热-20261231.zip`。
+
+## 23. 2026-12-31 05:37 自由回复 best-of-3（第 3 候选换采样参数）
+
+- 对照（33 条固定回复候选）：2 个 C_mid 候选 sv .8093/OVRL 2.959；加 1 个 alt 参数候选（temp .45/top_p .80/top_k 25）
+  → sv .8170/OVRL 2.980；coquettish 第二候选 sv .8447/OVRL 2.904（升 sv 但降 OVRL 且语气风险）→ 未用。
+- worker `BEST_OF` 默认 2→3，第 3 候选换 top_p .80/top_k 25；/health best_of=3；实测自由句 rolls=3 pick=0 sv=.8487 q=2.937，
+  4.66s 音频耗时 7.43s；预热 94/94 in 0.68s。
+- 交付 `E:\作业\交付\泉海参GPT-SoVITS-自由回复三候选-20261231.zip`。

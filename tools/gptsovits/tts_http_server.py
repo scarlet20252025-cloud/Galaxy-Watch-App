@@ -95,7 +95,7 @@ ALIAS = {"1": "neutral", "2": "happy", "3": "excited", "4": "angry", "5": "gentl
 DEF_GPT = r"D:\GPT-SoVITS\weights\fix2ft_sfxclean-e2.ckpt"
 DEF_SOVITS = r"D:\GPT-SoVITS\weights\quanhaishen_cl208_e3_s624.pth"
 DNSMOS_DIR = os.environ.get("GPT_DNSMOS_DIR", r"D:\GPT-SoVITS\dnsmos")
-BEST_OF = max(1, int(os.environ.get("GPT_BEST_OF", "2")))
+BEST_OF = max(1, int(os.environ.get("GPT_BEST_OF", "3")))
 AI_FIX = lambda t: re.sub(r"(?i)(?<![A-Za-z])AI(?![A-Za-z])", "诶艾", t)
 DEFAULT_REWRITES = [("集火", "集中火力"), ("等一下", "等等"), ("不是吧", "不会吧")]
 
@@ -730,7 +730,9 @@ def synth_pcm16k(text, emotion="neutral", temp=0.45, top_p=0.75, top_k=30,
     best_pcm, best_n16, best_q, best_k = None, 0, -1.0, 0
     best_score, best_sv = -9.0, None
     for k in range(rolls):
-        sr, audio = _synth_raw_full(text, emo, float(temp), float(top_p), int(top_k))
+        # 第 3 个候选换采样参数（top_p .80 / top_k 25）增加多样性：33 条固定回复实测 sv .8093→.8170、OVRL 2.959→2.980
+        tp, tk = (0.80, 25) if (rolls >= 3 and k == rolls - 1) else (float(top_p), int(top_k))
+        sr, audio = _synth_raw_full(text, emo, float(temp), tp, tk)
         pcm_k, n16_k = _finalize_full_pcm(audio, sr)
         q = _dnsmos_ovrl(pcm_k) if (rolls > 1 and not _DNSMOS_FAILED) else 0.0
         sv = _speaker_sim(pcm_k) if sp is not None else None
