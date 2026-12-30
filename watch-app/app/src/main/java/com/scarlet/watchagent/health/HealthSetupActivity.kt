@@ -77,7 +77,10 @@ class HealthSetupActivity : ComponentActivity() {
         }
         if (grantedCount > 0) {
             HealthManager.enableMonitor(applicationContext)
-            Toast.makeText(this, "健康监测已开启，我会帮你留意身体状况的", Toast.LENGTH_LONG).show()
+            val full = HealthManager.permissionStatus(this).optBoolean("core_all", false)
+            val msg = if (full) "健康监测已开启，我会帮你留意心率、活动和作息哒"
+            else "健康监测已开启；部分身体数据权限还没允许，可以再对我说“开启健康监测”"
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         } else {
             Toast.makeText(this, "还没有拿到健康权限，可以在手表设置中为 WatchAgent 开启", Toast.LENGTH_LONG).show()
         }

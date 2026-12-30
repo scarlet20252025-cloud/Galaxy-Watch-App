@@ -109,19 +109,44 @@ object HealthManager {
         }
     }
 
+    @Volatile private var hcProbe: Boolean? = null
+
     fun healthConnectAvailable(ctx: Context): Boolean {
-        return runCatching {
-            HealthConnectClient.getSdkStatus(ctx) == HealthConnectClient.SDK_AVAILABLE
-        }.getOrDefault(false)
+        hcProbe?.let { return it }
+        val ok = runCatching {
+            if (HealthConnectClient.getSdkStatus(ctx) != HealthConnectClient.SDK_AVAILABLE) return@runCatching false
+            // On Wear OS the SDK status can claim AVAILABLE while the platform
+            // HealthConnectManager service is absent; actually touch the client.
+            runBlocking { HealthConnectClient.getOrCreate(ctx).permissionController.getGrantedPermissions() }
+            true
+        }.getOrElse {
+            Log.i(TAG, "health connect unsupported on this device: ${it.javaClass.simpleName}: ${it.message}")
+            false
+        }
+        hcProbe = ok
+        return ok
     }
 
+    fun healthConnectStatus(ctx: Context): String = runCatching {
+        when (HealthConnectClient.getSdkStatus(ctx)) {
+            HealthConnectClient.SDK_AVAILABLE -> "available"
+            HealthConnectClient.SDK_UNAVAILABLE -> "unavailable"
+            HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED -> "provider_update_required"
+            else -> "unknown(${HealthConnectClient.getSdkStatus(ctx)})"
+        }
+    }.getOrElse { "error:${it.javaClass.simpleName}:${it.message}" }
+
     fun grantedHealthConnectPermissions(ctx: Context): Set<String> {
-        if (!healthConnectAvailable(ctx)) return emptySet()
+        if (!healthConnectAvailable(ctx)) {
+            Log.i(TAG, "health connect not available: status=${healthConnectStatus(ctx)}")
+            return emptySet()
+        }
         return runCatching {
             runBlocking {
                 HealthConnectClient.getOrCreate(ctx).permissionController.getGrantedPermissions()
             }.intersect(HEALTH_PERMISSIONS)
-        }.getOrDefault(emptySet())
+        }.onFailure { Log.w(TAG, "health connect granted query failed: ${it.javaClass.simpleName}: ${it.message}") }
+            .getOrDefault(emptySet())
     }
 
     fun hasAnyHealthPermission(ctx: Context): Boolean {
@@ -129,15 +154,44 @@ object HealthManager {
     }
 
     fun hasFullPermissions(ctx: Context): Boolean {
-        return hasRuntimeHealthPermissions(ctx) && grantedHealthConnectPermissions(ctx).containsAll(HEALTH_PERMISSIONS)
+        return hasRuntimeHealthPermissions(ctx)
     }
 
     fun permissionStatus(ctx: Context): JSONObject {
+        val hcSupported = healthConnectAvailable(ctx)
+        val body = ContextCompat.checkSelfPermission(ctx, Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED
+        val activity = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED
         return JSONObject()
-            .put("health_connect", grantedHealthConnectPermissions(ctx).isNotEmpty())
-            .put("health_connect_all", grantedHealthConnectPermissions(ctx).containsAll(HEALTH_PERMISSIONS))
-            .put("body_sensors", ContextCompat.checkSelfPermission(ctx, Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED)
-            .put("activity_recognition", ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED)
+            .put("health_connect", hcSupported && grantedHealthConnectPermissions(ctx).isNotEmpty())
+            .put("health_connect_all", !hcSupported || grantedHealthConnectPermissions(ctx).containsAll(HEALTH_PERMISSIONS))
+            .put("health_connect_supported", hcSupported)
+            .put("body_sensors", body)
+            .put("activity_recognition", activity)
+            .put("core_all", body && activity)
+    }
+
+    /** Store a sleep duration the user told us in voice. Keeps a small 8-day history for trend averages. */
+    fun logManualSleep(ctx: Context, minutes: Int, startMs: Long, endMs: Long): Boolean {
+        if (minutes !in 30..1440) return false
+        val now = System.currentTimeMillis()
+        val p = prefs(ctx)
+        val hist = runCatching { JSONArray(p.getString("manual_sleep_history", "[]") ?: "[]") }.getOrDefault(JSONArray())
+        val next = JSONArray()
+        for (i in 0 until hist.length()) {
+            val o = hist.optJSONObject(i) ?: continue
+            if (now - o.optLong("at", 0L) <= 8L * 24 * 3600_000L) next.put(o)
+        }
+        next.put(JSONObject().put("at", now).put("minutes", minutes).put("start", startMs).put("end", endMs))
+        while (next.length() > 10) next.remove(0)
+        p.edit()
+            .putInt("manual_sleep_minutes", minutes)
+            .putLong("manual_sleep_start", startMs)
+            .putLong("manual_sleep_end", endMs)
+            .putLong("manual_sleep_at", now)
+            .putString("manual_sleep_history", next.toString())
+            .apply()
+        Log.i(TAG, "manual sleep logged minutes=$minutes start=$startMs end=$endMs")
+        return true
     }
 
     // ----------------------------------------------------------------- rules
@@ -296,16 +350,46 @@ object HealthManager {
         val p = prefs(ctx)
         val raw = runCatching { JSONObject(p.getString("snapshot", "{}") ?: "{}") }.getOrDefault(JSONObject())
         val out = JSONObject()
-        out.put("available", raw.optBoolean("available", false))
-        out.put("permission", permissionStatus(ctx))
+        val perm = permissionStatus(ctx)
+        val hasAnyPermission = perm.optBoolean("health_connect") || perm.optBoolean("body_sensors") || perm.optBoolean("activity_recognition")
+        val dataKeys = listOf("heart_rate", "resting_hr", "steps", "calories_kcal", "distance_m",
+                "sleep_minutes", "sleep_start_ms", "sleep_end_ms", "sleep_7d_avg_minutes", "sleep_7d_nights",
+                "spo2", "hrv_ms", "respiratory_rate", "heart_rate_time")
+        val now = System.currentTimeMillis()
+        val manualMinutes = p.getInt("manual_sleep_minutes", -1)
+        val manualAt = p.getLong("manual_sleep_at", 0L)
+        val useManual = manualMinutes > 0 && now - manualAt < 36L * 3600_000L
+        out.put("available", (raw.optBoolean("available", false) || useManual) && hasAnyPermission)
+        out.put("permission", perm)
         out.put("updated_at", p.getLong("snapshot_updated_at", 0L))
         out.put("source", raw.optString("source", ""))
-        for (key in listOf("heart_rate", "resting_hr", "steps", "calories_kcal", "distance_m",
-                "sleep_minutes", "spo2", "hrv_ms", "respiratory_rate")) {
-            if (raw.has(key) && !raw.isNull(key)) out.put(key, raw.get(key)) else out.put(key, JSONObject.NULL)
+        for (key in dataKeys) {
+            if (hasAnyPermission && raw.has(key) && !raw.isNull(key)) out.put(key, raw.get(key))
+            else out.put(key, JSONObject.NULL)
         }
-        if (raw.has("heart_rate_time")) out.put("heart_rate_time", raw.get("heart_rate_time")) else out.put("heart_rate_time", JSONObject.NULL)
-        if (raw.has("sleep_end_ms")) out.put("sleep_end_ms", raw.get("sleep_end_ms")) else out.put("sleep_end_ms", JSONObject.NULL)
+        // Manual sleep log (voice: "昨晚睡了6小时") is the reliable sleep source
+        // on Wear OS where Samsung Health's sleep history is not exposed to third-party apps.
+        if (useManual) {
+            out.put("sleep_minutes", manualMinutes)
+            out.put("sleep_start_ms", p.getLong("manual_sleep_start", manualAt - manualMinutes * 60_000L))
+            out.put("sleep_end_ms", p.getLong("manual_sleep_end", manualAt))
+        }
+        out.put("sleep_manual", useManual)
+        val histRaw = runCatching { JSONArray(p.getString("manual_sleep_history", "[]") ?: "[]") }.getOrDefault(JSONArray())
+        val recent = ArrayList<Int>()
+        for (i in 0 until histRaw.length()) {
+            val o = histRaw.optJSONObject(i) ?: continue
+            if (now - o.optLong("at", 0L) <= 8L * 24 * 3600_000L && o.optInt("minutes", 0) >= 120) recent.add(o.optInt("minutes"))
+        }
+        if (out.isNull("sleep_7d_avg_minutes") && recent.isNotEmpty()) {
+            out.put("sleep_7d_avg_minutes", recent.average())
+            out.put("sleep_7d_nights", recent.size)
+        }
+        val missing = JSONArray()
+        for (key in dataKeys) {
+            if (out.isNull(key) && key != "heart_rate_time" && key != "sleep_end_ms") missing.put(key)
+        }
+        out.put("missing", missing)
         out.put("step_goal", rules(ctx).optInt("step_goal", 8000))
         out.put("rules", rules(ctx))
         out.put("monitor_enabled", monitorEnabled(ctx))
@@ -333,11 +417,13 @@ object HealthManager {
         var usedHc = false
         var usedSensors = false
         val granted = grantedHealthConnectPermissions(ctx)
+        Log.i(TAG, "refresh start: health_connect_granted=${granted.size}/${HEALTH_PERMISSIONS.size} runtime=${hasRuntimeHealthPermissions(ctx)}")
         if (granted.isNotEmpty()) {
             val hc = runCatching { runBlocking { readHealthConnect(ctx, granted) } }.getOrElse {
                 Log.w(TAG, "health connect read failed: ${it.message}")
                 null
             }
+            Log.i(TAG, "health connect read: granted=${granted.size} keys=${hc?.keys()?.asSequence()?.toList() ?: emptyList<String>()} data=$hc")
             if (hc != null && hc.length() > 0) {
                 usedHc = true
                 val it = hc.keys()
@@ -425,13 +511,29 @@ object HealthManager {
             runCatching {
                 val recs = client.readRecords(ReadRecordsRequest(
                     recordType = SleepSessionRecord::class,
-                    timeRangeFilter = TimeRangeFilter.between(now.minus(36, ChronoUnit.HOURS), now)
+                    timeRangeFilter = TimeRangeFilter.between(now.minus(7, ChronoUnit.DAYS), now)
                 )).records
-                val latest = recs.maxByOrNull { it.endTime }
+                // Latest session in the last 36h is "last night".
+                val latest = recs.filter { it.endTime.isAfter(now.minus(36, ChronoUnit.HOURS)) }
+                    .maxByOrNull { it.endTime }
                 if (latest != null) {
                     val mins = java.time.Duration.between(latest.startTime, latest.endTime).toMinutes().toInt()
                     out.put("sleep_minutes", mins)
+                    out.put("sleep_start_ms", latest.startTime.toEpochMilli())
                     out.put("sleep_end_ms", latest.endTime.toEpochMilli())
+                }
+                // 7-day nightly totals (group by local calendar date of waking) for trends.
+                val byDay = HashMap<LocalDate, Long>()
+                for (r in recs) {
+                    val mins = java.time.Duration.between(r.startTime, r.endTime).toMinutes()
+                    if (mins < 40) continue
+                    val day = r.endTime.atZone(zone).toLocalDate()
+                    byDay[day] = (byDay[day] ?: 0L) + mins
+                }
+                val nights = byDay.values.filter { it >= 120 }
+                if (nights.isNotEmpty()) {
+                    out.put("sleep_7d_nights", nights.size)
+                    out.put("sleep_7d_avg_minutes", nights.average())
                 }
             }.onFailure { Log.w(TAG, "sleep read: ${it.message}") }
         }

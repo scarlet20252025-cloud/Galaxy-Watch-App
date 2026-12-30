@@ -26,6 +26,7 @@ class DebugActionReceiver : BroadcastReceiver() {
         intent.getStringExtra("rule")?.let { payload.put("rule", it) }
         if (intent.hasExtra("value")) payload.put("value", intent.getIntExtra("value", 0))
         if (intent.hasExtra("delay_sec")) payload.put("delay_sec", intent.getLongExtra("delay_sec", 0L))
+        if (intent.hasExtra("minutes")) payload.put("minutes", intent.getIntExtra("minutes", 0))
         intent.getStringExtra("repeat")?.let { payload.put("repeat", it) }
         Log.i("DebugAction", "dispatch $payload")
         if (action == "voice_ui_action") {

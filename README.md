@@ -172,3 +172,4 @@
 - [docs/108-watchagent-persistent-memory.md](docs/108-watchagent-persistent-memory.md)
 - [docs/109-watchagent-health-and-proactive-alerts.md](docs/109-watchagent-health-and-proactive-alerts.md)
 - [docs/110-watchagent-announcement-arbitration.md](docs/110-watchagent-announcement-arbitration.md)
+- [docs/111-watchagent-health-sleep-and-care.md](docs/111-watchagent-health-sleep-and-care.md)

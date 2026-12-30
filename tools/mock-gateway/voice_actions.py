@@ -64,7 +64,7 @@ ACTION_SPECS = {
 
     # ---- device / Android controls executed by WatchAgent
     "open_app": _spec("打开手表上的应用", "low", "应用名：天气/音乐/时钟/日历/计算器/三星健康/健康监测/watchagent 等", category="device"),
-    "open_system_settings": _spec("打开手表系统设置页（只打开页面，不代替用户修改）", "low", "wifi/bluetooth/sound/display/location/date/apps/battery/storage/accessibility/airplane/nfc/security/developer/unknown_sources/root/watchface/notification_access", category="device"),
+    "open_system_settings": _spec("打开手表系统设置页（只打开页面，不代替用户修改）", "low", "wifi/bluetooth/sound/display/location/date/apps/battery/storage/accessibility/airplane/nfc/security/developer/unknown_sources/root/watchface/notification_access/health_connect", category="device"),
     "media_control": _spec("控制正在播放的媒体", "low", "play/pause/toggle/next/previous/stop", category="device"),
     "volume_up": _spec("调大音量", "low", "stream 可选 assistant/media/system/ring/notification/alarm/voice_call；assistant=语音助手播报增益（含“说话大声/小声”），media=媒体，system=系统，ring=铃声，notification=通知，alarm=闹钟，voice_call=通话", category="device"),
     "volume_down": _spec("调小音量", "low", "stream 可选 assistant/media/system/ring/notification/alarm/voice_call；assistant=语音助手播报增益（含“说话大声/小声”），media=媒体，system=系统，ring=铃声，notification=通知，alarm=闹钟，voice_call=通话", category="device"),
@@ -87,6 +87,7 @@ ACTION_SPECS = {
     "health_rule_set": _spec("设置健康提醒规则阈值", "low", "rule=hr_high/hr_low/battery_low/sedentary/step_goal，value=整数", text_hint="范围：hr_high 60-220、hr_low 30-100、battery_low 5-50、sedentary 15-480 分钟、step_goal 500-50000", category="health"),
     "reminder_set": _spec("设置一次性或每天的提醒", "moderate", "target=HH:MM（24 小时制，可选，与 delay_sec 二选一）", text_hint="提醒内容 1-80 字；delay_sec=60-86400 秒；repeat=once/daily（默认 once，相对延迟只能 once）", category="device"),
     "reminder_cancel": _spec("取消提醒（按关键词或 id；all/全部=取消全部）", "low", "提醒文本关键词或 id；all/全部 表示全部取消", category="device"),
+    "sleep_log": _spec("记录用户告知的昨晚睡眠时长（手动睡眠）", "low", "minutes 睡眠分钟数（30-1440）", text_hint="可选：就寝-起床时间，如 23:30-07:00", category="health"),
 }
 
 ALLOWED_ACTIONS = set(ACTION_SPECS)
@@ -212,7 +213,7 @@ _SYSTEM_SETTINGS_PATTERNS = [
     (r"(?:打开|进入|去)?(?:手表|系统)?(?:的)?(?:日期|时间|日期和时间|日期时间)(?:设置|设置页|页面|界面)?(?:页|吧)?", "date"),
     (r"(?:打开|进入|去)?(?:手表|系统)?(?:的)?(?:应用管理|应用设置|应用程序|应用列表)(?:设置|设置页|页面|界面)?(?:页|吧)?", "apps"),
     (r"(?:打开|进入|去)?(?:手表|系统)?(?:的)?(?:电池设置|电池优化|省电设置|节电模式)(?:设置|设置页|页面|界面)?(?:页|吧)?", "battery"),
-    (r"(?:打开|进入|去)?(?:手表|系统)?(?:的)?(?:存储设置|存储空间|储存)(?:设置|设置页|页面|界面)?(?:页|吧)?", "storage"),
+    (r"(?:(?:打开|进入|去)(?:手表|系统)?(?:的)?(?:存储设置|存储空间|储存)(?:设置|设置页|页面|界面)?(?:页|吧)?)|(?:(?:存储设置|储存设置)(?:设置|设置页|页面|界面)?(?:页|吧)?)", "storage"),
     (r"(?:打开|进入|去)?(?:手表|系统)?(?:的)?无障碍(?:设置|设置页|页面|界面)?(?:页|吧)?", "accessibility"),
     (r"(?:打开|进入|去)?(?:手表|系统)?(?:的)?飞行模式(?:设置|设置页|页面|界面)?(?:页|吧)?", "airplane"),
     (r"(?:打开|进入|去)?(?:手表|系统)?(?:的)?nfc(?:设置|设置页|页面|界面)?(?:页|吧)?", "nfc"),
@@ -221,6 +222,7 @@ _SYSTEM_SETTINGS_PATTERNS = [
     (r"(?:打开|进入|去)?(?:手表|系统)?(?:的)?(?:未知来源|安装未知应用|未知来源应用)(?:设置|设置页|页面|界面)?(?:页|吧)?", "unknown_sources"),
     (r"(?:打开|进入|去)?(?:手表|系统)?(?:的)?(?:免打扰|勿扰)(?:设置|设置页|页面|界面)?(?:页|吧)?", "sound"),
     (r"(?:打开|进入|去|开启|启用)?(?:手表|系统)?(?:的)?(?:通知使用权|通知访问权限|通知使用权设置|通知访问|通知使用权页)(?:设置|设置页|页面|界面)?(?:页|吧)?", "notification_access"),
+    (r"(?:打开|进入|去|查看|管理)?(?:手表|系统)?(?:的)?(?:健康连接|health\s*connect|健康权限|健康数据权限)(?:设置|设置页|页面|界面)?(?:页|吧)?", "health_connect"),
 ]
 _SYSTEM_SETTINGS_RES = [(re.compile(p), t) for p, t in _SYSTEM_SETTINGS_PATTERNS]
 
@@ -1030,6 +1032,15 @@ def validate_watch_action(action, user_text: str = ""):
             action["stream"] = stream
         elif "stream" in action:
             action.pop("stream", None)
+    if act == "sleep_log":
+        raw_minutes = action.get("minutes")
+        try:
+            mins = int(raw_minutes)
+        except (TypeError, ValueError):
+            return None, "需要告诉我昨晚睡了多久（分钟数）。"
+        if mins < 30 or mins > 1440:
+            return None, "睡眠时长需要在 30 到 1440 分钟之间。"
+        action["minutes"] = mins
     if act in ("volume_set", "brightness_set"):
         if not re.fullmatch(r"\d{1,3}", target):
             return None, "需要 0 到 100 的百分比。"
@@ -1043,7 +1054,7 @@ def validate_watch_action(action, user_text: str = ""):
         target = target.lower()
         allowed = {"root", "wifi", "bluetooth", "sound", "display", "location", "date",
                    "apps", "battery", "storage", "accessibility", "airplane", "nfc",
-                   "security", "developer", "unknown_sources", "dnd", "watchface", "notification_access"}
+                   "security", "developer", "unknown_sources", "dnd", "watchface", "notification_access", "health_connect"}
         if target and target not in allowed:
             return None, "不支持打开这个系统设置页：%s" % target
         action["target"] = target or "root"
@@ -1787,6 +1798,56 @@ def _parse_reminder_command(t, ctx):
 
 # ---------------------------------------------------------------- fast parse
 
+def _parse_sleep_log(text: str):
+    """Parse a spoken sleep report: '昨晚睡了7小时', '昨晚1点半睡今早8点起'.
+    Returns (minutes, start_HH:MM or None, wake_HH:MM or None) or None."""
+    t = text or ""
+    if re.search(r"闹钟|提醒|定时|计时|打算|准备|计划|我要睡|想睡", t):
+        return None
+    if not re.search(r"昨晚|昨天|昨夜|今天凌晨|今早|刚才|晚上|睡了|睡眠|点睡", t):
+        return None
+    def hm(match, bedtime=False):
+        if not match:
+            return None
+        period = match.group(1) or ""
+        hh = int(match.group(2))
+        mm = 30 if match.group(3) == "半" else int(match.group(3) or 0)
+        if bedtime:
+            if period in ("晚上", "昨晚", "半夜") and 7 <= hh < 12:
+                hh += 12
+            if hh == 12:
+                hh = 0
+        elif period in ("下午", "晚上", "傍晚") and hh < 12:
+            hh += 12
+        if hh > 23 or mm > 59:
+            return None
+        return "%02d:%02d" % (hh, mm)
+    bt = re.search(r"(晚上|凌晨|半夜|昨晚)?\s*(\d{1,2})\s*(?:点|:|：)\s*(半|\d{1,2})?\s*(?:睡|入睡|上床)", t)
+    wk = re.search(r"(早上|上午|今早|第二天|早晨|下午|晚上)?\s*(\d{1,2})\s*(?:点|:|：)\s*(半|\d{1,2})?\s*(?:起|醒|起床)", t)
+    start_hm, wake_hm = hm(bt, True), hm(wk)
+    minutes = None
+    m = re.search(r"(?:(\d+(?:\.\d+)?)|([一二两三四五六七八九十]+))\s*个?\s*(半)?\s*(?:小时|钟头|h)\s*(?:(\d+)\s*(?:分钟|分|min))?", t)
+    if m:
+        htxt, cntxt, half, mtxt = m.groups()
+        hours = float(htxt) if htxt else float(_cn_num(cntxt) or 0)
+        if half:
+            hours += 0.5
+        minutes = int(round(hours * 60)) + (int(mtxt) if mtxt else 0)
+    else:
+        m2 = re.search(r"(\d+)\s*(?:分钟|分|min)", t)
+        if m2 and ("睡了" in t or "睡眠" in t):
+            minutes = int(m2.group(1))
+    if not minutes and start_hm and wake_hm:
+        sh, sm = map(int, start_hm.split(":")); wh, wm = map(int, wake_hm.split(":"))
+        st = sh * 60 + sm; wk2 = wh * 60 + wm
+        if wk2 <= st:
+            wk2 += 1440
+        minutes = wk2 - st
+    if not minutes or minutes < 30 or minutes > 1440:
+        return None
+    return minutes, start_hm, wake_hm
+
+
 def parse_fast_command(text: str, context: dict | None = None):
     """Return (reply, action_dict) when text is a recognized watch command."""
     raw = (text or "").strip()
@@ -1795,6 +1856,25 @@ def parse_fast_command(text: str, context: dict | None = None):
         return None
     low = t.lower()
     ctx = context if isinstance(context, dict) else {}
+    sleep = _parse_sleep_log(t)
+    if sleep:
+        minutes, start_hm, wake_hm = sleep
+        hours, rem = divmod(minutes, 60)
+        dur = ((("%d小时%d分钟" % (hours, rem)) if rem else ("%d小时" % hours)) if hours else ("%d分钟" % rem))
+        reply = "记下啦，昨晚睡了%s。" % dur
+        if minutes < 420:
+            reply += "睡得有点少，中午记得补个觉呀。"
+        elif start_hm and wake_hm:
+            try:
+                sh = int(start_hm.split(":")[0])
+                if sh >= 24 or sh <= 4:
+                    reply += "睡得太晚啦，今晚早点休息哦。"
+            except Exception:
+                pass
+        act = {"action": "sleep_log", "minutes": minutes}
+        if start_hm and wake_hm:
+            act["text"] = "%s-%s" % (start_hm, wake_hm)
+        return reply, act
     has_pending = _ctx_int(ctx, "pending_approvals") > 0
     has_running = _ctx_int(ctx, "running_sessions") > 0
     current_id = str(ctx.get("session_id") or "")
@@ -1885,12 +1965,11 @@ def parse_fast_command(text: str, context: dict | None = None):
         if reply is None:
             return None
         return reply, action
-    res = _match_health_query(t, ctx)
-    if res is not None:
-        return res
-    res = _match_device_query(t, ctx)
-    if res is not None:
-        return res
+    # Read-only health / device questions are intentionally NOT answered by
+    # fixed templates here: returning None sends the full sentence to the LLM,
+    # which reads context.health / context.device_info and writes its own
+    # summary.  Only real actions (monitor/refresh/rules/reminders) and the
+    # basic connectivity/battery status above stay deterministic.
 
     # ---- voice announcement (conflict-safe proactive speech) toggle
     if re.fullmatch(r"(?:开启|打开|启用|开)(?:小腕)?(?:的)?(?:语音播报(?:通知)?|播报通知|通知播报|语音通知|语音播报开关)(?:吧|啊|呀|啦)?", t):
@@ -1909,6 +1988,7 @@ def parse_fast_command(text: str, context: dict | None = None):
             "storage": "存储", "accessibility": "无障碍", "airplane": "飞行模式",
             "nfc": "NFC", "security": "安全", "developer": "开发者选项",
             "unknown_sources": "未知来源", "dnd": "勿扰", "notification_access": "通知使用权",
+            "health_connect": "健康连接",
         }.get(sys_target, sys_target)
         return "好呀，打开%s设置。" % label, {"action": "open_system_settings", "target": sys_target}
 

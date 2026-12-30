@@ -1404,165 +1404,70 @@ class HealthAndReminderTests(unittest.TestCase):
         for phrase in ("我心率多少", "health_monitor_on", "reminder_set", "心率"):
             self.assertIn(phrase, MES_EXAMPLE, phrase)
 
-    def test_health_queries_answered_from_context(self):
+    def test_health_queries_go_to_llm_not_fixed_templates(self):
         ctx = self._ctx()
-        cases = {
-            "我心率多少": ("72", "次/分"),
-            "心跳多少": ("72", "次/分"),
-            "脉搏多少": ("72", "次/分"),
-            "心率怎么样": ("72", "次/分"),
-            "测一下心率": ("72", "次/分"),
-            "我今天走了多少步": ("8234", "8000"),
-            "步数多少": ("8234", "8000"),
-            "走了几步": ("8234", "8000"),
-            "我昨晚睡了多久": ("7 小时 30 分钟",),
-            "睡眠怎么样": ("7 小时 30 分钟",),
-            "睡了多长时间": ("7 小时 30 分钟",),
-            "我血氧多少": ("98%",),
-            "HRV多少": ("45 毫秒",),
-            "呼吸频率多少": ("14 次/分",),
-            "我今天消耗了多少卡路里": ("320 千卡",),
-            "我今天走了多远": ("1234 米", "1.2 公里"),
-            "我身体怎么样": ("72", "8234", "7 小时 30 分钟", "98%"),
-            "我健康吗": ("从手表记录看", "72"),
-            "看看我的健康状况": ("从手表记录看", "8234"),
-        }
-        for text, needles in cases.items():
-            reply, action = parse_fast_command(text, ctx)
-            self.assertIsNone(action, text)
-            self.assertIsNotNone(reply, text)
-            for needle in needles:
-                self.assertIn(needle, reply, (text, reply))
+        queries = (
+            "我心率多少", "心跳多少", "脉搏多少", "心率怎么样", "测一下心率",
+            "我今天走了多少步", "步数多少", "走了几步", "我昨晚睡了多久", "睡眠怎么样",
+            "睡了多长时间", "我血氧多少", "HRV多少", "呼吸频率多少",
+            "我今天消耗了多少卡路里", "我今天走了多远", "我身体怎么样",
+            "我健康吗", "看看我的健康状况",
+        )
+        for text in queries:
+            self.assertIsNone(parse_fast_command(text, ctx), text)
+
+    def test_llm_receives_health_device_context_and_summarizes(self):
+        ctx = self._ctx()
+        agent = VoiceAgent(api_key="bogus")
+        captured = {}
+
+        def fake_llm(messages, tools):
+            captured["messages"] = messages
+            return {"content": "从手表数据看，你心率 72，今天走了 8234 步，睡了 7 小时 30 分钟，血氧 98%，整体不错。"}
+
+        agent._call_llm = fake_llm
+        ans, follow, action = agent.reply_with_action("我身体怎么样", "", ctx)
+        self.assertIsNone(action)
+        self.assertIn("8234", ans)
+        sys_prompt = captured["messages"][0]["content"]
+        for needle in ("context.health", "heart_rate", "72", "8234", "sleep_minutes",
+                       "spo2", "hr_high", "不做诊断", "休息", "复测", "就医"):
+            self.assertIn(needle, sys_prompt)
+        # Permissions / missing values / stale timestamp are in the prompt for
+        # the LLM to judge, not for a canned answer.
+        denied = self._health(available=False,
+                              permission={"health_connect": False, "body_sensors": False,
+                                          "activity_recognition": False})
+        self.assertIsNone(parse_fast_command("我身体怎么样", self._ctx(health=denied)))
+        stale = self._health(updated_at=int(time.time() * 1000) - 3 * 3600 * 1000 - 60000)
+        prompt = build_system_prompt("2026-12-30 16:00", self._ctx(health=stale), ACTION_SPECS)
+        self.assertIn("updated_at", prompt)
+        self.assertIn(str(stale["updated_at"]), prompt)
+        empty = self._health(heart_rate=None, steps=None, sleep_minutes=None, spo2=None,
+                             hrv_ms=None, respiratory_rate=None, calories_kcal=None,
+                             distance_m=None)
+        prompt = build_system_prompt("2026-12-30 16:00", self._ctx(health=empty), ACTION_SPECS)
+        self.assertIn('"heart_rate": null', prompt)
+        self.assertIn('"steps": null', prompt)
 
     def test_health_queries_never_trigger_refresh(self):
         ctx = self._ctx()
         for text in ("测一下心率", "心率怎么样", "我心率多少", "我身体怎么样"):
-            reply, action = parse_fast_command(text, ctx)
-            self.assertIsNone(action, text)
+            self.assertIsNone(parse_fast_command(text, ctx), text)
         for text in ("读一下健康数据", "刷新一下健康数据", "更新一下健康数据",
                      "重新测一下心率", "刷新心率"):
             self.assertEqual(act(text, ctx), {"action": "health_refresh"}, text)
 
-    def test_sleep_minutes_formatting(self):
-        for minutes, expected in (
-            (450, "7 小时 30 分钟"), (480, "8 小时"), (60, "1 小时"), (45, "45 分钟"),
-        ):
-            reply, action = parse_fast_command(
-                "我昨晚睡了多久", self._ctx(health=self._health(sleep_minutes=minutes)))
-            self.assertIsNone(action)
-            self.assertIn(expected, reply)
-
-    def test_health_missing_permission_and_stale_data(self):
-        denied_h = self._health(
-            available=False,
-            permission={"health_connect": False, "body_sensors": False,
-                        "activity_recognition": False})
-        for text in ("我心率多少", "我身体怎么样", "我昨晚睡了多久", "我血氧多少",
-                     "我今天走了多少步"):
-            reply, action = parse_fast_command(text, self._ctx(health=denied_h))
-            self.assertIsNone(action, text)
-            self.assertIn("还没拿到", reply, text)
-            self.assertIn("开启健康监测", reply, text)
-            self.assertNotIn("72", reply, text)
-        # Permission dict all false while available is still true.
-        all_false = self._health(permission={"health_connect": False, "body_sensors": False,
-                                             "activity_recognition": False})
-        reply, action = parse_fast_command("我身体怎么样", self._ctx(health=all_false))
-        self.assertIsNone(action)
-        self.assertIn("还没拿到", reply)
-        # No health object at all (older watch build).
-        reply, action = parse_fast_command("我血氧多少", {"battery": 77})
-        self.assertIsNone(action)
-        self.assertIn("还没拿到", reply)
-        # Authorized but individual fields are null -> never fabricate numbers.
-        empty_h = self._health(heart_rate=None, steps=None, sleep_minutes=None, spo2=None,
-                               hrv_ms=None, respiratory_rate=None, calories_kcal=None,
-                               distance_m=None)
-        missing_cases = (
-            ("我心率多少", "还没读到心率"),
-            ("我今天走了多少步", "还没读到今天的步数"),
-            ("我昨晚睡了多久", "还没记录昨晚的睡眠"),
-            ("我血氧多少", "还没读到血氧"),
-            ("HRV多少", "还没读到心率变异性"),
-            ("呼吸频率多少", "还没读到呼吸频率"),
-            ("我今天消耗了多少卡路里", "还没读到今天的消耗"),
-            ("我今天走了多远", "还没读到今天的距离"),
-        )
-        for text, needle in missing_cases:
-            reply, action = parse_fast_command(text, self._ctx(health=empty_h))
-            self.assertIsNone(action, text)
-            self.assertIn(needle, reply, (text, reply))
-            self.assertNotIn("72", reply, text)
-        # Missing body-sensor permission names that permission instead of inventing data.
-        no_sensor = self._health(
-            heart_rate=None,
-            permission={"health_connect": True, "body_sensors": False,
-                        "activity_recognition": True})
-        reply, action = parse_fast_command("我心率多少", self._ctx(health=no_sensor))
-        self.assertIsNone(action)
-        self.assertIn("心率数据权限", reply)
-        # Stale data (> 2h) carries an explicit warning; fresh data does not.
-        stale = self._health(updated_at=int(time.time() * 1000) - 3 * 3600 * 1000 - 60000)
-        reply, action = parse_fast_command("我心率多少", self._ctx(health=stale))
-        self.assertIsNone(action)
-        self.assertIn("3 小时前", reply)
-        self.assertIn("可能不是最新", reply)
-        fresh = self._health(updated_at=int(time.time() * 1000) - 3600 * 1000)
-        reply, action = parse_fast_command("我心率多少", self._ctx(health=fresh))
-        self.assertIsNone(action)
-        self.assertNotIn("可能不是最新", reply)
-
-    def test_health_abnormal_values_are_gentle_not_diagnostic(self):
-        high = self._ctx(health=self._health(heart_rate=150, spo2=91))
-        reply, action = parse_fast_command("我身体怎么样", high)
-        self.assertIsNone(action)
-        for phrase in ("150", "偏高", "偏低", "休息", "复测", "就医"):
-            self.assertIn(phrase, reply, phrase)
-        self.assertNotIn("确诊", reply)
-        self.assertNotIn("正常", reply)
-        reply, action = parse_fast_command("我心率多少", high)
-        self.assertIsNone(action)
-        self.assertIn("偏高", reply)
-        self.assertIn("就医", reply)
-        low_ctx = self._ctx(health=self._health(heart_rate=42))
-        reply, action = parse_fast_command("我身体怎么样", low_ctx)
-        self.assertIn("偏低", reply)
-        self.assertIsNone(action)
-
-    def test_device_info_queries(self):
+    def test_health_and_device_queries_not_fixed_templates(self):
         ctx = self._ctx()
-        cases = {
-            "手表电池怎么样": ("77%", "没在充电", "32.5 摄氏度"),
-            "手表温度": ("32.5 摄氏度",),
-            "存储空间": ("12.5 GB", "32 GB"),
-            "手表用了多久": ("12 小时",),
-            "型号": ("SM-R960",),
-            "手表型号": ("SM-R960",),
-            "系统版本": ("Android 14", "One UI 6.1"),
-            "下一个闹钟": ("07:30",),
-            "屏幕亮着吗": ("关着",),
-        }
-        for text, needles in cases.items():
-            reply, action = parse_fast_command(text, ctx)
-            self.assertIsNone(action, text)
-            for needle in needles:
-                self.assertIn(needle, reply, (text, reply))
-        reply, action = parse_fast_command("手表电池怎么样", self._ctx(charging=True))
-        self.assertIsNone(action)
-        self.assertIn("正在充电", reply)
-        no_alarm = self._ctx()
-        no_alarm["device_info"]["next_alarm"] = None
-        reply, action = parse_fast_command("下一个闹钟", no_alarm)
-        self.assertIn("没有下一个闹钟", reply)
-        busy = self._ctx()
-        busy["device_info"] = {}
-        for text in ("手表温度", "存储空间", "手表用了多久", "型号", "系统版本", "下一个闹钟"):
-            reply, action = parse_fast_command(text, busy)
-            self.assertIsNone(action, text)
-            self.assertIn("还没", reply, text)
-        reply, action = parse_fast_command("手表电池怎么样", self._ctx(battery=None))
-        self.assertIsNone(action)
-        self.assertIn("还没拿到电量", reply)
+        for text in (
+            "手表电池怎么样", "手表温度", "存储空间", "手表用了多久", "型号",
+            "手表型号", "系统版本", "下一个闹钟", "屏幕亮着吗",
+        ):
+            self.assertIsNone(parse_fast_command(text, ctx), text)
+        prompt = build_system_prompt("2026-12-30 16:00", ctx, ACTION_SPECS)
+        for needle in ("device_info", "SM-R960", "32.5", "12.5", "32", "07:30", "context.health"):
+            self.assertIn(needle, prompt)
 
     def test_health_monitor_and_refresh_commands(self):
         ctx = self._ctx()
@@ -1838,10 +1743,17 @@ class HealthAndReminderTests(unittest.TestCase):
 
     def test_agent_fast_health_and_reminder_actions(self):
         agent = VoiceAgent(api_key="bogus-key")
+        captured = {}
+
+        def fake_llm(messages, tools):
+            captured["messages"] = messages
+            return {"content": "心率 72 次每分，整体不错。"}
+
+        agent._call_llm = fake_llm
         ans, follow, action = agent.reply_with_action("我心率多少", "", self._ctx())
         self.assertIn("72", ans)
+        self.assertIn("heart_rate", captured["messages"][0]["content"])
         self.assertIsNone(action)
-        self.assertFalse(follow)
         ans, follow, action = agent.reply_with_action("30分钟后提醒我喝水", "", self._ctx())
         self.assertEqual(action, {"action": "reminder_set", "text": "喝水",
                                   "delay_sec": 1800, "repeat": "once"})
@@ -1849,3 +1761,36 @@ class HealthAndReminderTests(unittest.TestCase):
         ans, follow, action = agent.reply_with_action("开启健康监测", "", self._ctx())
         self.assertEqual(action, {"action": "health_monitor_on"})
         self.assertFalse(follow)
+
+
+class SleepLogTests(unittest.TestCase):
+    def test_sleep_log_fast_path(self):
+        from voice_actions import parse_fast_command, validate_watch_action
+        reply, action = parse_fast_command("昨晚睡了7小时", {})
+        self.assertIn("7小时", reply)
+        self.assertEqual(action, {"action": "sleep_log", "minutes": 420})
+        checked, err = validate_watch_action(action)
+        self.assertIsNone(err)
+        self.assertEqual(checked["minutes"], 420)
+
+    def test_sleep_log_bedtime_span(self):
+        from voice_actions import parse_fast_command
+        reply, action = parse_fast_command("昨晚11点半睡，今早7点起", {})
+        self.assertEqual(action["minutes"], 450)
+        self.assertEqual(action["text"], "23:30-07:00")
+        self.assertIn("7小时30分钟", reply)
+
+    def test_sleep_log_not_hijack_alarm(self):
+        from voice_actions import parse_fast_command
+        _, action = parse_fast_command("昨晚定了8小时闹钟", {})
+        self.assertNotEqual((action or {}).get("action"), "sleep_log")
+
+    def test_health_permission_and_care_rules_in_prompt(self):
+        from watch_persona import build_system_prompt
+        from voice_actions import ACTION_SPECS
+        p = build_system_prompt("2026-12-30 17:00", {}, ACTION_SPECS)
+        self.assertIn("sleep_log", p)
+        self.assertIn("sleep_7d_avg_minutes", p)
+        self.assertIn("不要叫你开“健康连接”".replace("叫你", "用户去开") if False else "健康连接", p)
+        self.assertIn("不良作息", p)
+        self.assertIn("Health Connect", p)

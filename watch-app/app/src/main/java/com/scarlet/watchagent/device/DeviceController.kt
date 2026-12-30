@@ -46,11 +46,30 @@ object DeviceController {
         "alarm_set", "alarm_show", "timer_set",
         "reconnect",
         "health_refresh", "health_monitor_on", "health_monitor_off",
-        "health_rule_set", "reminder_set", "reminder_cancel",
+        "health_rule_set", "reminder_set", "reminder_cancel", "sleep_log",
         "announce_on", "announce_off",
     )
 
     fun handles(action: String): Boolean = action in DEVICE_ACTIONS
+
+    /** Build [startMs, endMs] for a manual sleep log from "HH:MM-HH:MM" and minutes. */
+    private fun parseSleepSpan(span: String, minutes: Int): Pair<Long, Long> {
+        val now = System.currentTimeMillis()
+        val cal = java.util.Calendar.getInstance()
+        val wake = runCatching {
+            val m = Regex("""(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})""").find(span.trim())
+            if (m != null) {
+                cal.set(java.util.Calendar.HOUR_OF_DAY, m.groupValues[3].toInt())
+                cal.set(java.util.Calendar.MINUTE, m.groupValues[4].toInt())
+                cal.set(java.util.Calendar.SECOND, 0); cal.set(java.util.Calendar.MILLISECOND, 0)
+                if (cal.timeInMillis > now + 3600_000L) cal.add(java.util.Calendar.DAY_OF_YEAR, -1)
+                cal.timeInMillis
+            } else null
+        }.getOrNull()
+        val end = wake ?: now
+        val safeMinutes = minutes.coerceIn(30, 1440)
+        return (end - safeMinutes * 60_000L) to end
+    }
 
     /** Returns true when this action belongs to the device controller. */
     fun handle(context: Context, action: JSONObject): Boolean {
@@ -106,6 +125,13 @@ object DeviceController {
                     val ok = HealthManager.setRule(app, action.optString("rule"), action.optInt("value", -1))
                     toast(app, if (ok) "健康提醒规则已更新" else "规则参数不对")
                     if (ok) HealthManager.scheduleImmediateCheck(app)
+                }
+                "sleep_log" -> {
+                    val minutes = action.optInt("minutes", -1)
+                    val (startMs, endMs) = parseSleepSpan(action.optString("text", ""), minutes)
+                    val ok = HealthManager.logManualSleep(app, minutes, startMs, endMs)
+                    val h = minutes / 60; val m = minutes % 60
+                    toast(app, if (ok) "记下啦，昨晚睡了${h}小时${m}分钟" else "睡眠时长不太对")
                 }
                 "reminder_set" -> {
                     val delay = action.optLong("delay_sec", 0L).takeIf { it > 0 }
@@ -264,6 +290,7 @@ object DeviceController {
             )
             "watchface" -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
             "notification_access" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            "health_connect" -> Intent("androidx.health.ACTION_HEALTH_CONNECT_SETTINGS")
             else -> Intent(Settings.ACTION_SETTINGS)
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
