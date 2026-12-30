@@ -38,6 +38,9 @@ object VoiceRuntime {
     val phoneMode: StateFlow<Boolean> = _phoneMode.asStateFlow()
     private val _phoneMuted = MutableStateFlow(false)
     val phoneMuted: StateFlow<Boolean> = _phoneMuted.asStateFlow()
+    /** Whether a silent phone call may proactively start/continue a topic. */
+    private val _phoneProactive = MutableStateFlow(true)
+    val phoneProactive: StateFlow<Boolean> = _phoneProactive.asStateFlow()
     /** Pending screen request from a notification/deep link (approvals/settings/home). */
     private val _navRequest = MutableStateFlow<String?>(null)
     val navRequest: StateFlow<String?> = _navRequest.asStateFlow()
@@ -67,6 +70,8 @@ object VoiceRuntime {
         val app = context.applicationContext
         appContext = app
         VoiceOverlayController.ensure(app)
+        _phoneProactive.value = app.getSharedPreferences("phone_settings", Context.MODE_PRIVATE)
+            .getBoolean("proactive_enabled", true)
         if (controller == null) {
             controller = VoiceController(
                 app,
@@ -105,8 +110,12 @@ object VoiceRuntime {
                     val actName = action.optString("action")
                     if (actName == "phone_mode_on") {
                         Handler(Looper.getMainLooper()).post {
-                            startPhoneMode(app)
+                            if (!_phoneMode.value) startPhoneMode(app)
                             bringCallToFront(app)
+                        }
+                    } else if (actName == "phone_proactive_on" || actName == "phone_proactive_off") {
+                        Handler(Looper.getMainLooper()).post {
+                            setPhoneProactive(actName == "phone_proactive_on")
                         }
                     } else if (actName == "voice_close" && _phoneMode.value) {
                         Handler(Looper.getMainLooper()).post { endPhoneMode() }
@@ -133,6 +142,7 @@ object VoiceRuntime {
             )
         }
         AudioSettings.onGainChanged = { pct -> controller?.applyAssistantGain(pct) }
+        controller?.setPhoneProactive(_phoneProactive.value)
     }
 
     /** Proactive status line shown in the assistant orb while it listens. */
@@ -260,6 +270,7 @@ object VoiceRuntime {
         _phoneMuted.value = false
         _phoneMode.value = true
         WakeWordBus.voiceActive = true
+        c.setPhoneProactive(_phoneProactive.value)
         c.startPhoneCall()
     }
 
@@ -290,7 +301,21 @@ object VoiceRuntime {
         _phoneMuted.value = false
         c.setPhoneMuted(false)
         WakeWordBus.voiceActive = true
+        c.setPhoneProactive(_phoneProactive.value)
         c.startPhoneCall()
+    }
+
+    /** Toggle or disable the long-silence proactive opening in phone mode. */
+    fun setPhoneProactive(enabled: Boolean) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Handler(Looper.getMainLooper()).post { setPhoneProactive(enabled) }
+            return
+        }
+        _phoneProactive.value = enabled
+        appContext?.getSharedPreferences("phone_settings", Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean("proactive_enabled", enabled)?.apply()
+        controller?.setPhoneProactive(enabled)
+        Log.i("VoiceRuntime", "phone proactive set enabled=$enabled")
     }
 
     fun setPhoneMuted(muted: Boolean) {

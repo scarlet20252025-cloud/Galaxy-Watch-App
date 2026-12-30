@@ -1191,6 +1191,99 @@ class VoiceAgent:
             return self._confirmation_prompt(checked), True, None
         return answer, follow_up, checked
 
+    @staticmethod
+    def _clean_proactive_text(text: str) -> str:
+        s = VoiceAgent._clean_rewritten_message(text)
+        s = s.replace("\n", " ")
+        s = re.sub(r"\s+", " ", s).strip()
+        if len(s) >= 2 and s[0] in "\"“'‘" and s[-1] in "\"”'’":
+            s = s[1:-1].strip()
+        return s
+
+    def proactive_reply_stream(self, context: dict | None = None, on_sentence=None,
+                               idle_count: int = 1) -> tuple[str, bool, dict | None]:
+        """Phone mode: user has been silent for a while; open a topic ourselves."""
+        text = self.proactive_reply(context=context, idle_count=idle_count)
+        return text, True, None
+
+    def proactive_reply(self, context: dict | None = None, idle_count: int = 1) -> str:
+        """Generate a short, in-character proactive line for a silent phone call.
+
+        Uses the recent voice-dialogue history (self.history) so it can continue
+        the current topic, or gently checks in when there is no topic yet.  Also
+        respects unfinished confirmation states instead of ignoring them.
+        """
+        ctx = context if isinstance(context, dict) else {}
+        self._turn_context = ctx
+        self._current_text = ""
+        idle_count = max(1, int(idle_count or 1))
+        if self._pending_session_send is not None:
+            fallback = "刚才那句要发给当前会话吗？"
+        elif self._awaiting_prompt:
+            fallback = "想好要对它说什么了吗？"
+        elif self._pending_confirmation is not None:
+            fallback = "刚才的操作还等你确认哦。"
+        elif idle_count <= 1:
+            fallback = "怎么安静下来啦？在想什么呢？"
+        elif idle_count == 2:
+            fallback = "还在这儿呢，想聊点什么呀？"
+        else:
+            fallback = "我先安静听着，想聊了叫我呀。"
+        if not self.api_key:
+            return fallback
+        slim = {}
+        for key in ("screen", "phone_mode", "session_id", "session_title", "workspace",
+                    "current_session", "pixel_weather", "running_sessions",
+                    "pending_approvals", "battery", "charging"):
+            if key in ctx:
+                slim[key] = ctx[key]
+        cur = slim.get("current_session")
+        if isinstance(cur, dict):
+            msgs = cur.get("messages") if isinstance(cur.get("messages"), list) else []
+            slim["current_session"] = {
+                "id": cur.get("id") or "",
+                "title": cur.get("title") or "",
+                "workspace": cur.get("workspace") or "",
+                "messages": msgs[-4:],
+            }
+        if self._pending_session_send is not None:
+            guide = ("用户刚才有一句话在等你确认是否发给当前会话。请只回一句简短口语，问“刚才那句要发给当前会话吗？”"
+                     "（可加“是/不是”之类提示），不要回答或发送任何内容，不要提沉默/等待时长。")
+        elif self._awaiting_prompt:
+            guide = ("你刚打开了会话，用户正要说要发的话。请只回一句简短口语，问对方想对公司或会话说什么；不要重复规则。")
+        elif self._pending_confirmation is not None:
+            guide = ("有一个操作在等用户确认。请只回一句简短口语提醒用户确认或取消，不要执行任何操作。")
+        elif idle_count >= 3:
+            guide = ("用户已经连续安静了几次。请用一句温柔、简短的口语轻轻确认对方是否还在或是否想结束，"
+                     "不要催促，不要重复之前的问题，不超过 20 个汉字，不要提沉默了多久。")
+        else:
+            guide = ("用户沉默了一会儿，没有新的话。请你像电话里的贴心搭档一样主动开口："
+                     "如果上面的对话里正聊着某个话题，就顺着这个话题自然追问、补充或推进一句，让对话继续；"
+                     "如果还没聊开，就轻轻关心一下，或抛出一个具体、轻松、日常的话题。"
+                     "只回一句简短口语（尽量不超过 25 个汉字），不要提“沉默/等待/计时”，不要复述上一句，"
+                     "不要编造用户没说过的事，不要列清单或 Markdown，不要调用工具或操作手表。")
+        system = build_system_prompt(self._current_time_text(), slim, ACTION_SPECS,
+                                     context_note=guide, phone_mode=True)
+        history = list(self.history[-8:])
+        messages = [{"role": "system", "content": system}] + history + [
+            {"role": "system", "content": guide},
+        ]
+        t0 = time.monotonic()
+        try:
+            msg = self._call_llm(messages, [])
+            out = str(msg.get("content") or "").strip()
+        except Exception as e:
+            self.log("VoiceAgent proactive LLM failed: %s: %s" % (type(e).__name__, str(e)[:160]))
+            out = ""
+        out = self._clean_proactive_text(out)
+        if not out or len(out) > 120:
+            out = fallback
+        self.history.append({"role": "assistant", "content": out})
+        self._trim_history()
+        self.log("VoiceAgent proactive phone idle_count=%d reply=%r [%.2fs]" % (
+            idle_count, out, time.monotonic() - t0))
+        return out
+
     def reply_with_action_stream(self, transcript: str, session_id: str = "", context: dict | None = None,
                                  on_sentence=None) -> tuple[str, bool, dict | None]:
         """Same contract as reply_with_action, but plain LLM replies stream

@@ -99,6 +99,7 @@ class VoiceController(
     @Volatile private var transcriptOnly = false
     @Volatile private var phoneCall = false
     @Volatile private var phoneMuted = false
+    @Volatile private var phoneProactive = true
     @Volatile private var assistantSoftwareGain = 1.0f
     // Server-side TTS playback + early command listening (echo-filtered).
     private val replyPcm = ByteArrayOutputStream()
@@ -353,6 +354,12 @@ class VoiceController(
         Log.i(TAG, "phone muted=$muted")
     }
 
+    /** Whether the call may open a topic after a long silence. */
+    fun setPhoneProactive(enabled: Boolean) {
+        phoneProactive = enabled
+        Log.i(TAG, "phone proactive=$enabled")
+    }
+
     /** Re-open the microphone for a follow-up turn decided by the AI. */
     private fun startFollowUp() {
         if (released) return
@@ -444,6 +451,7 @@ class VoiceController(
         if (phoneCall) {
             start.put("phone", true)
             ctx.put("phone_mode", true)
+            ctx.put("phone_proactive", phoneProactive)
         }
         start.put("context", ctx)
         return start.toString()
@@ -1104,6 +1112,7 @@ class VoiceController(
             var echoGain = 1.0
             var playbackFrames = 0
             var manualEndpoint = false
+            var phoneIdlePrompt = false
             try {
                 while (!stopRequested) {
                     val n = recorder.read(buffer, 0, buffer.size)
@@ -1114,6 +1123,10 @@ class VoiceController(
                         finishInputRequested = false
                         preRoll.clear()
                         bargeStreak = 0
+                        onsetStreak = 0
+                        speechDetected = false
+                        lastVoiceAt = 0L
+                        listenStart = now
                         VoiceRuntime.audioLevel = 0f
                         continue
                     }
@@ -1292,6 +1305,10 @@ class VoiceController(
                                         ),
                                     )
                                 }
+                            } else if (phoneCall && phoneProactive && now - listenStart >= PHONE_IDLE_PROMPT_MS) {
+                                phoneIdlePrompt = true
+                                Log.i(TAG, "phone idle prompt: no speech for %.0f ms".format(now - listenStart))
+                                break
                             } else if (!phoneCall && now - listenStart >= NO_SPEECH_TIMEOUT_MS) {
                                 noSpeech = true
                                 Log.i(TAG, "command listen timeout: no speech (%.0f ms)".format(now - listenStart))
@@ -1376,6 +1393,10 @@ class VoiceController(
                             // An explicit finish with at least a little audio is always
                             // sent; only a tap with nothing recorded closes the turn.
                             bytesSent <= 0
+                        } else if (phoneCall && phoneIdlePrompt) {
+                            // Phone idle: no user speech, request a proactive line
+                            // from the server on the same socket instead of closing.
+                            false
                         } else {
                             noSpeech || !speechDetected || bytesSent < MIN_VOICE_BYTES
                         }
@@ -1404,13 +1425,15 @@ class VoiceController(
                             post(VoiceUiState(phase = VoicePhase.WAITING, label = if (transcriptOnly) "语音输入：识别中…" else "等待回复…", transcript = lastTranscript, reply = lastReply))
                             if (transcriptOnly) armTranscriptOnlyWatchdog()
                             try {
-                                webSocket.send(
-                                    JSONObject()
-                                        .put("v", 1)
-                                        .put("type", "voice.end")
-                                        .put("turn_id", turnId)
-                                        .toString(),
-                                )
+                                val endMsg = JSONObject()
+                                    .put("v", 1)
+                                    .put("type", "voice.end")
+                                    .put("turn_id", turnId)
+                                if (phoneCall && phoneIdlePrompt) {
+                                    endMsg.put("idle", true)
+                                    Log.i(TAG, "phone idle voice.end turn=$turnId")
+                                }
+                                webSocket.send(endMsg.toString())
                             } catch (_: Exception) {
                             }
                         }
@@ -1630,6 +1653,7 @@ class VoiceController(
         private const val KEEP_RMS = 180.0
         private const val PREROLL_CHUNKS = 3
         private const val NO_SPEECH_TIMEOUT_MS = 8000L
+        private const val PHONE_IDLE_PROMPT_MS = 20_000L
         private const val SILENCE_END_MS = 600L
         private const val MAX_COMMAND_MS = 15000L
     }

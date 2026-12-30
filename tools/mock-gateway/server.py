@@ -761,6 +761,7 @@ class Gateway:
         voice_turn_mode = "assistant"
         voice_context = {}
         voice_phone_mode = False
+        voice_idle_count = 0
         partial_task = None
         partial_stop = None
         while True:
@@ -808,13 +809,27 @@ class Gateway:
                         partial_task = None
                     t_voice = time.monotonic()
                     log("voice.end bytes=%d duration=%.2fs" % (n, dur))
+                    idle_turn = bool(obj.get("idle")) and voice_phone_mode
                     if self.voice_mode == "tts":
-                        if self.sensevoice is not None:
-                            transcript, engine = await asyncio.to_thread(
-                                self.sensevoice.transcribe, bytes(voice_buffer))
+                        if idle_turn:
+                            proactive_ok = bool(voice_context.get("phone_proactive", True))
+                            if self.voice_agent is None or not proactive_ok or voice_idle_count >= 3:
+                                log("voice phone idle skipped proactive=%s count=%d has_agent=%s" % (
+                                    proactive_ok, voice_idle_count, self.voice_agent is not None))
+                                await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t, "text": ""})
+                                await self.send(writer, {"v": 1, "type": "voice.done", "turn_id": t, "follow_up": True})
+                                continue
+                            voice_idle_count += 1
+                            transcript, engine = "", "idle"
+                            t_asr = time.monotonic()
+                            log("voice phone idle prompt request count=%d" % voice_idle_count)
                         else:
-                            transcript, engine = transcribe(bytes(voice_buffer), self.vosk_model)
-                        t_asr = time.monotonic()
+                            if self.sensevoice is not None:
+                                transcript, engine = await asyncio.to_thread(
+                                    self.sensevoice.transcribe, bytes(voice_buffer))
+                            else:
+                                transcript, engine = transcribe(bytes(voice_buffer), self.vosk_model)
+                            t_asr = time.monotonic()
                         if voice_turn_mode == "transcribe":
                             usable = is_usable_transcript(transcript, engine)
                             final_text = transcript.strip() if usable else ""
@@ -830,12 +845,17 @@ class Gateway:
                             # sent to Qwen TTS immediately (sentence-level overlap).
                             follow_up = False
                             stripped = strip_wake_prefix(transcript)
-                            if is_usable_transcript(transcript, engine) and is_usable_transcript(stripped, engine):
-                                if stripped != transcript:
-                                    log("voice wake prefix stripped: %r -> %r" % (transcript, stripped))
-                                transcript = stripped
-                                t_agent0 = time.monotonic()
-                                await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t, "text": transcript})
+                            usable_user = is_usable_transcript(transcript, engine) and is_usable_transcript(stripped, engine)
+                            if idle_turn or usable_user:
+                                if idle_turn:
+                                    t_agent0 = time.monotonic()
+                                else:
+                                    voice_idle_count = 0
+                                    if stripped != transcript:
+                                        log("voice wake prefix stripped: %r -> %r" % (transcript, stripped))
+                                    transcript = stripped
+                                    t_agent0 = time.monotonic()
+                                    await self.send(writer, {"v": 1, "type": "voice.transcript", "turn_id": t, "text": transcript})
                                 loop = asyncio.get_running_loop()
                                 ev_q = asyncio.Queue()
                                 tts_q = asyncio.Queue()
@@ -849,7 +869,10 @@ class Gateway:
 
                                 def _agent_worker():
                                     try:
-                                        if hasattr(self.voice_agent, "reply_with_action_stream"):
+                                        if idle_turn and hasattr(self.voice_agent, "proactive_reply_stream"):
+                                            res = self.voice_agent.proactive_reply_stream(
+                                                voice_context, _on_sentence, voice_idle_count)
+                                        elif hasattr(self.voice_agent, "reply_with_action_stream"):
                                             res = self.voice_agent.reply_with_action_stream(
                                                 transcript, voice_session_id, voice_context, _on_sentence)
                                         elif hasattr(self.voice_agent, "reply_with_action"):

@@ -213,7 +213,7 @@ fun GlyphIcon(
         "refresh" -> Icons.Rounded.Refresh
         "gear" -> Icons.Rounded.Settings
         "send" -> Icons.Rounded.Send
-        "orb" -> Icons.Rounded.AutoAwesome
+        "orb", "auto" -> Icons.Rounded.AutoAwesome
         "down" -> Icons.Rounded.ExpandMore
         "up" -> Icons.Rounded.ExpandLess
         "stop" -> Icons.Rounded.Stop

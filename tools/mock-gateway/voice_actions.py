@@ -54,6 +54,8 @@ ACTION_SPECS = {
     "prompt_current": _spec("向当前 DSH 会话发送一条消息", "moderate", text_hint="要发送的内容", category="watchagent"),
     "voice_close": _spec("退出语音助手浮层", "read", category="watchagent"),
     "phone_mode_on": _spec("进入电话模式，与小腕实时通话", "low", category="watchagent"),
+    "phone_proactive_on": _spec("开启电话模式长时间安静后的主动搭话/话题", "low", category="watchagent"),
+    "phone_proactive_off": _spec("关闭电话模式主动搭话，保持安静聆听", "low", category="watchagent"),
     "reconnect": _spec("立即请求 WatchAgent 重新连接网关", "low", category="watchagent"),
 
     # ---- device / Android controls executed by WatchAgent
@@ -1109,6 +1111,17 @@ def parse_fast_command(text: str, context: dict | None = None):
             or re.fullmatch(r"(?:结束|退出)(?:电话模式|通话)(?:吧|啊|呀|啦)?", t)
             or re.fullmatch(r"(?:不要|别)(?:再)?打了(?:吧|啊|呀|啦)?", t)):
         return "好呀，挂啦。", {"action": "voice_close"}
+    phone_in_call = bool(ctx.get("phone_mode")) or bool(ctx.get("phone_call"))
+    if phone_in_call and (
+            re.search(r"(?:别|不要|不用|停止|取消)(?:再)?主动(?:找话题|搭话|说话|问话|开口|提问|聊)?", t)
+            or re.fullmatch(r"(?:先|暂时)?安静(?:一点|点|一下)?(?:听(?:我)?说)?(?:吧|啊|呀|啦)?", t)
+            or re.fullmatch(r"(?:先)?别说话(?:吧|啊|呀|啦)?", t)):
+        return "好呀，我先安静听着。", {"action": "phone_proactive_off"}
+    if phone_in_call and (
+            re.search(r"(?:可以|请|你)?主动(?:一点|点|搭话|找话题|问话|开口|跟我聊|和我聊|提问|聊聊)", t)
+            or re.search(r"继续主动(?:找|提出?)?话题", t)
+            or re.fullmatch(r"(?:开启|打开|恢复|继续)主动(?:搭话|话题)?(?:吧|啊|呀|啦)?", t)):
+        return "好呀，我会主动和你聊的。", {"action": "phone_proactive_on"}
 
     # ---- system settings pages (must precede the plain "打开设置" navigation)
     sys_target = _match_system_settings(t)

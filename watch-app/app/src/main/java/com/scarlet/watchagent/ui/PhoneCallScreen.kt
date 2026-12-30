@@ -73,7 +73,9 @@ private val PhoneHangDark = Color(0xFF9F2630)
 fun PhoneCallScreen(
     state: VoiceUiState,
     muted: Boolean,
+    proactive: Boolean,
     onToggleMute: () -> Unit,
+    onToggleProactive: () -> Unit,
     onHangUp: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
@@ -169,8 +171,17 @@ fun PhoneCallScreen(
             Spacer(Modifier.weight(1f))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (!failed) {
+                    CallControlButton(
+                        glyph = "auto",
+                        label = if (proactive) "主动开" else "主动关",
+                        background = if (proactive) PhoneMint else Color(0xFF2B2745),
+                        tint = if (proactive) WatchColors.Ink else Color(0xFFB9B3D6),
+                        onClick = onToggleProactive,
+                    )
+                }
                 if (failed) {
                     CallControlButton(
                         glyph = "refresh",

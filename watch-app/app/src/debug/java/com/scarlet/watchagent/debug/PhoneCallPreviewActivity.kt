@@ -60,7 +60,9 @@ class PhoneCallPreviewActivity : ComponentActivity() {
                             reply = shown,
                         ),
                         muted = false,
+                        proactive = true,
                         onToggleMute = {},
+                        onToggleProactive = {},
                         onHangUp = { finish() },
                         onRetry = {},
                     )

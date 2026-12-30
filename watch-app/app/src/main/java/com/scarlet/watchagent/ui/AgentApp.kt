@@ -228,6 +228,7 @@ fun AgentApp() {
     val voiceState by VoiceRuntime.state.collectAsState()
     val phoneMode by VoiceRuntime.phoneMode.collectAsState()
     val phoneMuted by VoiceRuntime.phoneMuted.collectAsState()
+    val phoneProactive by VoiceRuntime.phoneProactive.collectAsState()
     val gm = watchMetrics()
     var currentSessionId by remember { mutableStateOf("") }
     var lastWorkspace by remember { mutableStateOf("") }
@@ -1068,7 +1069,9 @@ fun AgentApp() {
             PhoneCallScreen(
                 state = voiceState,
                 muted = phoneMuted,
+                proactive = phoneProactive,
                 onToggleMute = { VoiceRuntime.setPhoneMuted(!phoneMuted) },
+                onToggleProactive = { VoiceRuntime.setPhoneProactive(!phoneProactive) },
                 onHangUp = { VoiceRuntime.endPhoneMode() },
                 onRetry = { VoiceRuntime.retryPhoneMode() },
                 modifier = Modifier.fillMaxSize(),

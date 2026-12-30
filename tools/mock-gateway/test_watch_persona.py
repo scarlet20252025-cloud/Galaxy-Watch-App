@@ -1177,3 +1177,65 @@ class SessionVoiceDefaultTests(unittest.TestCase):
         self.assertIn("梳理口语逻辑", conv)
         home = build_system_prompt("2026-12-30 04:00", CTX, ACTION_SPECS)
         self.assertNotIn("当前会话语音助手", home)
+
+
+class PhoneModeProactiveTests(unittest.TestCase):
+    def _phone_ctx(self):
+        c = dict(CTX)
+        c.update({"screen": "phone_call", "phone_mode": True, "session_id": "", "phone_proactive": True})
+        return c
+
+    def test_proactive_control_commands_only_in_phone_mode(self):
+        ctx = self._phone_ctx()
+        self.assertEqual(act("别主动搭话了", ctx), {"action": "phone_proactive_off"})
+        self.assertEqual(act("先安静一点", ctx), {"action": "phone_proactive_off"})
+        self.assertEqual(act("可以主动一点", ctx), {"action": "phone_proactive_on"})
+        self.assertEqual(act("继续主动找话题", ctx), {"action": "phone_proactive_on"})
+        self.assertIsNone(act("别主动搭话了", CTX))
+
+    def test_proactive_reply_uses_history_topic_and_returns_follow_up(self):
+        agent = VoiceAgent(api_key="bogus-key", log=lambda *a: None)
+        calls = []
+
+        def fake_llm(messages, tools):
+            calls.append((messages, tools))
+            self.assertEqual(tools, [])
+            return {"role": "assistant", "content": "刚才说的那个静默计时器，你觉得多久合适呀？"}
+
+        agent._call_llm = fake_llm
+        agent.history = [
+            {"role": "user", "content": "我在想怎么给电话模式加主动搭话"},
+            {"role": "assistant", "content": "可以先做一个静默计时器。"},
+        ]
+        answer, follow, action = agent.proactive_reply_stream(self._phone_ctx(), on_sentence=lambda s: None, idle_count=1)
+        self.assertEqual(answer, "刚才说的那个静默计时器，你觉得多久合适呀？")
+        self.assertTrue(follow)
+        self.assertIsNone(action)
+        self.assertEqual(len(calls), 1)
+        msgs = calls[0][0]
+        self.assertTrue(any("我在想怎么给电话模式加主动搭话" in str(m.get("content")) for m in msgs))
+        self.assertIn("主动开口", msgs[0].get("content", ""))
+        self.assertTrue(any("主动开口" in str(m.get("content")) for m in msgs))
+        self.assertEqual(agent.history[-1], {"role": "assistant", "content": "刚才说的那个静默计时器，你觉得多久合适呀？"})
+
+    def test_proactive_reply_fallback_without_key_and_llm_failure(self):
+        a = VoiceAgent(api_key="", log=lambda *a: None)
+        a.api_key = ""
+        self.assertIn("安静", a.proactive_reply(self._phone_ctx(), idle_count=1))
+        self.assertIn("还在", a.proactive_reply(self._phone_ctx(), idle_count=2))
+        self.assertIn("想聊了叫我", a.proactive_reply(self._phone_ctx(), idle_count=3))
+        b = VoiceAgent(api_key="bogus-key", log=lambda *a: None)
+        b._call_llm = mock.Mock(side_effect=RuntimeError("down"))
+        self.assertIn("安静", b.proactive_reply(self._phone_ctx(), idle_count=1))
+
+    def test_proactive_respects_pending_session_send(self):
+        a = VoiceAgent(api_key="", log=lambda *a: None)
+        a.api_key = ""
+        a._pending_session_send = {"text": "发给它", "session_id": "s1", "title": "测试会话"}
+        self.assertEqual(a.proactive_reply(self._phone_ctx(), idle_count=1), "刚才那句要发给当前会话吗？")
+
+    def test_persona_prompt_mentions_proactive_phone_rules(self):
+        prompt = build_system_prompt("2026-12-30 14:00", self._phone_ctx(), ACTION_SPECS, phone_mode=True)
+        self.assertIn("长时间安静", prompt)
+        self.assertIn("phone_proactive_off", prompt)
+        self.assertIn("phone_proactive_on", prompt)
