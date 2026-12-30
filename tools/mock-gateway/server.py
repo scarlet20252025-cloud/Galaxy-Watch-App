@@ -126,6 +126,22 @@ class Gateway:
                 log=log,
             )
             log("voice agent: standalone direct-LLM module enabled (model=%s)" % self.voice_agent.model)
+            self.voice_memory = None
+            memory_file = os.environ.get("VOICE_MEMORY_FILE", "").strip()
+            if memory_file:
+                try:
+                    from voice_memory import VoiceMemoryStore, VoiceMemoryManager, MemoryExtractor
+                    mem_store = VoiceMemoryStore(memory_file)
+                    mem_extractor = MemoryExtractor(
+                        self.voice_agent.base_url, self.voice_agent.model,
+                        self.voice_agent.api_key, log=log)
+                    self.voice_memory = VoiceMemoryManager(mem_store, mem_extractor, log=log)
+                    self.voice_agent.memory = mem_store
+                    log("voice memory: enabled file=%s stats=%s" % (
+                        memory_file, json.dumps(mem_store.stats(), ensure_ascii=False)))
+                except Exception as e:
+                    self.voice_memory = None
+                    log("voice memory init failed: %s" % str(e)[:200])
         self.sessions = [] if dsh_relay else make_sessions()
         # Full DSH session directory (see DshBridge.session_index) for watch-side
         # voice search; empty in mock mode. Not the session_limit display list.
@@ -238,6 +254,26 @@ class Gateway:
             self._tts_pcm_cache[key] = pcm
         return pcm
 
+
+    def observe_voice_turn(self, transcript, reply_text, action, phone_mode=False, session_id=""):
+        """Queue a voice turn for the persistent memory worker (non-blocking)."""
+        mgr = getattr(self, "voice_memory", None)
+        if mgr is None:
+            return
+        try:
+            text = str(transcript or "")
+            action_name = str((action or {}).get("action") or "") if isinstance(action, dict) else ""
+            memory_cue = any(k in text for k in ("记住", "别忘", "以后", "我喜欢", "我讨厌", "我习惯", "我是", "我叫"))
+            if not phone_mode:
+                if action_name and not memory_cue:
+                    return
+                if len(text) < 8 and not memory_cue:
+                    return
+            immediate = phone_mode and action_name in ("phone_hangup", "voice_close")
+            mgr.submit(text, reply_text, session_id=session_id, phone_mode=phone_mode,
+                       action=action, immediate=immediate)
+        except Exception as exc:
+            log("voice memory submit failed: %s: %s" % (type(exc).__name__, str(exc)[:160]))
 
     @staticmethod
     def _state_maps(sessions, approvals, messages):
@@ -1010,6 +1046,9 @@ class Gateway:
                                     follow_up = phone_follow_up(follow_up, voice_phone_mode)
                                     log("voice pipeline standalone transcript=%r reply=%r follow_up=%s action=%s phone=%d" % (
                                         transcript, reply_text, follow_up, voice_action, int(voice_phone_mode)))
+                                    self.observe_voice_turn(
+                                        transcript, reply_text, voice_action,
+                                        bool(voice_phone_mode), voice_session_id)
                                     if not first_reply_sent and reply_text:
                                         first_reply_t = time.monotonic()
                                         first_reply_sent = True

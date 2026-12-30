@@ -169,3 +169,4 @@
 | [docs/105-watchagent-phone-proactive-idle.md](docs/105-watchagent-phone-proactive-idle.md) | 电话模式静默 20s 主动开口/延续话题（历史+上下文，连续最多 3 次）、待确认事项优先、静音重置计时；通话页主动开关按钮与 phone_proactive_on/off 指令 |
 | [docs/106-watchagent-search-and-phone-tones.md](docs/106-watchagent-search-and-phone-tones.md) | 搜索加入 360 源、多源合并/去重/相关性排序与更积极作答；电话模式接通/挂断提示音；告别语音播完后延迟挂断 phone_hangup |
 - [docs/107-voice-hangup-audio-text-consistency.md](docs/107-voice-hangup-audio-text-consistency.md)
+- [docs/108-watchagent-persistent-memory.md](docs/108-watchagent-persistent-memory.md)

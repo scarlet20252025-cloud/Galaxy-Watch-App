@@ -178,7 +178,7 @@ class _SentenceBuffer:
 class VoiceAgent:
     def __init__(self, base_url: str = "", model: str = "", api_key: str = "",
                  credentials_path: str = "", timeout: float = 30.0,
-                 max_history: int = 12, log=print):
+                 max_history: int = 12, log=print, memory=None):
         self.base_url = (base_url or os.environ.get("VOICE_AGENT_BASE_URL")
                          or DEFAULT_BASE_URL).rstrip("/")
         self.model = model or os.environ.get("VOICE_AGENT_MODEL") or DEFAULT_MODEL
@@ -197,6 +197,8 @@ class VoiceAgent:
         self._current_text = ""
         self._http_conn = None
         self._stream_on_sentence = None
+        # Optional VoiceMemoryStore (persistent profile/memories across calls).
+        self.memory = memory
 
     def log(self, *args):
         try:
@@ -1263,8 +1265,10 @@ class VoiceAgent:
                      "如果还没聊开，就轻轻关心一下，或抛出一个具体、轻松、日常的话题。"
                      "只回一句简短口语（尽量不超过 25 个汉字），不要提“沉默/等待/计时”，不要复述上一句，"
                      "不要编造用户没说过的事，不要列清单或 Markdown，不要调用工具或操作手表。")
+        memory_note = self.memory.context_for("", max_chars=1000) if self.memory is not None else ""
         system = build_system_prompt(self._current_time_text(), slim, ACTION_SPECS,
-                                     context_note=guide, phone_mode=True)
+                                     context_note=guide, phone_mode=True,
+                                     memory_context=memory_note)
         history = list(self.history[-8:])
         messages = [{"role": "system", "content": system}] + history + [
             {"role": "system", "content": guide},
@@ -1284,6 +1288,90 @@ class VoiceAgent:
         self.log("VoiceAgent proactive phone idle_count=%d reply=%r [%.2fs]" % (
             idle_count, out, time.monotonic() - t0))
         return out
+
+    def _handle_memory_command(self, text: str):
+        """Deterministic remember / forget / recall commands backed by the
+        persistent VoiceMemoryStore. Returns an answer or None."""
+        mem = self.memory
+        if mem is None:
+            return None
+        t = (text or "").strip()
+        tn = normalize(t)
+        if not tn:
+            return None
+        if re.search(r"清空(?:所有|全部)?记忆|清除(?:所有|全部)?记忆|删除(?:所有|全部)?记忆|"
+                     r"忘掉关于我的(?:所有|全部)?记忆|忘记我的一切|重置记忆", t):
+            mem.clear_all()
+            self.log("VoiceMemory command: cleared all")
+            return "好呀，关于你的长期记忆都清空啦，我们重新认识吧。"
+        m = re.match(r"^(?:请|帮我|你)?(?:记住|记一下|记着|别忘了|不要忘了|帮我记着)[：:，,\s]*(.+)$", t)
+        if m:
+            content = m.group(1).strip()
+            if len(content) >= 2 and not re.fullmatch(r"(?:了)?吗[？?]?", content):
+                if any(k in content for k in ("讨厌", "不喜欢", "不爱", "受不了")):
+                    kind = "dislike"
+                elif any(k in content for k in ("喜欢", "最爱", "爱吃", "爱喝", "爱看", "爱玩")):
+                    kind = "preference"
+                elif any(k in content for k in ("习惯", "总是", "经常", "每天", "每次", "一般", "通常")):
+                    kind = "habit"
+                else:
+                    kind = "fact"
+                rec = mem.add_memory(kind, content, importance=4, key_node=False, tags=["user_command"], source="command")
+                # Also keep the structured profile in sync for explicit commands
+                # so "你了解我什么" immediately reflects what was just remembered.
+                try:
+                    patch = {}
+                    name_m = re.search(r"我叫([\u4e00-\u9fffA-Za-z0-9_]{1,12})", content)
+                    if name_m:
+                        patch["name"] = name_m.group(1)
+                    if kind == "preference":
+                        patch["preferences"] = [content]
+                    elif kind == "dislike":
+                        patch["dislikes"] = [content]
+                    elif kind == "habit":
+                        patch["habits"] = [content]
+                    elif kind == "fact":
+                        patch["notes"] = [content]
+                    if patch:
+                        mem.update_profile(patch)
+                except Exception:
+                    pass
+                self.log("VoiceMemory command: remembered kind=%s" % kind)
+                short = content if len(content) <= 42 else content[:41] + "…"
+                return "好呀，我记住啦：" + short
+        m = re.match(r"^(?:请|帮我)?(?:忘掉|忘记|删掉记忆|删除记忆|别再记)(?:关于)?[：:，,\s]*(.+)$", t)
+        if m:
+            query = m.group(1).strip()
+            if query and query not in ("之前", "刚才", "刚才的", "上一句", "吧", "了"):
+                removed = mem.forget(query)
+                self.log("VoiceMemory command: forget removed=%d" % removed)
+                if removed:
+                    return "好呀，关于这个的记忆我忘掉啦。"
+                return "我这儿没有找到关于这个的记忆呢。"
+        if (re.search(r"(?:你|小腕)?(?:还)?记得|你了解我|你印象里的我|我的画像|关于我的记忆|我的记忆", t)
+                or re.search(r"你知道我(?:喜欢|讨厌|习惯|叫|是|最|爱|的)", t)):
+            broad = bool(re.search(r"记得我什么|记得关于我的什么|了解我什么|我的画像|印象里的我|关于我的记忆|你记得我吗|还记得我吗", t))
+            if broad:
+                prof = mem.profile_text(220)
+                if prof:
+                    return "我记得关于你的一些事：" + prof.replace("\n", "；")[:190]
+                hits = mem.search("", top_k=4)
+                if hits:
+                    return "我记得：" + "；".join(h.get("content", "") for h in hits[:2])[:180]
+                return "我才刚认识你不久，还没记住什么呢，多和我聊聊呀。"
+            topic = re.sub(r"^(?:你|小腕)?(?:还)?(?:记得|知道)(?:关于)?我?", "", t)
+            topic = re.sub(r"(?:吗|嘛|么|呢|呀)?[？?]?$", "", topic).strip("，,。 ")
+            if not topic:
+                topic = t
+            hits = mem.search(topic, top_k=3)
+            if hits:
+                return "我记得：" + "；".join(h.get("content", "") for h in hits[:2])[:180]
+            # Fallback: search the raw sentence (shorter topic extraction can be too strict)
+            hits = mem.search(t, top_k=2)
+            if hits:
+                return "我记得：" + "；".join(h.get("content", "") for h in hits[:1])[:180]
+            return "这个我还没记住呢，可以告诉我呀。"
+        return None
 
     def reply_with_action_stream(self, transcript: str, session_id: str = "", context: dict | None = None,
                                  on_sentence=None) -> tuple[str, bool, dict | None]:
@@ -1353,9 +1441,17 @@ class VoiceAgent:
             # as a fresh turn below.
             self._pending_session_send = None
         t_start = time.monotonic()
+        memory_answer = self._handle_memory_command(text)
+        if memory_answer is not None:
+            self.history.append({"role": "user", "content": text})
+            self.history.append({"role": "assistant", "content": memory_answer})
+            self._trim_history()
+            return memory_answer, False, None
         if any(k in text for k in ("清空对话", "重新开始", "忘掉之前", "新话题", "清空记忆")):
             self.history = []
             self._awaiting_prompt = False
+            if self.memory is not None and "清空记忆" in text:
+                self.memory.clear_all()
             return "好呀，我们重新开始。", False, None
         if self._awaiting_prompt:
             self._awaiting_prompt = False
@@ -1509,9 +1605,11 @@ class VoiceAgent:
                             "只要有一条结果与问题相关，就整理回答，不要因为摘要短或来源普通就说没找到可靠资料；"
                             "摘要确实不够可先 fetch_url 打开最相关的一条正文，或者换个更具体的短关键词再搜一次；"
                             "不要重复同一个关键词，只有全部结果都无关或失败时才如实说暂时没搜到。")
+        memory_note = self.memory.context_for(text, max_chars=1300) if self.memory is not None else ""
         system = build_system_prompt(self._current_time_text(), prompt_ctx, ACTION_SPECS,
                                      context_note=context_note,
-                                     phone_mode=bool((self._turn_context or {}).get("phone_mode")))
+                                     phone_mode=bool((self._turn_context or {}).get("phone_mode")),
+                                     memory_context=memory_note)
         messages: list[dict] = [
             {"role": "system", "content": system},
         ] + list(self.history) + [{"role": "user", "content": text}]
