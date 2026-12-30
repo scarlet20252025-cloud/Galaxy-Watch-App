@@ -159,3 +159,19 @@
   那一轮听到的是 sherpa xiao_ya 的回退音色，不是泉海参。02:37 复测日志确认
   `tts=gptsovits`，无回退。
 - 回退提交：worker 默认中性（本文件提交 x）。显式 emotion 仍可用（后续做 A/B 时再评估）。
+
+## 8. 2026-12-30 17:15 英文发音与 Happy Happy Happy 训练版上线
+
+- **根因**：训练文本 `1-get-text.py` 用 zh 的 `clean_text`，中文前端直接删掉句里的英文词/字母
+  （实测：“开心的时候说Happy Happy Happy” → “开心的时候说”；“然后ABCDEFG” → “然后”），
+  模型训练时没见过英文音素；推理端 `get_phones_and_bert(all_zh)` 却按中英混合切分出英文音素。
+- **修复**：新增 `E:\GPT-SoVITS-data\scripts\prep_en_text.py`（LangSegmenter 同款切分：zh 段中文音素+中文 BERT、
+  en 段英文音素+零 BERT，与推理端一致），经 `prepare_en.sh` 生成 180 条混合特征；
+  训练集 `quanhaishen_en.list`（原 clean-180，含 `qhs_sp_0004`/`qhs_sp_0005` 的 Happy Happy Happy 原声）。
+- **训练**：GPT 从 fix2ft_sfxclean-e2 续训 4 轮（未换）；SoVITS 从 soup 初始化 3 轮 →
+  `quanhaishen_en_e3_s540.pth`。另做 en2（202 条，36 条英文，追加 qhs_full_0012 等）候选：GPT 6 轮、SoVITS e1/e2（第 3 轮资源骤慢停）。
+- **上线**：旧 GPT `fix2ft_sfxclean-e2.ckpt` + 新 SoVITS `quanhaishen_en_e3_s540.pth`；
+  PCSERVER worker 默认与 weight.json 已更新并重启两个计划任务（33/33 预热）。
+  备份 `tts_http_server.py.bak-before-en-20261230`。英文 ASR 对比（旧→新）：`happy happy happy` 均识别成功，
+  `A B C D E F G` 旧被识别成英文句/新 `ABCDEFG`，中文控制句基本持平（1 句轻微退化）；DNSMOS OVRL 3.021→3.007。
+- 交付包：`E:\作业\交付\泉海参GPT-SoVITS-英文与Happy训练版-20261230.zip`（含权重与旧→新试听）。
