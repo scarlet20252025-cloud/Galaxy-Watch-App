@@ -117,8 +117,8 @@ object VoiceRuntime {
                         Handler(Looper.getMainLooper()).post {
                             setPhoneProactive(actName == "phone_proactive_on")
                         }
-                    } else if (actName == "voice_close" && _phoneMode.value) {
-                        Handler(Looper.getMainLooper()).post { endPhoneMode() }
+                    } else if ((actName == "phone_hangup" || actName == "voice_close") && _phoneMode.value) {
+                        Handler(Looper.getMainLooper()).post { controller?.requestPhoneHangup() }
                     } else {
                         // A "sequence" action carries ordered steps, e.g.
                         // session_open followed by prompt_current. Execute each in
@@ -139,6 +139,7 @@ object VoiceRuntime {
                         }
                     }
                 },
+                onPhoneHangupFinished = { endPhoneMode(playTone = false) },
             )
         }
         AudioSettings.onGainChanged = { pct -> controller?.applyAssistantGain(pct) }
@@ -274,11 +275,12 @@ object VoiceRuntime {
         c.startPhoneCall()
     }
 
-    fun endPhoneMode() {
+    fun endPhoneMode(playTone: Boolean = true) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            Handler(Looper.getMainLooper()).post { endPhoneMode() }
+            Handler(Looper.getMainLooper()).post { endPhoneMode(playTone) }
             return
         }
+        val wasPhone = _phoneMode.value
         controller?.cancelForInterrupt()
         _phoneMode.value = false
         _phoneMuted.value = false
@@ -287,6 +289,7 @@ object VoiceRuntime {
         _state.value = VoiceUiState()
         WakeWordBus.voiceActive = false
         VoiceOverlayController.onVoiceState(_state.value)
+        if (playTone && wasPhone) PhoneTones.playHangup()
     }
 
     fun retryPhoneMode() {

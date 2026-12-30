@@ -535,7 +535,8 @@ class VoiceAgent:
     # so a voice request like “帮我搜一下 X” can never be answered from stale
     # model memory, and the LLM only has to phrase the grounded reply.
     _SEARCH_TRIGGERS = (
-        "搜索", "搜一下", "搜一搜", "搜搜", "帮我搜", "联网", "上网搜", "上网查",
+        "搜索", "搜一下", "搜一搜", "搜搜", "搜下", "搜个", "帮我搜", "联网",
+        "上网搜", "上网搜索", "上网查", "网上搜", "网上搜索", "网上查",
         "百度", "谷歌", "查资料", "最新消息", "新闻", "查新闻", "搜新闻",
     )
     _WEAK_SEARCH_TRIGGERS = ("查一下", "查查", "查一查")
@@ -597,7 +598,7 @@ class VoiceAgent:
             query = str(arguments.get("query") or arguments.get("q") or "").strip()
             if not query:
                 return "缺少搜索关键词。请用简洁关键词重新调用 web_search。"
-            response = _websearch.web_search(query, max_results=5, timeout=6.0)
+            response = _websearch.web_search(query, max_results=6, timeout=8.0)
             for item in response.get("items") or []:
                 url = str(item.get("url") or "")
                 if url:
@@ -614,7 +615,7 @@ class VoiceAgent:
             if not url or _websearch.canonical_url(url) not in self._turn_search_urls:
                 return ("只能读取本轮 web_search 返回的链接；请先调用 web_search 并使用结果里的链接，"
                         "不能打开其他地址。")
-            page = _websearch.fetch_page(url, timeout=6.0, max_chars=1600)
+            page = _websearch.fetch_page(url, timeout=6.0, max_chars=1800)
             self.log("VoiceAgent fetch_url: url=%.120s ok=%s chars=%d elapsed=%.2fs error=%s" % (
                 url, page.get("ok"), len(page.get("text") or ""),
                 float(page.get("elapsed") or 0.0), str(page.get("error") or "")[:120]))
@@ -1503,9 +1504,11 @@ class VoiceAgent:
                 pre_search_query = candidate
         context_note = ""
         if pre_search_query:
-            context_note = ("本轮用户明确要求联网搜索，已先调用 web_search 并把结果放在工具消息里；"
-                            "请直接依据这些结果口语化作答（不超过 60 个汉字），不要再说自己不能联网，"
-                            "也不要重复调用 web_search，除非结果明显不足。")
+            context_note = ("本轮用户明确要求联网搜索，已先调用 web_search（多个来源合并）并把结果放在工具消息里；"
+                            "请直接依据这些结果口语化作答（不超过 80 个汉字），不要再说自己不能联网。"
+                            "只要有一条结果与问题相关，就整理回答，不要因为摘要短或来源普通就说没找到可靠资料；"
+                            "摘要确实不够可先 fetch_url 打开最相关的一条正文，或者换个更具体的短关键词再搜一次；"
+                            "不要重复同一个关键词，只有全部结果都无关或失败时才如实说暂时没搜到。")
         system = build_system_prompt(self._current_time_text(), prompt_ctx, ACTION_SPECS,
                                      context_note=context_note,
                                      phone_mode=bool((self._turn_context or {}).get("phone_mode")))

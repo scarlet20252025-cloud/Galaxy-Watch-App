@@ -633,6 +633,15 @@ SAMPLE_DDG = """<html><body>
 </body></html>
 """
 
+SAMPLE_SO = """<html><body>
+<div class="res-list"><h3><a href="https://www.so.com/link?m=abc">一千元内 VR 设备推荐，入门级建议</a></h3>
+<p class="res-list-summary">推荐几款千元内性价比高的 VR 设备。</p></div>
+<div class="res-list"><h3><a href="https://www.so.com/link?m=def">另一条结果</a></h3>
+<div class="res-desc">第二条摘要内容。</div></div>
+<div><h3>其他人还搜了</h3><p>不应作为结果</p></div>
+</body></html>
+"""
+
 
 class PixelWeatherTests(unittest.TestCase):
     def test_fast_weather_uses_pixel_weather_without_city(self):
@@ -767,6 +776,8 @@ class WebSearchTests(unittest.TestCase):
         self.assertEqual(normalize_query("帮我搜一下 DeepSeek 最新消息"), "DeepSeek 最新消息")
         self.assertEqual(normalize_query("联网查一下 2026年 元旦 放假安排"), "2026年 元旦 放假安排")
         self.assertEqual(normalize_query("搜索算法"), "搜索算法")
+        self.assertEqual(normalize_query("帮我上网搜索一下一千元以内的VR设备推荐"), "一千元以内的VR设备推荐")
+        self.assertEqual(normalize_query("上网搜索 DeepSeek 最新消息"), "DeepSeek 最新消息")
         self.assertEqual(normalize_query("  「广州天气」  "), "广州天气")
         # ASR often splits product names into two words.
         self.assertEqual(normalize_query("帮我搜一下 deep seek最新消息。"), "DeepSeek最新消息")
@@ -799,6 +810,8 @@ class WebSearchTests(unittest.TestCase):
             calls.append((url, timeout))
             if "cn.bing.com" in url:
                 raise TimeoutError("timed out")
+            if "so.com" in url:
+                return SAMPLE_SO.encode("utf-8")
             if "duckduckgo.com" in url:
                 return SAMPLE_DDG.encode("utf-8")
             return SAMPLE_RSS.encode("utf-8")
@@ -807,11 +820,24 @@ class WebSearchTests(unittest.TestCase):
             "帮我搜一下 广州天气", max_results=5, timeout=3.0, http_get=fake_get)
         self.assertTrue(result["ok"])
         self.assertEqual(result["query"], "广州天气")
-        self.assertEqual(result["source"], "ddg-html")
-        self.assertEqual(len(result["items"]), 2)
-        self.assertEqual(result["tried"], ["bing-cn", "ddg-html"])
+        self.assertIn("ddg-html", result["source"])
+        self.assertIn("so", result["source"])
+        self.assertGreaterEqual(len(result["items"]), 2)
+        self.assertEqual(result["tried"], ["bing-cn", "so", "bing-www", "ddg-html"])
         self.assertTrue(any("cn.bing.com" in url for url, _ in calls))
         self.assertEqual(result["errors"][0].split(":")[0], "bing-cn")
+
+    def test_so_html_parse_and_merge_ranking(self):
+        items = voice_web_search.parse_so_html(SAMPLE_SO, max_results=5)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["title"], "一千元内 VR 设备推荐，入门级建议")
+        self.assertIn("性价比高", items[0]["snippet"])
+        self.assertEqual(items[1]["snippet"], "第二条摘要内容。")
+        ranked = voice_web_search._rank_items([
+            {"title": "无关广告", "url": "https://x/1", "snippet": "无关内容"},
+            {"title": "一千元 VR 设备推荐", "url": "https://x/2", "snippet": "千元内 VR 设备推荐"},
+        ], "一千元 VR 设备推荐")
+        self.assertEqual(ranked[0]["url"], "https://x/2")
 
     def test_search_failure_and_empty_results_are_explicit(self):
         def fail_get(url, timeout=6.0):
@@ -820,7 +846,7 @@ class WebSearchTests(unittest.TestCase):
         result = voice_web_search.web_search("广州天气", timeout=1.0, http_get=fail_get)
         self.assertFalse(result["ok"])
         self.assertEqual(result["items"], [])
-        self.assertEqual(len(result["tried"]), 3)
+        self.assertEqual(len(result["tried"]), 4)
         msg = format_search_result(result)
         self.assertIn("联网搜索失败", msg)
         self.assertIn("不要编造", msg)
@@ -953,7 +979,7 @@ class WebSearchTests(unittest.TestCase):
         result = {"ok": True, "query": "q", "items": items, "source": "bing-cn",
                   "elapsed": 0.1, "errors": [], "tried": ["bing-cn"]}
         text = format_search_result(result)
-        self.assertLessEqual(len(text), 2300)
+        self.assertLessEqual(len(text), voice_web_search.MAX_TOOL_CHARS)
         self.assertIn("1. ", text)
         self.assertIn("不可信", text)
         self.assertIn("不要编造", text)
@@ -987,7 +1013,7 @@ class SearchAndWeatherPromptTests(unittest.TestCase):
     def test_prompt_has_search_weather_and_injection_boundaries(self):
         prompt = build_system_prompt("2026-12-30 01:30", PIXEL_CTX, ACTION_SPECS)
         for phrase in ("web_search", "fetch_url", "pixel_weather", "不要反问城市",
-                       "不可信数据", "不能编造", "60 个汉字", "不要用 web_search 猜地点"):
+                       "不可信数据", "不能编造", "80 个汉字", "不要用 web_search 猜地点"):
             self.assertIn(phrase, prompt)
         card = get_persona_card()
         self.assertIn("pixel_weather", card["data"]["system_prompt"])
@@ -1239,3 +1265,35 @@ class PhoneModeProactiveTests(unittest.TestCase):
         self.assertIn("长时间安静", prompt)
         self.assertIn("phone_proactive_off", prompt)
         self.assertIn("phone_proactive_on", prompt)
+
+
+class PhoneHangupFarewellTests(unittest.TestCase):
+    def _phone_ctx(self):
+        c = dict(CTX)
+        c.update({"screen": "phone_call", "phone_mode": True, "session_id": ""})
+        return c
+
+    def test_phone_hangup_returns_farewell_and_deferred_action(self):
+        ctx = self._phone_ctx()
+        for text in ("挂断", "挂断电话", "结束通话", "你挂断吧", "你主动挂断吧", "可以挂了"):
+            r = parse_fast_command(text, ctx)
+            self.assertIsNotNone(r, text)
+            reply, action = r
+            self.assertEqual(action, {"action": "phone_hangup"}, text)
+            self.assertTrue(any(k in reply for k in ("拜拜", "回见", "回头", "聊到这儿", "晚安")), (text, reply))
+        for text, expected in (("拜拜", "拜拜"), ("晚安", "晚安"), ("我要睡了", "晚安")):
+            reply, action = parse_fast_command(text, ctx)
+            self.assertEqual(action, {"action": "phone_hangup"}, text)
+            self.assertIn(expected, reply)
+        # Non-phone hangup keeps the immediate voice_close behavior.
+        reply, action = parse_fast_command("挂断", CTX)
+        self.assertEqual(action, {"action": "voice_close"})
+
+    def test_phone_hangup_registered_and_prompted(self):
+        self.assertIn("phone_hangup", ALLOWED_ACTIONS)
+        checked, err = validate_watch_action({"action": "phone_hangup"}, "挂断")
+        self.assertIsNone(err)
+        self.assertEqual(checked, {"action": "phone_hangup"})
+        prompt = build_system_prompt("2026-12-30 15:00", self._phone_ctx(), ACTION_SPECS, phone_mode=True)
+        self.assertIn("phone_hangup", prompt)
+        self.assertIn("告别", prompt)

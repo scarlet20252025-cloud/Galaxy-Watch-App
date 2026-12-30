@@ -54,6 +54,7 @@ ACTION_SPECS = {
     "prompt_current": _spec("向当前 DSH 会话发送一条消息", "moderate", text_hint="要发送的内容", category="watchagent"),
     "voice_close": _spec("退出语音助手浮层", "read", category="watchagent"),
     "phone_mode_on": _spec("进入电话模式，与小腕实时通话", "low", category="watchagent"),
+    "phone_hangup": _spec("在电话模式里先说完告别，再挂断通话", "moderate", category="watchagent"),
     "phone_proactive_on": _spec("开启电话模式长时间安静后的主动搭话/话题", "low", category="watchagent"),
     "phone_proactive_off": _spec("关闭电话模式主动搭话，保持安静聆听", "low", category="watchagent"),
     "reconnect": _spec("立即请求 WatchAgent 重新连接网关", "low", category="watchagent"),
@@ -1107,11 +1108,26 @@ def parse_fast_command(text: str, context: dict | None = None):
             or re.fullmatch(r"(?:帮我)?打电话(?:给)?小腕(?:吧|啊|呀|啦)?", t)
             or re.fullmatch(r"(?:帮我)?(?:跟|和|与)小腕(?:通话|打电话|打个电话)(?:吧|啊|呀|啦)?", t)):
         return "好呀，接通啦。", {"action": "phone_mode_on"}
-    if (re.fullmatch(r"(?:挂断|挂掉)(?:电话|通话)?(?:吧|啊|呀|啦)?", t)
-            or re.fullmatch(r"(?:结束|退出)(?:电话模式|通话)(?:吧|啊|呀|啦)?", t)
-            or re.fullmatch(r"(?:不要|别)(?:再)?打了(?:吧|啊|呀|啦)?", t)):
-        return "好呀，挂啦。", {"action": "voice_close"}
     phone_in_call = bool(ctx.get("phone_mode")) or bool(ctx.get("phone_call"))
+    hangup_req = (
+        re.fullmatch(r"(?:挂断|挂掉)(?:电话|通话)?(?:吧|啊|呀|啦)?", t)
+        or re.fullmatch(r"(?:结束|退出)(?:电话模式|通话)(?:吧|啊|呀|啦)?", t)
+        or re.fullmatch(r"(?:不要|别)(?:再)?打了(?:吧|啊|呀|啦)?", t)
+        or re.fullmatch(r"(?:你|您)?(?:来|主动)?(?:挂断|挂掉|挂)(?:电话|通话)?(?:吧|啊|呀|啦)?", t)
+        or re.fullmatch(r"(?:可以|好了|那就|那咱们|我们)(?:挂|挂了|挂断|挂断吧|挂了吧)(?:啦|呀|啊)?", t)
+        or re.fullmatch(r"(?:现在)?可以挂了(?:啦|呀|啊)?", t)
+    )
+    if phone_in_call and hangup_req:
+        # Say goodbye first; the watch waits for TTS playback to finish, plays
+        # the drop tone and only then closes the call.
+        return "好呀，那先聊到这儿，拜拜啦。", {"action": "phone_hangup"}
+    if (not phone_in_call) and hangup_req:
+        return "好呀，挂啦。", {"action": "voice_close"}
+    if phone_in_call and re.fullmatch(
+            r"(?:嗯|好|那|那么)?(?:拜拜|再见|晚安|我(?:先|要)?睡了|先睡了|先这样|回头聊|下次聊)(?:啦|了|呀|哦|吧)?", t):
+        if ("晚安" in t) or ("睡" in t):
+            return "晚安呀，做个好梦。", {"action": "phone_hangup"}
+        return "好呀，拜拜，回头再聊。", {"action": "phone_hangup"}
     if phone_in_call and (
             re.search(r"(?:别|不要|不用|停止|取消)(?:再)?主动(?:找话题|搭话|说话|问话|开口|提问|聊)?", t)
             or re.fullmatch(r"(?:先|暂时)?安静(?:一点|点|一下)?(?:听(?:我)?说)?(?:吧|啊|呀|啦)?", t)

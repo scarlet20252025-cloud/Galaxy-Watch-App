@@ -50,6 +50,7 @@ class VoiceController(
     private val onState: (VoiceUiState) -> Unit,
     private val onFinalTranscript: ((String) -> Unit)? = null,
     private val onVoiceAction: ((JSONObject) -> Unit)? = null,
+    private val onPhoneHangupFinished: (() -> Unit)? = null,
 ) {
     private val main = Handler(Looper.getMainLooper())
 
@@ -100,6 +101,10 @@ class VoiceController(
     @Volatile private var phoneCall = false
     @Volatile private var phoneMuted = false
     @Volatile private var phoneProactive = true
+    @Volatile private var phoneConnectTonePlayed = false
+    @Volatile private var phoneHangupPending = false
+    @Volatile private var phoneHangupCompleted = false
+    @Volatile private var replyExpected = false
     @Volatile private var assistantSoftwareGain = 1.0f
     // Server-side TTS playback + early command listening (echo-filtered).
     private val replyPcm = ByteArrayOutputStream()
@@ -335,6 +340,10 @@ class VoiceController(
         transcriptOnly = false
         phoneCall = true
         phoneMuted = false
+        phoneConnectTonePlayed = false
+        phoneHangupPending = false
+        phoneHangupCompleted = false
+        replyExpected = false
         lastTranscript = null
         lastReply = null
         silentAfterPlayback = false
@@ -358,6 +367,14 @@ class VoiceController(
     fun setPhoneProactive(enabled: Boolean) {
         phoneProactive = enabled
         Log.i(TAG, "phone proactive=$enabled")
+    }
+
+    /** Phone mode: speak the farewell first, then play a drop tone and hang up. */
+    fun requestPhoneHangup() {
+        if (!phoneCall) return
+        phoneHangupPending = true
+        Log.i(TAG, "phone hangup requested; will end after reply finishes")
+        if (!replyExpected && replyDone && !replyPlaying) completePhoneHangup()
     }
 
     /** Re-open the microphone for a follow-up turn decided by the AI. */
@@ -429,6 +446,9 @@ class VoiceController(
         followUpMode = false
         phoneCall = false
         phoneMuted = false
+        phoneHangupPending = false
+        phoneHangupCompleted = false
+        replyExpected = false
     }
 
     /** Build the voice.start payload for a fresh socket or a reused follow-up turn. */
@@ -600,7 +620,13 @@ class VoiceController(
                 return
             }
             when (obj.optString("type")) {
-                "voice.ready" -> {}
+                "voice.ready" -> {
+                    if (phoneCall && !phoneConnectTonePlayed) {
+                        phoneConnectTonePlayed = true
+                        Log.i(TAG, "phone connected: playing connect tone")
+                        PhoneTones.playConnect()
+                    }
+                }
                 "voice.partial" -> {
                     val partial = obj.optString("text").trim()
                     val current = lastTranscript.orEmpty()
@@ -656,6 +682,7 @@ class VoiceController(
                     }
                 }
                 "voice.reply" -> {
+                    replyExpected = true
                     lastReply = obj.optString("text")
                     followUpRequested = phoneCall || obj.optBoolean("follow_up", false)
                     val action = obj.optJSONObject("action")
@@ -791,6 +818,18 @@ class VoiceController(
         if (phase == VoicePhase.IDLE || phase == VoicePhase.ERROR) return
         val pcm = synchronized(replyPcm) { replyPcm.toByteArray().also { replyPcm.reset() } }
         replyDone = true
+        if (phoneCall && phoneHangupPending) {
+            Log.i(TAG, "phone hangup pending: let farewell finish, do not reopen mic")
+            if (pcm.isNotEmpty() && !streamPlaybackStarted) {
+                val env = buildEnvelope(pcm)
+                replyEnvelope = env
+                listenAfterPlayback = false
+                startPlayback(pcm, env)
+            }
+            finishStreamingPlaybackInput()
+            if (pcm.isEmpty() && !streamPlaybackStarted) completePhoneHangup()
+            return
+        }
         if (pcm.isNotEmpty() && socket != null) {
             startEarlyListeningWithPlayback(pcm)
         } else if (phoneCall && socket != null) {
@@ -1024,9 +1063,27 @@ class VoiceController(
         releaseTrack()
     }
 
+    private fun completePhoneHangup() {
+        if (phoneHangupCompleted) return
+        phoneHangupCompleted = true
+        phoneHangupPending = false
+        replyExpected = false
+        Log.i(TAG, "phone hangup now: playing hangup tone and ending call")
+        PhoneTones.playHangup()
+        main.postDelayed({
+            if (!released && phoneCall) onPhoneHangupFinished?.invoke()
+        }, 280L)
+    }
+
     private fun onPlaybackFinished() {
         if (turnCancelled || released) return
         replyPlaying = false
+        replyExpected = false
+        if (phoneCall && phoneHangupPending) {
+            Log.i(TAG, "phone hangup: farewell playback finished")
+            completePhoneHangup()
+            return
+        }
         if (listenAfterPlayback) {
             playbackEndedSignal = true
             main.post {

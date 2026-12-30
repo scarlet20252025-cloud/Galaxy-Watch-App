@@ -167,3 +167,4 @@
 | [docs/103-watchagent-volume-and-session-control.md](docs/103-watchagent-volume-and-session-control.md) | 精确音量控制（7 通道 map + 系统流读回校验；语音助手因 STREAM_ASSISTANT 不可变改用 70% 基准 PCM 线性增益，口头“说话大声/小声”直达 assistant；audio_volume 上下文）；电话字幕超限平滑自动滚动；完整会话目录（网关 session_index/focus 任意会话打开）、手表上下文 sessions/current_session.messages、会话模糊消歧、失败不落回 firstOrNull 的防误发、session_new 意图守卫与多步引导（找→选→开→查/发） |
 | [docs/104-watchagent-system-assistant-volume-and-session-voice.md](docs/104-watchagent-system-assistant-volume-and-session-voice.md) | 语音助手系统音量真正联动系统“人工智能语音助手”滑块（无障碍驱动系统设置，突破 MODIFY_AUDIO_ROUTING 限制）；会话页语音助手默认把话语梳理逻辑后发给当前会话，歧义先追问确认 |
 | [docs/105-watchagent-phone-proactive-idle.md](docs/105-watchagent-phone-proactive-idle.md) | 电话模式静默 20s 主动开口/延续话题（历史+上下文，连续最多 3 次）、待确认事项优先、静音重置计时；通话页主动开关按钮与 phone_proactive_on/off 指令 |
+| [docs/106-watchagent-search-and-phone-tones.md](docs/106-watchagent-search-and-phone-tones.md) | 搜索加入 360 源、多源合并/去重/相关性排序与更积极作答；电话模式接通/挂断提示音；告别语音播完后延迟挂断 phone_hangup |
