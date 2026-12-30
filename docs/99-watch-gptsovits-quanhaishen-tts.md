@@ -209,3 +209,11 @@
   en4_e4 0.7944 / 2.863；en4_e5 0.7903 / 2.921；**en4_e6 0.7910 / 3.050 / 3.376 / 3.721** → e6 相似度高于 soup 与 blend30，质量与 soup 持平。
 - 上线 `quanhaishen_en4_e6_s1284.pth`：worker 默认 + weight.json 更新，重启两个计划任务，best-of-2 质量选样生效，
   33/33 预热 80.2s。交付 `E:\作业\交付\泉海参GPT-SoVITS-e6续训版-20261231.zip`。
+
+## 12. 2026-12-31 02:24 en4 续训 e7/e8，3-roll 评测后 e8 上线
+
+- 续训：`quanhaishen_en4_e7_s1498.pth`、`en4_e8_s1712.pth`。
+- 3-roll（7 句×3=21）sv / OVRL / SIG / P808：soup 0.7901 / 3.009 / 3.326 / 3.635；en4_e6 0.7750 / 2.973 / 3.298 / 3.717；
+  en4_e8 0.7858 / 2.970 / 3.309 / 3.707。单 roll 噪声约 ±0.02，e6 此前单测偏高。
+- 上线 `quanhaishen_en4_e8_s1712.pth`：worker 默认 + weight.json 更新，重启两个计划任务（health best_of=2 dnsmos=true），
+  33/33 预热 79.9s。交付 `E:\作业\交付\泉海参GPT-SoVITS-e8续训版-20261231.zip`。
