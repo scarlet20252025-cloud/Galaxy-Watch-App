@@ -6,6 +6,7 @@ import android.content.Intent
 import android.util.Log
 import com.scarlet.watchagent.device.DeviceController
 import com.scarlet.watchagent.voice.VoiceRuntime
+import com.scarlet.watchagent.voice.PhoneTones
 import org.json.JSONObject
 
 /**
@@ -29,6 +30,11 @@ class DebugActionReceiver : BroadcastReceiver() {
         if (intent.hasExtra("minutes")) payload.put("minutes", intent.getIntExtra("minutes", 0))
         intent.getStringExtra("repeat")?.let { payload.put("repeat", it) }
         Log.i("DebugAction", "dispatch $payload")
+        if (action == "phone_tone") {
+            if (intent.getStringExtra("target") == "connect") PhoneTones.playConnect()
+            else PhoneTones.playHangup()
+            return
+        }
         if (action == "voice_ui_action") {
             val raw = intent.getStringExtra("json")?.trim().orEmpty()
             if (raw.isNotEmpty()) {

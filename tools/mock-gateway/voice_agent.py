@@ -1518,7 +1518,7 @@ class VoiceAgent:
             return False
         if re.search(r"说了什么|聊了什么|讲了什么|说了啥|聊了啥|什么内容|哪些内容|聊天记录|消息记录|最近.{0,4}消息|上下文|看看.{0,12}(?:消息|内容|记录|聊天)|检查.{0,12}(?:消息|内容|记录|聊天)", t):
             return False
-        addressed = re.search(r"(?:^|[，,。 ])(?:小腕|你|请你|你去|你帮我|你给我|帮我|帮忙|麻烦你|我想让你|能不能|可以帮)", t) is not None
+        addressed = re.search(r"(?:^|[，,。 ])(?:小腕|你|请您|请你|你去|你帮我|你给我|帮我|帮忙|麻烦你|我想让你|我让你|让你|能不能|可以帮)", t) is not None or re.search(r"小腕|我让你|让你自己|你自己|你就自己|你帮我", t) is not None
         verb = re.search(r"了解|分析|研究|评估|思考|梳理|调研|总结|看看|看一下|查一下|检查|规划|改进|优化", t) is not None
         obj = re.search(r"项目|代码|仓库|工程|方案|工作|会话|进度|改进|优化|实现|功能|架构", t) is not None
         return addressed and verb and obj
@@ -1630,7 +1630,7 @@ class VoiceAgent:
         has_verb = re.search(r"了解|分析|研究|评估|思考|梳理|调研|总结|看看|看一下|查一下|规划|改进|优化|建议", t) is not None
         if not has_verb:
             return None
-        addressed = re.search(r"(?:^|[，,。 ])(?:小腕|你|请你|你去|你帮我|你给我|帮我|帮忙|麻烦你|我想让你|能不能|可以帮)", t) is not None
+        addressed = re.search(r"(?:^|[，,。 ])(?:小腕|你|请您|请你|你去|你帮我|你给我|帮我|帮忙|麻烦你|我想让你|我让你|让你|能不能|可以帮)", t) is not None or re.search(r"小腕|我让你|让你自己|你自己|你就自己|你帮我", t) is not None
         if not addressed:
             return None
         # Require a project/work/analysis object or explicit "分析/思考" intent, so

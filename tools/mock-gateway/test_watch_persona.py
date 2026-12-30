@@ -1194,6 +1194,24 @@ class WorkTaskConfirmAndProgressTests(unittest.TestCase):
         self.assertIn("RCV变声器工具音源调研", act["text"])
         self.assertNotIn("你自己去研究一下他目前的工作进度怎么样", act["text"].split("用户刚才对你说：")[1][:200])
 
+    def test_awaiting_prompt_natural_correction_with_wo_ling_ni(self):
+        a = self._agent()
+        a._awaiting_prompt = True
+        ctx = {
+            "screen": "phone_call", "phone_mode": True, "session_id": "s1",
+            "current_session": {"id": "s1", "title": "RCV变声器工具音源调研", "messages": []},
+            "sessions": [{"id": "s1", "title": "RCV变声器工具音源调研", "state": "idle"}],
+        }
+        ans, follow, act = a.reply_with_action(
+            "不用说什么， 我让你去分析他的工作进度情况。", context=ctx)
+        self.assertIsNotNone(act)
+        self.assertEqual(act["action"], "prompt_current")
+        self.assertTrue(act.get("follow"))
+        self.assertTrue(act.get("work_task"))
+        self.assertNotIn("发过去啦", ans)
+        self.assertIn("小腕转交的工作请求", act["text"])
+        self.assertIn("工作进度情况", act["text"])
+
     def test_progress_query_working(self):
         a = self._agent()
         ctx = {
