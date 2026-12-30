@@ -272,3 +272,11 @@
 - 33 条均值：单 roll sv .7793/OVRL 2.914；在线 best-of-2 .7863/2.957；best-of-4 .7971/2.973。
 - worker 新增 `_load_best_pcm_cache()` 启动预载（pcm_cache_entries=34）；网关预热 76.67s → 0.37s（33/33），e2e 正常。
 - 交付 `E:\作业\交付\泉海参GPT-SoVITS-33条固定回复最优选样-20261231.zip`。
+
+## 19. 2026-12-31 04:25 33 条固定回复逐句挑参考语气（coquettish/happy/question）
+
+- `prewarm_refsearch.py`：每条固定回复试 3 种语气参考（各 2 roll）+ 原中性 4 roll，按 sv+0.15*OVRL 全局选优；
+  结果 mean sv .7971→.8165、OVRL 2.974 持平；分布 coquettish 17 / neutral 8 / happy 5 / question 3。
+- worker 增加 `_REF_OVERRIDE`（从 manifest 的 emotion 读入）：默认 neutral 请求命中覆盖 → 预载缓存 cache=hit；
+  实测 “你在哪个城市呀？…” → emo=happy，115840 bytes；预热 33/33 in 0.51s。
+- 交付 `E:\作业\交付\泉海参GPT-SoVITS-33条固定回复参考优选-20261231.zip`。

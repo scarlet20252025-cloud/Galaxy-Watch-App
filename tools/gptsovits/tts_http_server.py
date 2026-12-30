@@ -83,8 +83,12 @@ LETTER_RE = re.compile(r"(?<![A-Za-z])[A-Za-z](?![A-Za-z])")
 
 def _pick_emotion(text, emo):
     emo = _norm_emotion(emo)
-    if emo == "neutral" and len(LETTER_RE.findall(text or "")) >= 2:
-        return "english"
+    if emo == "neutral":
+        ov = _REF_OVERRIDE.get(text or "")
+        if ov:
+            return _norm_emotion(ov)
+        if len(LETTER_RE.findall(text or "")) >= 2:
+            return "english"
     return emo
 ALIAS = {"1": "neutral", "2": "happy", "3": "excited", "4": "angry", "5": "gentle",
          "6": "coquettish", "7": "sad", "8": "surprised", "9": "question", "10": "tease"}
@@ -110,6 +114,7 @@ _synth_lock = threading.Lock()
 _loaded = {"ok": False, "error": ""}
 _prompt_cache = {}
 _text_cache = {}
+_REF_OVERRIDE = {}
 _pcm_cache = collections.OrderedDict()
 _pcm_cache_bytes = 0
 _pcm_cache_hits = 0
@@ -777,6 +782,8 @@ def _load_best_pcm_cache():
                 continue
             emo = it.get("emotion", "neutral")
             _pcm_cache_put((it["text"], emo, 0.45, 0.75, 30), pcm)
+            if emo != "neutral":
+                _REF_OVERRIDE[it["text"]] = emo
             n += 1
         except Exception:
             traceback.print_exc()
