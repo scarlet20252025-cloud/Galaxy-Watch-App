@@ -19,6 +19,9 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.scarlet.watchagent.MainActivity
+import com.scarlet.watchagent.health.HealthManager
+import com.scarlet.watchagent.health.HealthSetupActivity
+import com.scarlet.watchagent.health.ReminderManager
 import com.scarlet.watchagent.network.AgentRuntime
 import org.json.JSONObject
 
@@ -41,6 +44,8 @@ object DeviceController {
         "torch_on", "torch_off", "torch_toggle",
         "alarm_set", "alarm_show", "timer_set",
         "reconnect",
+        "health_refresh", "health_monitor_on", "health_monitor_off",
+        "health_rule_set", "reminder_set", "reminder_cancel",
     )
 
     fun handles(action: String): Boolean = action in DEVICE_ACTIONS
@@ -74,6 +79,46 @@ object DeviceController {
                 "reconnect" -> {
                     runCatching { AgentRuntime.ensureStarted(app); AgentRuntime.client.wakeOrReconnect() }
                     toast(app, "正在重新连接…")
+                }
+                "health_refresh" -> {
+                    if (!HealthManager.hasAnyHealthPermission(app)) {
+                        launchHealthSetup(app)
+                    } else {
+                        HealthManager.refreshAsync(app, force = true)
+                        toast(app, "正在读取健康数据…")
+                    }
+                }
+                "health_monitor_on" -> {
+                    if (!HealthManager.hasAnyHealthPermission(app)) {
+                        launchHealthSetup(app)
+                    } else {
+                        HealthManager.enableMonitor(app)
+                        toast(app, "健康监测已开启")
+                    }
+                }
+                "health_monitor_off" -> {
+                    HealthManager.disableMonitor(app)
+                    toast(app, "健康监测已关闭")
+                }
+                "health_rule_set" -> {
+                    val ok = HealthManager.setRule(app, action.optString("rule"), action.optInt("value", -1))
+                    toast(app, if (ok) "健康提醒规则已更新" else "规则参数不对")
+                    if (ok) HealthManager.scheduleImmediateCheck(app)
+                }
+                "reminder_set" -> {
+                    val delay = action.optLong("delay_sec", 0L).takeIf { it > 0 }
+                    val item = ReminderManager.add(
+                        app,
+                        action.optString("text", "提醒"),
+                        action.optString("target", "").takeIf { it.isNotBlank() },
+                        delay,
+                        action.optString("repeat", "once")
+                    )
+                    toast(app, if (item != null) "已设置提醒：${item.optString("text")}" else "提醒设置失败")
+                }
+                "reminder_cancel" -> {
+                    val n = ReminderManager.cancel(app, action.optString("target", ""))
+                    toast(app, if (n > 0) "已取消 $n 个提醒" else "没有找到要取消的提醒")
                 }
             }
         } catch (e: Exception) {
@@ -447,6 +492,18 @@ object DeviceController {
             true
         } catch (_: Exception) {
             false
+        }
+    }
+
+    private fun launchHealthSetup(context: Context) {
+        try {
+            context.startActivity(
+                Intent(context, HealthSetupActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            toast(context, "请按提示允许健康权限")
+        } catch (e: Exception) {
+            toast(context, "无法打开健康权限页：${e.message?.take(30) ?: "错误"}")
         }
     }
 

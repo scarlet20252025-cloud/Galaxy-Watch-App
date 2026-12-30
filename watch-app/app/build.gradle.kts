@@ -55,5 +55,8 @@ dependencies {
     implementation("androidx.wear.watchface:watchface-complications-data-source-ktx:1.2.1")
     implementation("androidx.wear.tiles:tiles:1.5.0")
     implementation("com.google.guava:guava:33.3.1-android")
+    implementation("androidx.health.connect:connect-client:1.1.0-alpha07")
+    implementation("androidx.health:health-services-client:1.1.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation(files("libs/sherpa-onnx-2.0.4.aar"))
 }

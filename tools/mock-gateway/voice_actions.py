@@ -9,6 +9,7 @@ they work with low latency and without depending on the model.
 import difflib
 import json
 import re
+import time
 
 # 手表端支持的音量通道：assistant 是应用内语音助手增益，其余是 Android AudioManager 流。
 VOLUME_STREAMS = ("assistant", "media", "system", "ring", "notification", "alarm", "voice_call")
@@ -77,6 +78,13 @@ ACTION_SPECS = {
     "alarm_set": _spec("设置闹钟（交给系统时钟应用）", "moderate", "HH:MM，24 小时制", text_hint="可选：标签", category="device"),
     "alarm_show": _spec("打开系统闹钟列表", "read", category="device"),
     "timer_set": _spec("设置计时器（交给系统时钟应用）", "moderate", "秒数", text_hint="可选：标签", category="device"),
+    # ---- health data / monitoring / reminders
+    "health_refresh": _spec("让手表重新读取最新健康数据（心率、步数、睡眠等）", "low", category="health"),
+    "health_monitor_on": _spec("开启 WatchAgent 后台健康监测与主动提醒（低电量、久坐、心率异常等）", "low", category="health"),
+    "health_monitor_off": _spec("关闭 WatchAgent 后台健康监测与主动提醒", "low", category="health"),
+    "health_rule_set": _spec("设置健康提醒规则阈值", "low", "rule=hr_high/hr_low/battery_low/sedentary/step_goal，value=整数", text_hint="范围：hr_high 60-220、hr_low 30-100、battery_low 5-50、sedentary 15-480 分钟、step_goal 500-50000", category="health"),
+    "reminder_set": _spec("设置一次性或每天的提醒", "moderate", "target=HH:MM（24 小时制，可选，与 delay_sec 二选一）", text_hint="提醒内容 1-80 字；delay_sec=60-86400 秒；repeat=once/daily（默认 once，相对延迟只能 once）", category="device"),
+    "reminder_cancel": _spec("取消提醒（按关键词或 id；all/全部=取消全部）", "low", "提醒文本关键词或 id；all/全部 表示全部取消", category="device"),
 }
 
 ALLOWED_ACTIONS = set(ACTION_SPECS)
@@ -1051,7 +1059,727 @@ def validate_watch_action(action, user_text: str = ""):
         secs = int(target)
         if secs < 1 or secs > 24 * 3600:
             return None, "计时器时长需要在 1 秒到 24 小时之间。"
+    if act == "health_rule_set":
+        rule = str(action.get("rule") or "").strip().lower()
+        if rule not in _HEALTH_RULE_RANGES:
+            return None, "健康规则只能是 hr_high、hr_low、battery_low、sedentary 或 step_goal。"
+        raw_value = action.get("value")
+        if isinstance(raw_value, bool) or raw_value is None:
+            return None, "健康规则的值需要是整数。"
+        if isinstance(raw_value, float):
+            if not raw_value.is_integer():
+                return None, "健康规则的值需要是整数。"
+            value = int(raw_value)
+        else:
+            raw_text = str(raw_value).strip()
+            if not re.fullmatch(r"-?\d+", raw_text):
+                return None, "健康规则的值需要是整数。"
+            value = int(raw_text)
+        lo, hi = _HEALTH_RULE_RANGES[rule]
+        if value < lo or value > hi:
+            return None, _rule_range_message(rule)
+        action["rule"] = rule
+        action["value"] = value
+    if act == "reminder_set":
+        if not text:
+            return None, "要提醒你做什么呀？需要提供提醒内容（1 到 80 个字）。"
+        if len(text) > 80:
+            return None, "提醒内容需要在 1 到 80 个字以内。"
+        raw_target = str(action.get("target") or "").strip()
+        raw_delay = action.get("delay_sec")
+        delay = None
+        if raw_delay not in (None, ""):
+            if isinstance(raw_delay, bool):
+                return None, "delay_sec 需要是整数秒数。"
+            if isinstance(raw_delay, float):
+                if not raw_delay.is_integer():
+                    return None, "delay_sec 需要是整数秒数。"
+                delay = int(raw_delay)
+            else:
+                delay_text = str(raw_delay).strip()
+                if not re.fullmatch(r"-?\d+", delay_text):
+                    return None, "delay_sec 需要是整数秒数。"
+                delay = int(delay_text)
+        if raw_target and delay is not None:
+            return None, "target 和 delay_sec 只能填一个。"
+        if not raw_target and delay is None:
+            return None, "需要告诉我是几点提醒（target HH:MM），或者多少秒后提醒（delay_sec）。"
+        repeat = str(action.get("repeat") or "once").strip().lower()
+        if repeat not in ("once", "daily"):
+            return None, "repeat 只能是 once 或 daily。"
+        if delay is not None:
+            if repeat != "once":
+                return None, "用 delay_sec 的相对提醒只能是一次（repeat=once）。"
+            if delay < 60 or delay > 86400:
+                return None, "delay_sec 需要在 60 到 86400 秒之间。"
+            action["delay_sec"] = delay
+            action["repeat"] = "once"
+            action.pop("target", None)
+        else:
+            mt = re.fullmatch(r"(\d{1,2}):(\d{2})", raw_target)
+            if not mt:
+                return None, "提醒时间需要用 HH:MM（24 小时制）格式。"
+            hh, mm = int(mt.group(1)), int(mt.group(2))
+            if hh > 23 or mm > 59:
+                return None, "提醒时间超出范围。"
+            action["target"] = "%02d:%02d" % (hh, mm)
+            action["repeat"] = repeat
+            action.pop("delay_sec", None)
+        action["text"] = text
+    if act == "reminder_cancel":
+        cancel_target = target or text
+        if not cancel_target:
+            return None, "要取消哪条提醒？可以说提醒的关键词；全部取消请传 all。"
+        if cancel_target.lower() in ("all", "全部", "所有", "全都", "都", "所有提醒", "全部提醒"):
+            action["target"] = "all"
+        else:
+            if len(cancel_target) > 80:
+                return None, "取消提醒的关键词太长了，请提供 80 个字以内的关键词或提醒 id。"
+            action["target"] = cancel_target
+        action.pop("text", None)
     return action, None
+
+
+# ---------------------------------------------------------------- health / device / reminders
+
+_HEALTH_NO_PERMISSION = (
+    "我还没拿到手表的健康数据权限，对 WatchAgent 说“开启健康监测”，按提示允许后我就能看到啦。"
+)
+_HEALTH_STALE_AFTER_MIN = 120
+_HEALTH_RULE_RANGES = {
+    "hr_high": (60, 220),
+    "hr_low": (30, 100),
+    "battery_low": (5, 50),
+    "sedentary": (15, 480),
+    "step_goal": (500, 50000),
+}
+_HEALTH_RULE_LABELS = {
+    "hr_high": ("心率上限", " 次/分"),
+    "hr_low": ("心率下限", " 次/分"),
+    "battery_low": ("低电量阈值", "%"),
+    "sedentary": ("久坐提醒时长", " 分钟"),
+    "step_goal": ("步数目标", " 步"),
+}
+
+
+def _as_number(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        n = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    if n != n or n in (float("inf"), float("-inf")):  # NaN / inf
+        return None
+    return n
+
+
+def _as_int(value):
+    n = _as_number(value)
+    if n is None:
+        return None
+    return int(round(n))
+
+
+def _num_text(value):
+    n = _as_number(value)
+    if n is None:
+        return ""
+    if abs(n - round(n)) < 1e-6:
+        return str(int(round(n)))
+    return ("%.1f" % n).rstrip("0").rstrip(".")
+
+
+def _health_ctx(context):
+    h = context.get("health") if isinstance(context, dict) else None
+    return h if isinstance(h, dict) else {}
+
+
+def _device_info(context):
+    info = context.get("device_info") if isinstance(context, dict) else None
+    return info if isinstance(info, dict) else {}
+
+
+def _health_denied(h):
+    """True when the watch reports no health data / no permission at all."""
+    if not h:
+        return True
+    if h.get("available") is False:
+        return True
+    perm = h.get("permission")
+    if isinstance(perm, dict) and perm:
+        return all(v is False for v in perm.values())
+    return False
+
+
+def _health_missing_field(h, label, permission_key=None, verb="读到"):
+    perm = h.get("permission") if isinstance(h.get("permission"), dict) else {}
+    if permission_key and perm.get(permission_key) is False:
+        return "我还没拿到手表的%s权限，对 WatchAgent 说“开启健康监测”，按提示允许后我就能看到啦。" % label
+    return "手表还没%s%s，可能还没同步，稍后再试试。" % (verb, label)
+
+
+def _health_stale_note(h):
+    updated = _as_int(h.get("updated_at"))
+    if updated is None or updated <= 0:
+        return ""
+    now_ms = int(time.time() * 1000)
+    age_min = (now_ms - updated) / 60000.0
+    if age_min <= _HEALTH_STALE_AFTER_MIN:
+        return ""
+    hours = int(age_min // 60)
+    if hours < 1:
+        hours = 1
+    return "不过这是 %d 小时前的数据，可能不是最新。" % hours
+
+
+def _health_answer(text, h):
+    note = _health_stale_note(h)
+    if not note:
+        return text
+    if text and not text.endswith(("。", "！", "？")):
+        text += "。"
+    return text + note
+
+
+def _health_limits(h):
+    rules = h.get("rules") if isinstance(h.get("rules"), dict) else {}
+    hi = _as_int(rules.get("hr_high"))
+    lo = _as_int(rules.get("hr_low"))
+    return (hi if hi is not None else 120, lo if lo is not None else 50)
+
+
+def _health_hr_label(hr, h):
+    hi, lo = _health_limits(h)
+    if hr > hi:
+        return "偏高"
+    if hr < lo:
+        return "偏低"
+    return ""
+
+
+def _format_sleep_minutes(minutes):
+    m = max(0, int(round(float(minutes))))
+    h, mm = divmod(m, 60)
+    if h and mm:
+        return "%d 小时 %d 分钟" % (h, mm)
+    if h:
+        return "%d 小时" % h
+    return "%d 分钟" % mm
+
+
+def _health_heart_reply(h):
+    hr = _as_number(h.get("heart_rate"))
+    if hr is None:
+        return _health_missing_field(h, "心率数据", "body_sensors")
+    text = "最近一次心率是 %s 次/分。" % _num_text(hr)
+    tag = _health_hr_label(hr, h)
+    if tag:
+        text += "心率有点%s，建议先休息一会儿再复测；如果不舒服要及时就医。" % tag
+    return _health_answer(text, h)
+
+
+def _health_steps_reply(h):
+    steps = _as_int(h.get("steps"))
+    if steps is None or steps < 0:
+        return _health_missing_field(h, "今天的步数", "activity_recognition")
+    goal = _as_int(h.get("step_goal"))
+    if goal is None or goal <= 0:
+        rules = h.get("rules") if isinstance(h.get("rules"), dict) else {}
+        goal = _as_int(rules.get("step_goal"))
+    text = "今天走了 %d 步" % steps
+    if goal and goal > 0:
+        pct = int(round(steps * 100.0 / goal))
+        text += "，目标 %d 步，完成了 %d%%" % (goal, pct)
+    return _health_answer(text + "。", h)
+
+
+def _health_sleep_reply(h):
+    minutes = _as_int(h.get("sleep_minutes"))
+    if minutes is None or minutes <= 0:
+        return _health_missing_field(h, "昨晚的睡眠数据", verb="记录")
+    return _health_answer("昨晚睡了 %s。" % _format_sleep_minutes(minutes), h)
+
+
+def _health_spo2_reply(h):
+    v = _as_number(h.get("spo2"))
+    if v is None:
+        return _health_missing_field(h, "血氧数据", "body_sensors")
+    text = "血氧 %s%%。" % _num_text(v)
+    if v < 95:
+        text += "有点偏低，建议先放松休息一会儿再测一次；如果不舒服要及时就医。"
+    return _health_answer(text, h)
+
+
+def _health_hrv_reply(h):
+    v = _as_number(h.get("hrv_ms"))
+    if v is None:
+        return _health_missing_field(h, "心率变异性（HRV）数据", "body_sensors")
+    return _health_answer("HRV（心率变异性）%s 毫秒。" % _num_text(v), h)
+
+
+def _health_resp_reply(h):
+    v = _as_number(h.get("respiratory_rate"))
+    if v is None:
+        return _health_missing_field(h, "呼吸频率数据", "body_sensors")
+    return _health_answer("呼吸频率 %s 次/分。" % _num_text(v), h)
+
+
+def _health_calories_reply(h):
+    v = _as_number(h.get("calories_kcal"))
+    if v is None:
+        return _health_missing_field(h, "今天的消耗数据", "activity_recognition")
+    return _health_answer("今天消耗了 %s 千卡。" % _num_text(v), h)
+
+
+def _health_distance_reply(h):
+    v = _as_number(h.get("distance_m"))
+    if v is None:
+        return _health_missing_field(h, "今天的距离数据", "activity_recognition")
+    text = "今天走了 %s 米" % _num_text(v)
+    if v >= 1000:
+        text += "，大约 %s 公里" % _num_text(round(v / 1000.0, 1))
+    return _health_answer(text + "。", h)
+
+
+def _health_body_reply(h):
+    bits = []
+    hr = _as_number(h.get("heart_rate"))
+    if hr is not None:
+        bits.append("心率 %s 次/分" % _num_text(hr))
+    steps = _as_int(h.get("steps"))
+    if steps is not None and steps >= 0:
+        bits.append("今天走了 %d 步" % steps)
+    sleep = _as_int(h.get("sleep_minutes"))
+    if sleep is not None and sleep > 0:
+        bits.append("昨晚睡了 %s" % _format_sleep_minutes(sleep))
+    spo2 = _as_number(h.get("spo2"))
+    if spo2 is not None:
+        bits.append("血氧 %s%%" % _num_text(spo2))
+    if not bits:
+        return _health_answer("手表暂时还没有可用的健康记录，等手表读到数据我再告诉你。", h)
+    text = "从手表记录看，" + "，".join(bits) + "。"
+    cautions = []
+    if hr is not None:
+        tag = _health_hr_label(hr, h)
+        if tag:
+            cautions.append("心率有点" + tag)
+    if spo2 is not None and spo2 < 95:
+        cautions.append("血氧有点偏低")
+    if cautions:
+        text += "，".join(cautions) + "，建议先休息一会儿再复测；如果觉得不舒服或一直这样，记得及时咨询医生或就医。"
+    return _health_answer(text, h)
+
+
+def _health_query_answer(h, fn):
+    if _health_denied(h):
+        return _HEALTH_NO_PERMISSION, None
+    return fn(h), None
+
+
+def _match_health_query(t, ctx):
+    h = _health_ctx(ctx)
+    if ("健康监测" not in t and re.search(
+            r"(?:我?身体(?:怎么样|怎样|还好吗|好吗|状况|情况)|我健康吗|"
+            r"(?:我的)?健康(?:状况|状态)(?:怎么样|如何)?|"
+            r"(?:看看|查看|看)(?:一下)?我的健康|我的健康(?:怎么样|如何)?|健康数据(?:怎么样)?)", t)):
+        return _health_query_answer(h, _health_body_reply)
+    if re.search(r"hrv|心率变异性", t, re.I):
+        return _health_query_answer(h, _health_hrv_reply)
+    if "心率变异性" not in t and re.search(r"(?:心率|心跳|脉搏)", t) \
+            and not re.search(r"(?:提醒|监测|阈值|设置|关闭|开启|健康守护)", t):
+        if re.search(
+                r"(?:多少|怎么样|怎样|如何|正常吗|高吗|低吗|快吗|慢吗|是多少|"
+                r"测(?:一)?下|测测|测量|量(?:一)?下|看看|查看|查(?:一)?下|显示|最近|现在|呢$)", t) \
+                or re.fullmatch(r"(?:我的?)?(?:心率|心跳|脉搏)(?:呢|呀|啊|吧)?", t):
+            return _health_query_answer(h, _health_heart_reply)
+    if re.search(r"血氧", t):
+        return _health_query_answer(h, _health_spo2_reply)
+    if re.search(r"呼吸频率|呼吸(?:怎么样|如何|多少|次数)", t):
+        return _health_query_answer(h, _health_resp_reply)
+    if not re.search(r"(?:提醒|目标|每天|每日)", t) and re.search(
+            r"(?:多少|几)步|步数(?:多少|呢|是多少|怎么样|如何)|走了(?:多少|几)步|走了多少|"
+            r"步数$|步数(?:呢|呀|啊)$", t):
+        return _health_query_answer(h, _health_steps_reply)
+    if re.search(r"睡眠|睡(?:了)?(?:多久|多长时间|几(?:个)?小时)|睡得好|睡得怎么样|睡够|昨晚睡|睡眠质量", t):
+        return _health_query_answer(h, _health_sleep_reply)
+    if re.search(r"卡路里|千卡|热量|消耗", t) and re.search(r"多少|几|消耗|燃烧|卡路里|千卡|热量", t):
+        return _health_query_answer(h, _health_calories_reply)
+    if re.search(r"走了多远|多远|距离|走了(?:多少|几)公里", t):
+        return _health_query_answer(h, _health_distance_reply)
+    return None
+
+
+def _device_temp_reply(ctx):
+    di = _device_info(ctx)
+    if not di:
+        return "我还没拿到手表的设备信息。", None
+    temp = _as_number(di.get("battery_temp_c"))
+    if temp is None:
+        return "手表还没读到电池温度。", None
+    return "电池温度 %s 摄氏度。" % _num_text(temp), None
+
+
+def _device_storage_reply(ctx):
+    di = _device_info(ctx)
+    free = _as_number(di.get("storage_free_gb"))
+    total = _as_number(di.get("storage_total_gb"))
+    if free is None and total is None:
+        return ("手表还没读到存储信息。" if di else "我还没拿到手表的设备信息。"), None
+    if free is not None and total is not None:
+        return "存储还剩 %s GB，总共 %s GB。" % (
+            _num_text(round(free, 1)), _num_text(round(total, 1))), None
+    if free is not None:
+        return "存储还剩 %s GB。" % _num_text(round(free, 1)), None
+    return "存储总共 %s GB。" % _num_text(round(total, 1)), None
+
+
+def _device_uptime_reply(ctx):
+    di = _device_info(ctx)
+    if not di:
+        return "我还没拿到手表的设备信息。", None
+    hours = _as_number(di.get("uptime_hours"))
+    if hours is None or hours < 0:
+        return "手表还没读到运行时间。", None
+    return "手表已经运行了 %s 小时。" % _num_text(round(hours, 1)), None
+
+
+def _device_model_reply(ctx):
+    di = _device_info(ctx)
+    if not di:
+        return "我还没拿到手表的设备信息。", None
+    model = str(di.get("model") or "").strip()
+    if not model:
+        return "手表还没读到型号信息。", None
+    return "手表型号是 %s。" % model, None
+
+
+def _device_system_reply(ctx):
+    di = _device_info(ctx)
+    if not di:
+        return "我还没拿到手表的设备信息。", None
+    android = str(di.get("android") or "").strip()
+    oneui = str(di.get("oneui") or "").strip()
+    bits = []
+    if android:
+        bits.append(android if re.search(r"android", android, re.I) else "Android " + android)
+    if oneui:
+        bits.append(oneui if re.search(r"one\s*ui", oneui, re.I) else "One UI " + oneui)
+    if not bits:
+        return "手表还没读到系统版本信息。", None
+    return "手表系统是 %s。" % "，".join(bits), None
+
+
+def _device_alarm_reply(ctx):
+    di = _device_info(ctx)
+    if not di:
+        return "我还没拿到手表的设备信息。", None
+    alarm = str(di.get("next_alarm") or "").strip()
+    if not alarm:
+        return "现在没有下一个闹钟。", None
+    return "下一个闹钟是 %s。" % alarm, None
+
+
+def _device_screen_reply(ctx):
+    di = _device_info(ctx)
+    if not di or "screen_on" not in di:
+        return "手表还没读到屏幕状态。", None
+    return ("屏幕现在亮着。" if di.get("screen_on") else "屏幕现在关着。"), None
+
+
+def _device_battery_reply(ctx):
+    battery = _as_int(ctx.get("battery"))
+    if battery is None or battery < 0:
+        return "我还没拿到电量信息，稍后再试。", None
+    charging = _ctx_bool(ctx, "charging", False)
+    text = "手表还有 %d%% 电，%s。" % (battery, "正在充电" if charging else "没在充电")
+    temp = _as_number(_device_info(ctx).get("battery_temp_c"))
+    if temp is not None:
+        text += "电池温度 %s 摄氏度。" % _num_text(temp)
+    return text, None
+
+
+def _match_device_query(t, ctx):
+    if "温度" in t and re.search(r"手表|电池|机身|设备", t):
+        return _device_temp_reply(ctx)
+    if ("存储" in t or "储存" in t) and not re.search(r"打开|进入|去|设置", t):
+        if re.search(r"空间|还剩|剩余|多少|多大|够用|存储|储存", t):
+            return _device_storage_reply(ctx)
+    if re.search(r"(?:手表|设备|它)?的?(?:用了|运行了|开机|待机|开了)(?:多久|多长时间)|运行时间|开机时间|待机时间", t):
+        return _device_uptime_reply(ctx)
+    if re.search(r"(?:下一个|下个|下次|下一次)闹钟|闹钟(?:是)?(?:几点|什么时候)", t):
+        return _device_alarm_reply(ctx)
+    if "型号" in t:
+        return _device_model_reply(ctx)
+    if re.search(r"系统版本|安卓版本|android版本|one\s*ui|(?:什么|啥)系统|系统(?:是)?(?:什么|啥)", t, re.I):
+        return _device_system_reply(ctx)
+    if re.search(r"屏幕(?:亮着|亮不亮|开着|状态|关了|关着)|屏幕(?:亮|开)了吗", t):
+        return _device_screen_reply(ctx)
+    if ((("电池" in t or "电量" in t) and re.search(r"怎么样|怎样|多少|还剩|还有|状态|够用|还行|有电吗", t))
+            or re.search(r"手表(?:还)?(?:剩|下|有)(?:多少|几)?电", t)) \
+            and not re.search(r"打开|进入|设置|提醒|监测|规则|阈值|低于|高于|超过|温度", t):
+        return _device_battery_reply(ctx)
+    return None
+
+
+def _match_health_control(t, ctx):
+    if re.search(r"(?:开启|启动|启用|开始)(?:一下)?(?:健康监测|健康守护|健康看护|健康提醒|健康关注)", t) \
+            or re.search(r"(?:打开|开启)(?:一下)?(?:健康守护|健康看护|健康提醒)", t) \
+            or re.search(r"关注我的健康|实时关注我的健康", t):
+        h = _health_ctx(ctx)
+        if _health_denied(h):
+            return "好呀，开启健康监测；手表会带你授权，按提示允许后我就能看到健康数据啦。", {
+                "action": "health_monitor_on"}
+        return "好呀，开启健康监测。", {"action": "health_monitor_on"}
+    if re.search(r"(?:关闭|关掉|停用|禁用|停止|取消)(?:一下)?(?:健康监测|健康守护|健康看护|健康提醒|健康关注)", t) \
+            or re.search(r"(?:别|不要|不用|停止)(?:再)?提醒我健康", t):
+        return "好呀，关闭健康监测和主动健康提醒。", {"action": "health_monitor_off"}
+    if re.search(
+            r"(?:刷新|更新|重新读|再读|重读|重新获取|同步)(?:一下|下)?(?:我的)?"
+            r"(?:健康数据|健康信息|健康记录|健康|心率|步数|睡眠|血氧|身体数据)", t) \
+            or re.search(r"(?:读|读取|查)(?:一下|下)?(?:我的)?(?:健康数据|健康信息|健康记录)", t) \
+            or re.search(r"(?:重新|再)(?:测|测量|测一下|量)(?:一下)?(?:我的)?(?:心率|心跳|血氧|睡眠|步数|健康)", t):
+        return "好呀，让手表刷新一下最新的健康数据。", {"action": "health_refresh"}
+    return None
+
+
+_RULE_NUM = r"([零〇一二两三四五六七八九十百\d]{1,6})"
+_RULE_TAIL = r"(?:次每分|次/分|bpm|%|％)?(?:的?电)?(?:了|就|时|的时候|的话|要|以上|以下)*"
+
+
+def _cn_or_int(raw):
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    if raw.isdigit():
+        return int(raw)
+    return _cn_num(raw)
+
+
+def _rule_range_message(rule):
+    lo, hi = _HEALTH_RULE_RANGES[rule]
+    label, unit = _HEALTH_RULE_LABELS.get(rule, ("阈值", ""))
+    return "%s要在 %d 到 %d%s 之间。" % (label, lo, hi, unit)
+
+
+def _rule_invalid_reply(rule):
+    return _rule_range_message(rule) + "再说一次吧。"
+
+
+def _rule_action(rule, value):
+    return {"action": "health_rule_set", "rule": rule, "value": int(value)}
+
+
+def _match_health_rule(t, ctx):
+    m = re.search(r"心率(?:超过|高于|大于|高过|达到|上到|上)" + _RULE_NUM + _RULE_TAIL + r"(?:提醒我|通知我|告诉我)", t)
+    if m:
+        value = _cn_or_int(m.group(1))
+        if value is None:
+            return None
+        if not (_HEALTH_RULE_RANGES["hr_high"][0] <= value <= _HEALTH_RULE_RANGES["hr_high"][1]):
+            return _rule_invalid_reply("hr_high"), None
+        return "好呀，心率超过 %d 次/分时会提醒你。" % value, _rule_action("hr_high", value)
+    m = re.search(r"心率(?:低于|小于|少于|低过|不到)" + _RULE_NUM + _RULE_TAIL + r"(?:提醒我|通知我|告诉我)", t)
+    if m:
+        value = _cn_or_int(m.group(1))
+        if value is None:
+            return None
+        if not (_HEALTH_RULE_RANGES["hr_low"][0] <= value <= _HEALTH_RULE_RANGES["hr_low"][1]):
+            return _rule_invalid_reply("hr_low"), None
+        return "好呀，心率低于 %d 次/分时会提醒你。" % value, _rule_action("hr_low", value)
+    m = re.search(
+        r"(?:电量|电池)(?:低于|小于|少于|不足|低过|剩余|剩|降到|掉到|不到|只剩)"
+        r"(?:百分之)?" + _RULE_NUM + _RULE_TAIL + r"(?:提醒我|通知我|告诉我)", t)
+    if not m:
+        m = re.search(r"剩(?:下|余|了)?(?:百分之)?" + _RULE_NUM + _RULE_TAIL + r"(?:提醒我|通知我|告诉我)", t)
+        if m and "电" not in t:
+            m = None
+    if m:
+        value = _cn_or_int(m.group(1))
+        if value is None:
+            return None
+        if not (_HEALTH_RULE_RANGES["battery_low"][0] <= value <= _HEALTH_RULE_RANGES["battery_low"][1]):
+            return _rule_invalid_reply("battery_low"), None
+        return "好呀，电量低于 %d%% 时会提醒你。" % value, _rule_action("battery_low", value)
+    if re.search(r"久坐|坐太久|坐久了|坐得久|坐时间长|一直坐着|长时间坐着|没动|没活动", t) \
+            and re.search(r"(?:提醒我|通知我|告诉我|叫我)", t) \
+            and not re.search(r"(?:关闭|关掉|取消|停用|别提醒|不要提醒)", t):
+        secs = _parse_duration_seconds(t)
+        if secs is not None:
+            minutes = int(round(secs / 60.0))
+        else:
+            rules = _health_ctx(ctx).get("rules") if isinstance(_health_ctx(ctx).get("rules"), dict) else {}
+            minutes = _as_int(rules.get("sedentary_minutes")) or 60
+        if not (_HEALTH_RULE_RANGES["sedentary"][0] <= minutes <= _HEALTH_RULE_RANGES["sedentary"][1]):
+            return _rule_invalid_reply("sedentary"), None
+        return "好呀，坐满 %d 分钟会提醒你起来活动。" % minutes, _rule_action("sedentary", minutes)
+    if re.search(r"步数|每天走|每日走|目标步数|走路目标|步行目标|每天\d+步|每日\d+步", t) \
+            and not re.search(r"(?:提醒|通知|告诉我)", t):
+        patterns = (
+            r"(?:每天|每日)(?:要|想|至少|走|走够|走足){0,4}" + _RULE_NUM + r"步",
+            r"(?:步数目标|目标步数|步数|走路目标|步行目标)"
+            r"(?:设为|设置为|设置成|设成|定在|定为|改成|改到|为|到)?" + _RULE_NUM + r"(?:步)?",
+            r"([零〇一二两三四五六七八九十百\d]{3,6})步(?:的)?(?:目标|作为目标)",
+        )
+        for pat in patterns:
+            mm = re.search(pat, t)
+            if not mm:
+                continue
+            value = _cn_or_int(mm.group(1))
+            if value is None:
+                continue
+            if not (_HEALTH_RULE_RANGES["step_goal"][0] <= value <= _HEALTH_RULE_RANGES["step_goal"][1]):
+                return _rule_invalid_reply("step_goal"), None
+            return "好呀，步数目标设为 %d 步。" % value, _rule_action("step_goal", value)
+    return None
+
+
+_REMIND_TRIGGER_RE = re.compile(r"(?:提醒(?:一下)?我|叫我|喊我)")
+_REMINDER_ALL_WORDS = ("", "all", "全部", "所有", "全都", "都", "所有提醒", "全部提醒", "所有的", "全部的", "我", "我的")
+
+
+def _reminder_items(ctx):
+    xs = ctx.get("reminders") if isinstance(ctx, dict) else None
+    if not isinstance(xs, list):
+        return []
+    return [x for x in xs if isinstance(x, dict)]
+
+
+def _duration_cn(seconds):
+    secs = int(seconds)
+    h, rem = divmod(secs, 3600)
+    m, s = divmod(rem, 60)
+    parts = []
+    if h:
+        parts.append("%d 小时" % h)
+    if m:
+        parts.append("%d 分钟" % m)
+    if s:
+        parts.append("%d 秒" % s)
+    return " ".join(parts) or "0 秒"
+
+
+def _reminder_item_text(r):
+    text = str(r.get("text") or "").strip() or "提醒"
+    target = str(r.get("target") or "").strip()
+    if not target:
+        at_ms = _as_int(r.get("at_ms"))
+        if at_ms:
+            try:
+                target = time.strftime("%H:%M", time.localtime(at_ms / 1000.0))
+            except Exception:
+                target = ""
+    repeat = "每天" if str(r.get("repeat") or "").strip().lower() == "daily" else "一次"
+    return "%s %s %s" % (target or "时间未定", repeat, text)
+
+
+def _reminder_list_reply(ctx):
+    items = _reminder_items(ctx)
+    if not items:
+        return "现在还没有提醒哦，说“30 分钟后提醒我喝水”就能设置。"
+    head = "你有 %d 个提醒" % len(items)
+    if len(items) > 5:
+        head += "（先说前 5 个）"
+    return head + "：" + "；".join(_reminder_item_text(x) for x in items[:5]) + "。"
+
+
+_REMINDER_LIST_RE = re.compile(
+    r"(?:帮我|我想|我要|查一下|查看|看看|看|查|列一下|列出)?"
+    r"(?:我的|我有哪些|我有什么|有哪些|有什么|所有)?"
+    r"(?:待办)?(?:提醒(?:列表|事项|任务)?|待办(?:列表|事项)?)"
+    r"(?:呀|啊|呢|吧|吗)?"
+)
+
+
+def _parse_reminder_cancel(t, ctx):
+    if not re.search(r"(?:取消|删除|删掉|去掉|清除|移除|关掉)", t):
+        return None
+    kw = None
+    matched = False
+    m = re.search(
+        r"(?:取消|删除|删掉|去掉|清除|移除)(?:一下)?(.+?)(?:的)?(?:提醒|叫醒)(?:吧|啊|呀|了)?$", t)
+    if m:
+        kw = m.group(1)
+        matched = True
+    if not matched:
+        m = re.search(
+            r"(?:取消|删除|删掉|去掉|清除|移除|关闭)(?:一下)?(?:我的)?(?:所有|全部)?(?:的)?(?:提醒|叫醒)(.*)$", t)
+        if m:
+            kw = m.group(1)
+            matched = True
+    if not matched:
+        m = re.search(
+            r"(?:把|将)(.+?)(?:的)?(?:提醒|叫醒)(?:给)?(?:取消|删除|删掉|去掉|清除|移除|关掉)(?:一下|吧|啊|呀|了)?$", t)
+        if m:
+            kw = m.group(1)
+            matched = True
+    if not matched and re.fullmatch(
+            r"(?:所有|全部|全都|都)(?:的)?(?:提醒|叫醒)(?:都)?(?:取消|删除|删掉|清除|去掉|移除|关掉)(?:吧|啊|呀|了)?", t):
+        kw = "all"
+        matched = True
+    if not matched:
+        return None
+    kw = (kw or "").strip("，。！？、,.;:： ")
+    kw = re.sub(r"(?:吧|啊|呀|了|哦|呢)$", "", kw)
+    kw = re.sub(r"^(?:一下|所有的?|全部的?)", "", kw).strip()
+    if kw.lower() in _REMINDER_ALL_WORDS or kw in _REMINDER_ALL_WORDS:
+        return "好呀，取消所有提醒。", {"action": "reminder_cancel", "target": "all"}
+    items = _reminder_items(ctx)
+    matches = []
+    for r in items:
+        rid = str(r.get("id") or "").strip()
+        text = str(r.get("text") or "").strip()
+        if kw == rid or (kw and text and (kw in text or text in kw)):
+            matches.append(r)
+    if len(matches) == 1:
+        hit = matches[0]
+        target = str(hit.get("id") or kw).strip() or kw
+        label = str(hit.get("text") or kw)
+        return "好呀，取消「%s」的提醒。" % label, {"action": "reminder_cancel", "target": target}
+    if len(matches) > 1:
+        return ("有 %d 个提醒都提到「%s」，你是要取消哪一个呀？" % (len(matches), kw)), None
+    return "好呀，取消「%s」的提醒。" % kw, {"action": "reminder_cancel", "target": kw}
+
+
+def _parse_reminder_set(t, ctx):
+    m = _REMIND_TRIGGER_RE.search(t)
+    if m is None:
+        return None
+    if re.search(r"(?:取消|删除|删掉|去掉|清除|移除)", t):
+        return None
+    body = t[m.end():].strip("，。！？、,.;:：")
+    body = re.sub(r"^(?:一下|去|要|记得|别忘了)", "", body)
+    prefix = t[:m.start()]
+    daily = bool(re.search(r"每天|每晚|每日|天天|每早", t))
+    if not body:
+        return None, None
+    if len(body) > 80:
+        return "提醒内容太长啦，80 个字以内我才能记住哦。", None
+    secs = _parse_duration_seconds(prefix)
+    if secs is not None:
+        if daily:
+            return None, None
+        if secs < 60 or secs > 86400:
+            return "提醒时间要在 1 分钟到 24 小时之间哦。", None
+        action = {"action": "reminder_set", "text": body, "delay_sec": secs, "repeat": "once"}
+        return "好呀，%s后提醒你%s。" % (_duration_cn(secs), body), action
+    hm = _parse_alarm_time(prefix)
+    if hm is None:
+        return None, None
+    action = {"action": "reminder_set", "text": body, "target": hm,
+              "repeat": "daily" if daily else "once"}
+    return "好呀，%s%s 提醒你%s。" % ("每天 " if daily else "", hm, body), action
+
+
+def _parse_reminder_command(t, ctx):
+    if not re.search(r"提醒|叫醒|叫我|喊我", t):
+        return None
+    if _REMINDER_LIST_RE.fullmatch(t):
+        return _reminder_list_reply(ctx), None
+    cancelled = _parse_reminder_cancel(t, ctx)
+    if cancelled is not None:
+        return cancelled
+    return _parse_reminder_set(t, ctx)
 
 
 # ---------------------------------------------------------------- fast parse
@@ -1140,6 +1868,26 @@ def parse_fast_command(text: str, context: dict | None = None):
             or re.search(r"继续主动(?:找|提出?)?话题", t)
             or re.fullmatch(r"(?:开启|打开|恢复|继续)主动(?:搭话|话题)?(?:吧|啊|呀|啦)?", t)):
         return "好呀，我会主动和你聊的。", {"action": "phone_proactive_on"}
+
+    # ---- health / device / reminders (deterministic, answered without the LLM)
+    res = _match_health_control(t, ctx)
+    if res is not None:
+        return res
+    res = _match_health_rule(t, ctx)
+    if res is not None:
+        return res
+    res = _parse_reminder_command(t, ctx)
+    if res is not None:
+        reply, action = res
+        if reply is None:
+            return None
+        return reply, action
+    res = _match_health_query(t, ctx)
+    if res is not None:
+        return res
+    res = _match_device_query(t, ctx)
+    if res is not None:
+        return res
 
     # ---- system settings pages (must precede the plain "打开设置" navigation)
     sys_target = _match_system_settings(t)

@@ -3,6 +3,7 @@
 
 Run: python -m unittest test_watch_persona test_voice_actions -v
 """
+import time
 import unittest
 from unittest import mock
 
@@ -14,7 +15,7 @@ from voice_actions import (
 from voice_agent import VoiceAgent
 from voice_web_search import format_search_result, normalize_query
 from watch_persona import (
-    PERSONA_CARD, get_persona_card, build_system_prompt, build_action_catalog,
+    PERSONA_CARD, MES_EXAMPLE, get_persona_card, build_system_prompt, build_action_catalog,
     SENSITIVE_SETTINGS,
 )
 
@@ -1329,3 +1330,522 @@ class PhoneHangupFarewellTests(unittest.TestCase):
         prompt = build_system_prompt("2026-12-30 15:00", self._phone_ctx(), ACTION_SPECS, phone_mode=True)
         self.assertIn("phone_hangup", prompt)
         self.assertIn("告别", prompt)
+
+
+class HealthAndReminderTests(unittest.TestCase):
+    @staticmethod
+    def _health(**overrides):
+        now = int(time.time() * 1000)
+        h = {
+            "available": True,
+            "permission": {"health_connect": True, "body_sensors": True,
+                           "activity_recognition": True},
+            "updated_at": now,
+            "source": "health_connect",
+            "heart_rate": 72, "heart_rate_time": now, "resting_hr": 58,
+            "steps": 8234, "step_goal": 8000, "calories_kcal": 320, "distance_m": 1234,
+            "sleep_minutes": 450, "sleep_end_ms": now - 3600 * 1000,
+            "spo2": 98, "hrv_ms": 45, "respiratory_rate": 14,
+            "monitor_enabled": True,
+            "rules": {"hr_high": 120, "hr_low": 50, "battery_low": 20,
+                      "sedentary_minutes": 60, "step_goal": 8000},
+            "last_alert": None,
+        }
+        h.update(overrides)
+        return h
+
+    def _ctx(self, health=None, **overrides):
+        ctx = {
+            "battery": 77, "charging": False,
+            "health": self._health() if health is None else health,
+            "device_info": {
+                "model": "SM-R960", "android": "14", "oneui": "6.1",
+                "battery_temp_c": 32.5, "storage_free_gb": 12.5,
+                "storage_total_gb": 32, "uptime_hours": 12,
+                "screen_on": False, "next_alarm": "07:30",
+            },
+            "reminders": [
+                {"id": "r1", "text": "喝水", "target": "22:00", "repeat": "daily", "at_ms": 0},
+                {"id": "r2", "text": "吃药", "target": "08:00", "repeat": "once", "at_ms": 0},
+            ],
+        }
+        ctx.update(overrides)
+        return ctx
+
+    def test_new_actions_registered_in_specs_schema_and_prompt(self):
+        names = ("health_refresh", "health_monitor_on", "health_monitor_off",
+                 "health_rule_set", "reminder_set", "reminder_cancel")
+        for name in names:
+            self.assertIn(name, ACTION_SPECS)
+            self.assertIn(name, ALLOWED_ACTIONS)
+            self.assertIn(ACTION_SPECS[name]["category"], ("health", "device"))
+        agent = VoiceAgent(api_key="bogus")
+        schemas = {s["function"]["name"]: s["function"] for s in agent._tool_schemas()}
+        enum = schemas["watch_action"]["parameters"]["properties"]["action"]["enum"]
+        catalog = build_action_catalog(ACTION_SPECS)
+        prompt = build_system_prompt("2026-12-30 16:00", self._ctx(), ACTION_SPECS)
+        for name in names:
+            self.assertIn(name, enum)
+            self.assertIn(name, catalog)
+            self.assertIn(name, prompt)
+
+    def test_persona_prompt_documents_health_units_and_principles(self):
+        prompt = build_system_prompt("2026-12-30 16:00", self._ctx(), ACTION_SPECS)
+        for phrase in (
+            "context.health", "context.device_info", "context.reminders",
+            "heart_rate", "resting_hr", "steps", "step_goal", "sleep_minutes",
+            "spo2", "hrv_ms", "respiratory_rate", "calories_kcal", "distance_m",
+            "updated_at", "battery_temp_c", "storage_free_gb", "storage_total_gb",
+            "uptime_hours", "next_alarm", "BPM", "千卡", "摄氏度", "GB", "分钟",
+            "2 小时", "不做诊断", "不吓人", "休息", "复测", "就医",
+            "不要擅自设默认时间", "只有工具结果确认已记录后才说",
+        ):
+            self.assertIn(phrase, prompt, phrase)
+        for phrase in ("我心率多少", "health_monitor_on", "reminder_set", "心率"):
+            self.assertIn(phrase, MES_EXAMPLE, phrase)
+
+    def test_health_queries_answered_from_context(self):
+        ctx = self._ctx()
+        cases = {
+            "我心率多少": ("72", "次/分"),
+            "心跳多少": ("72", "次/分"),
+            "脉搏多少": ("72", "次/分"),
+            "心率怎么样": ("72", "次/分"),
+            "测一下心率": ("72", "次/分"),
+            "我今天走了多少步": ("8234", "8000"),
+            "步数多少": ("8234", "8000"),
+            "走了几步": ("8234", "8000"),
+            "我昨晚睡了多久": ("7 小时 30 分钟",),
+            "睡眠怎么样": ("7 小时 30 分钟",),
+            "睡了多长时间": ("7 小时 30 分钟",),
+            "我血氧多少": ("98%",),
+            "HRV多少": ("45 毫秒",),
+            "呼吸频率多少": ("14 次/分",),
+            "我今天消耗了多少卡路里": ("320 千卡",),
+            "我今天走了多远": ("1234 米", "1.2 公里"),
+            "我身体怎么样": ("72", "8234", "7 小时 30 分钟", "98%"),
+            "我健康吗": ("从手表记录看", "72"),
+            "看看我的健康状况": ("从手表记录看", "8234"),
+        }
+        for text, needles in cases.items():
+            reply, action = parse_fast_command(text, ctx)
+            self.assertIsNone(action, text)
+            self.assertIsNotNone(reply, text)
+            for needle in needles:
+                self.assertIn(needle, reply, (text, reply))
+
+    def test_health_queries_never_trigger_refresh(self):
+        ctx = self._ctx()
+        for text in ("测一下心率", "心率怎么样", "我心率多少", "我身体怎么样"):
+            reply, action = parse_fast_command(text, ctx)
+            self.assertIsNone(action, text)
+        for text in ("读一下健康数据", "刷新一下健康数据", "更新一下健康数据",
+                     "重新测一下心率", "刷新心率"):
+            self.assertEqual(act(text, ctx), {"action": "health_refresh"}, text)
+
+    def test_sleep_minutes_formatting(self):
+        for minutes, expected in (
+            (450, "7 小时 30 分钟"), (480, "8 小时"), (60, "1 小时"), (45, "45 分钟"),
+        ):
+            reply, action = parse_fast_command(
+                "我昨晚睡了多久", self._ctx(health=self._health(sleep_minutes=minutes)))
+            self.assertIsNone(action)
+            self.assertIn(expected, reply)
+
+    def test_health_missing_permission_and_stale_data(self):
+        denied_h = self._health(
+            available=False,
+            permission={"health_connect": False, "body_sensors": False,
+                        "activity_recognition": False})
+        for text in ("我心率多少", "我身体怎么样", "我昨晚睡了多久", "我血氧多少",
+                     "我今天走了多少步"):
+            reply, action = parse_fast_command(text, self._ctx(health=denied_h))
+            self.assertIsNone(action, text)
+            self.assertIn("还没拿到", reply, text)
+            self.assertIn("开启健康监测", reply, text)
+            self.assertNotIn("72", reply, text)
+        # Permission dict all false while available is still true.
+        all_false = self._health(permission={"health_connect": False, "body_sensors": False,
+                                             "activity_recognition": False})
+        reply, action = parse_fast_command("我身体怎么样", self._ctx(health=all_false))
+        self.assertIsNone(action)
+        self.assertIn("还没拿到", reply)
+        # No health object at all (older watch build).
+        reply, action = parse_fast_command("我血氧多少", {"battery": 77})
+        self.assertIsNone(action)
+        self.assertIn("还没拿到", reply)
+        # Authorized but individual fields are null -> never fabricate numbers.
+        empty_h = self._health(heart_rate=None, steps=None, sleep_minutes=None, spo2=None,
+                               hrv_ms=None, respiratory_rate=None, calories_kcal=None,
+                               distance_m=None)
+        missing_cases = (
+            ("我心率多少", "还没读到心率"),
+            ("我今天走了多少步", "还没读到今天的步数"),
+            ("我昨晚睡了多久", "还没记录昨晚的睡眠"),
+            ("我血氧多少", "还没读到血氧"),
+            ("HRV多少", "还没读到心率变异性"),
+            ("呼吸频率多少", "还没读到呼吸频率"),
+            ("我今天消耗了多少卡路里", "还没读到今天的消耗"),
+            ("我今天走了多远", "还没读到今天的距离"),
+        )
+        for text, needle in missing_cases:
+            reply, action = parse_fast_command(text, self._ctx(health=empty_h))
+            self.assertIsNone(action, text)
+            self.assertIn(needle, reply, (text, reply))
+            self.assertNotIn("72", reply, text)
+        # Missing body-sensor permission names that permission instead of inventing data.
+        no_sensor = self._health(
+            heart_rate=None,
+            permission={"health_connect": True, "body_sensors": False,
+                        "activity_recognition": True})
+        reply, action = parse_fast_command("我心率多少", self._ctx(health=no_sensor))
+        self.assertIsNone(action)
+        self.assertIn("心率数据权限", reply)
+        # Stale data (> 2h) carries an explicit warning; fresh data does not.
+        stale = self._health(updated_at=int(time.time() * 1000) - 3 * 3600 * 1000 - 60000)
+        reply, action = parse_fast_command("我心率多少", self._ctx(health=stale))
+        self.assertIsNone(action)
+        self.assertIn("3 小时前", reply)
+        self.assertIn("可能不是最新", reply)
+        fresh = self._health(updated_at=int(time.time() * 1000) - 3600 * 1000)
+        reply, action = parse_fast_command("我心率多少", self._ctx(health=fresh))
+        self.assertIsNone(action)
+        self.assertNotIn("可能不是最新", reply)
+
+    def test_health_abnormal_values_are_gentle_not_diagnostic(self):
+        high = self._ctx(health=self._health(heart_rate=150, spo2=91))
+        reply, action = parse_fast_command("我身体怎么样", high)
+        self.assertIsNone(action)
+        for phrase in ("150", "偏高", "偏低", "休息", "复测", "就医"):
+            self.assertIn(phrase, reply, phrase)
+        self.assertNotIn("确诊", reply)
+        self.assertNotIn("正常", reply)
+        reply, action = parse_fast_command("我心率多少", high)
+        self.assertIsNone(action)
+        self.assertIn("偏高", reply)
+        self.assertIn("就医", reply)
+        low_ctx = self._ctx(health=self._health(heart_rate=42))
+        reply, action = parse_fast_command("我身体怎么样", low_ctx)
+        self.assertIn("偏低", reply)
+        self.assertIsNone(action)
+
+    def test_device_info_queries(self):
+        ctx = self._ctx()
+        cases = {
+            "手表电池怎么样": ("77%", "没在充电", "32.5 摄氏度"),
+            "手表温度": ("32.5 摄氏度",),
+            "存储空间": ("12.5 GB", "32 GB"),
+            "手表用了多久": ("12 小时",),
+            "型号": ("SM-R960",),
+            "手表型号": ("SM-R960",),
+            "系统版本": ("Android 14", "One UI 6.1"),
+            "下一个闹钟": ("07:30",),
+            "屏幕亮着吗": ("关着",),
+        }
+        for text, needles in cases.items():
+            reply, action = parse_fast_command(text, ctx)
+            self.assertIsNone(action, text)
+            for needle in needles:
+                self.assertIn(needle, reply, (text, reply))
+        reply, action = parse_fast_command("手表电池怎么样", self._ctx(charging=True))
+        self.assertIsNone(action)
+        self.assertIn("正在充电", reply)
+        no_alarm = self._ctx()
+        no_alarm["device_info"]["next_alarm"] = None
+        reply, action = parse_fast_command("下一个闹钟", no_alarm)
+        self.assertIn("没有下一个闹钟", reply)
+        busy = self._ctx()
+        busy["device_info"] = {}
+        for text in ("手表温度", "存储空间", "手表用了多久", "型号", "系统版本", "下一个闹钟"):
+            reply, action = parse_fast_command(text, busy)
+            self.assertIsNone(action, text)
+            self.assertIn("还没", reply, text)
+        reply, action = parse_fast_command("手表电池怎么样", self._ctx(battery=None))
+        self.assertIsNone(action)
+        self.assertIn("还没拿到电量", reply)
+
+    def test_health_monitor_and_refresh_commands(self):
+        ctx = self._ctx()
+        for text in ("开启健康监测", "打开健康提醒", "开启健康守护", "关注我的健康",
+                     "开启健康看护", "实时关注我的健康"):
+            self.assertEqual(act(text, ctx), {"action": "health_monitor_on"}, text)
+        for text in ("关闭健康监测", "关掉健康提醒", "别提醒我健康", "关闭健康守护"):
+            self.assertEqual(act(text, ctx), {"action": "health_monitor_off"}, text)
+        for text in ("读一下健康数据", "刷新一下健康数据", "更新一下健康数据",
+                     "重新测一下心率"):
+            self.assertEqual(act(text, ctx), {"action": "health_refresh"}, text)
+        denied = self._ctx(health={"available": False, "permission": {}})
+        reply, action = parse_fast_command("开启健康监测", denied)
+        self.assertEqual(action, {"action": "health_monitor_on"})
+        self.assertIn("授权", reply)
+
+    def test_health_rule_set_fast_path(self):
+        ctx = self._ctx()
+        cases = {
+            "心率超过120就提醒我": {"action": "health_rule_set", "rule": "hr_high", "value": 120},
+            "心率高于 120 时提醒我": {"action": "health_rule_set", "rule": "hr_high", "value": 120},
+            "心率大于130提醒我": {"action": "health_rule_set", "rule": "hr_high", "value": 130},
+            "心率低于50提醒我": {"action": "health_rule_set", "rule": "hr_low", "value": 50},
+            "心率小于 45 时提醒我": {"action": "health_rule_set", "rule": "hr_low", "value": 45},
+            "电量低于20%提醒我": {"action": "health_rule_set", "rule": "battery_low", "value": 20},
+            "电池低于 15% 时提醒我": {"action": "health_rule_set", "rule": "battery_low", "value": 15},
+            "剩20%电提醒我": {"action": "health_rule_set", "rule": "battery_low", "value": 20},
+            "坐太久提醒我活动": {"action": "health_rule_set", "rule": "sedentary", "value": 60},
+            "久坐提醒我活动": {"action": "health_rule_set", "rule": "sedentary", "value": 60},
+            "1小时没动提醒我活动": {"action": "health_rule_set", "rule": "sedentary", "value": 60},
+            "60分钟没动提醒我活动": {"action": "health_rule_set", "rule": "sedentary", "value": 60},
+            "1.5小时没动提醒我活动": {"action": "health_rule_set", "rule": "sedentary", "value": 90},
+            "每天走8000步": {"action": "health_rule_set", "rule": "step_goal", "value": 8000},
+            "步数目标8000步": {"action": "health_rule_set", "rule": "step_goal", "value": 8000},
+        }
+        for text, expected in cases.items():
+            self.assertEqual(act(text, ctx), expected, text)
+        # Without an explicit duration the current sedentary rule value is kept.
+        custom = self._ctx(health=self._health(
+            rules={"hr_high": 120, "hr_low": 50, "battery_low": 20,
+                   "sedentary_minutes": 45, "step_goal": 8000}))
+        self.assertEqual(act("久坐提醒我活动", custom),
+                         {"action": "health_rule_set", "rule": "sedentary", "value": 45})
+        # Out-of-range values are refused with a spoken range hint, no action queued.
+        invalid = (
+            ("心率超过300就提醒我", ("60", "220")),
+            ("心率低于20提醒我", ("30", "100")),
+            ("电量低于80%提醒我", ("5", "50")),
+            ("久坐5分钟提醒我活动", ("15", "480")),
+            ("每天走100步", ("500", "50000")),
+            ("步数目标100000步", ("500", "50000")),
+        )
+        for text, tokens in invalid:
+            reply, action = parse_fast_command(text, ctx)
+            self.assertIsNone(action, text)
+            self.assertIsNotNone(reply, text)
+            for token in tokens:
+                self.assertIn(token, reply, (text, reply))
+
+    def test_reminder_set_fast_path(self):
+        ctx = self._ctx()
+        cases = {
+            "30分钟后提醒我喝水": {"action": "reminder_set", "text": "喝水",
+                                   "delay_sec": 1800, "repeat": "once"},
+            "1小时30分钟后提醒我起来活动": {"action": "reminder_set", "text": "起来活动",
+                                             "delay_sec": 5400, "repeat": "once"},
+            "晚上10点提醒我睡觉": {"action": "reminder_set", "text": "睡觉",
+                                   "target": "22:00", "repeat": "once"},
+            "晚上十点半提醒我吃药": {"action": "reminder_set", "text": "吃药",
+                                     "target": "22:30", "repeat": "once"},
+            "每天8:00提醒我喝水": {"action": "reminder_set", "text": "喝水",
+                                   "target": "08:00", "repeat": "daily"},
+            "每天晚上10点提醒我睡觉": {"action": "reminder_set", "text": "睡觉",
+                                       "target": "22:00", "repeat": "daily"},
+            "明天早上7点提醒我起床": {"action": "reminder_set", "text": "起床",
+                                     "target": "07:00", "repeat": "once"},
+        }
+        for text, expected in cases.items():
+            self.assertEqual(act(text, ctx), expected, text)
+        # No time given: the LLM must ask instead of inventing a default time.
+        self.assertIsNone(parse_fast_command("提醒我喝水", ctx))
+        self.assertIsNone(parse_fast_command("提醒我", ctx))
+
+    def test_reminder_list_from_context(self):
+        ctx = self._ctx()
+        for text in ("我有哪些提醒", "查看提醒", "提醒列表", "待办提醒", "看看我的提醒"):
+            reply, action = parse_fast_command(text, ctx)
+            self.assertIsNone(action, text)
+            for needle in ("喝水", "22:00", "每天", "吃药", "一次", "08:00"):
+                self.assertIn(needle, reply, (text, needle))
+        empty = self._ctx(reminders=[])
+        reply, action = parse_fast_command("我有哪些提醒", empty)
+        self.assertIsNone(action)
+        self.assertIn("还没有提醒", reply)
+        many = self._ctx(reminders=[
+            {"id": "r%d" % i, "text": "提醒%d" % i, "target": "08:%02d" % i,
+             "repeat": "once", "at_ms": 0} for i in range(7)
+        ])
+        reply, action = parse_fast_command("我有哪些提醒", many)
+        self.assertIsNone(action)
+        self.assertIn("7 个", reply)
+        self.assertIn("前 5 个", reply)
+        self.assertIn("提醒4", reply)
+        self.assertNotIn("提醒5", reply)
+
+    def test_reminder_cancel_fast_path(self):
+        ctx = self._ctx()
+        cases = {
+            "取消提醒 喝水": {"action": "reminder_cancel", "target": "r1"},
+            "删除提醒 吃药": {"action": "reminder_cancel", "target": "r2"},
+            "取消喝水提醒": {"action": "reminder_cancel", "target": "r1"},
+            "取消喝水的提醒": {"action": "reminder_cancel", "target": "r1"},
+            "取消提醒 r2": {"action": "reminder_cancel", "target": "r2"},
+            "取消所有提醒": {"action": "reminder_cancel", "target": "all"},
+            "删除全部提醒": {"action": "reminder_cancel", "target": "all"},
+            "取消提醒": {"action": "reminder_cancel", "target": "all"},
+            "把所有提醒取消": {"action": "reminder_cancel", "target": "all"},
+        }
+        for text, expected in cases.items():
+            self.assertEqual(act(text, ctx), expected, text)
+        no_match = self._ctx(reminders=[])
+        self.assertEqual(act("取消提醒 喝水", no_match),
+                         {"action": "reminder_cancel", "target": "喝水"})
+        self.assertEqual(act("取消所有提醒", no_match),
+                         {"action": "reminder_cancel", "target": "all"})
+        ambiguous = self._ctx(reminders=[
+            {"id": "a", "text": "喝水", "target": "08:00", "repeat": "once", "at_ms": 0},
+            {"id": "b", "text": "喝水吃药", "target": "09:00", "repeat": "once", "at_ms": 0},
+        ])
+        reply, action = parse_fast_command("取消提醒 喝水", ambiguous)
+        self.assertIsNone(action)
+        self.assertIn("2 个提醒", reply)
+
+    def test_new_fast_path_keeps_existing_commands(self):
+        ctx = self._ctx()
+        self.assertEqual(act("打开健康", ctx), {"action": "open_app", "target": "三星健康"})
+        self.assertEqual(act("打开三星健康", ctx), {"action": "open_app", "target": "三星健康"})
+        self.assertEqual(act("打开健康监测", ctx), {"action": "open_app", "target": "健康监测"})
+        self.assertEqual(act("打开设置里的声音", ctx),
+                         {"action": "open_system_settings", "target": "sound"})
+        self.assertEqual(act("打开设置", ctx), {"action": "navigate", "target": "settings"})
+        self.assertEqual(act("定个7点半的闹钟", ctx),
+                         {"action": "alarm_set", "target": "07:30"})
+        self.assertEqual(act("设置下午8点15的闹钟", ctx),
+                         {"action": "alarm_set", "target": "20:15"})
+        self.assertEqual(act("定个10分钟计时器", ctx),
+                         {"action": "timer_set", "target": "600"})
+        self.assertEqual(act("打开闹钟", ctx), {"action": "alarm_show"})
+        self.assertEqual(act("系统音量调到30", ctx),
+                         {"action": "volume_set", "target": "30", "stream": "system"})
+
+    def test_validate_health_rule_set(self):
+        ranges = {"hr_high": (60, 220), "hr_low": (30, 100), "battery_low": (5, 50),
+                  "sedentary": (15, 480), "step_goal": (500, 50000)}
+        for rule, (lo, hi) in ranges.items():
+            for value in (lo, hi):
+                ok, err = validate_watch_action(
+                    {"action": "health_rule_set", "rule": rule, "value": value}, "")
+                self.assertEqual(ok, {"action": "health_rule_set", "rule": rule,
+                                      "value": value}, (rule, value))
+                self.assertIsNone(err, (rule, value))
+            for value in (lo - 1, hi + 1):
+                ok, err = validate_watch_action(
+                    {"action": "health_rule_set", "rule": rule, "value": value}, "")
+                self.assertIsNone(ok, (rule, value))
+                self.assertTrue(err, (rule, value))
+        bad_actions = (
+            {"action": "health_rule_set", "rule": "hr_high", "value": 300},
+            {"action": "health_rule_set", "rule": "nope", "value": 100},
+            {"action": "health_rule_set", "rule": "hr_high"},
+            {"action": "health_rule_set", "value": 100},
+            {"action": "health_rule_set", "rule": "hr_high", "value": "120.5"},
+            {"action": "health_rule_set", "rule": "hr_high", "value": True},
+        )
+        for bad in bad_actions:
+            ok, err = validate_watch_action(dict(bad), "")
+            self.assertIsNone(ok, bad)
+            self.assertTrue(err, bad)
+        ok, _ = validate_watch_action(
+            {"action": "health_rule_set", "rule": "HR_HIGH", "value": "120"}, "")
+        self.assertEqual(ok, {"action": "health_rule_set", "rule": "hr_high", "value": 120})
+
+    def test_validate_reminder_set(self):
+        ok, _ = validate_watch_action(
+            {"action": "reminder_set", "text": "喝水", "delay_sec": 1800}, "")
+        self.assertEqual(ok, {"action": "reminder_set", "text": "喝水",
+                              "delay_sec": 1800, "repeat": "once"})
+        ok, _ = validate_watch_action(
+            {"action": "reminder_set", "text": "喝水", "target": "7:30",
+             "repeat": "daily"}, "")
+        self.assertEqual(ok, {"action": "reminder_set", "text": "喝水",
+                              "target": "07:30", "repeat": "daily"})
+        ok, _ = validate_watch_action(
+            {"action": "reminder_set", "text": "喝水", "delay_sec": "60"}, "")
+        self.assertEqual(ok["delay_sec"], 60)
+        bad_actions = (
+            {"action": "reminder_set", "target": "22:00"},
+            {"action": "reminder_set", "text": "   ", "target": "22:00"},
+            {"action": "reminder_set", "text": "喝" * 81, "target": "22:00"},
+            {"action": "reminder_set", "text": "喝水"},
+            {"action": "reminder_set", "text": "喝水", "target": "22:00", "delay_sec": 1800},
+            {"action": "reminder_set", "text": "喝水", "delay_sec": 59},
+            {"action": "reminder_set", "text": "喝水", "delay_sec": 86401},
+            {"action": "reminder_set", "text": "喝水", "delay_sec": 1800, "repeat": "daily"},
+            {"action": "reminder_set", "text": "喝水", "target": "24:00"},
+            {"action": "reminder_set", "text": "喝水", "target": "22:60"},
+            {"action": "reminder_set", "text": "喝水", "target": "今晚十点"},
+            {"action": "reminder_set", "text": "喝水", "target": "22:00", "repeat": "weekly"},
+        )
+        for bad in bad_actions:
+            ok, err = validate_watch_action(dict(bad), "")
+            self.assertIsNone(ok, bad)
+            self.assertTrue(err, bad)
+
+    def test_validate_reminder_cancel(self):
+        for target in ("all", "全部", "所有", "ALL"):
+            ok, _ = validate_watch_action(
+                {"action": "reminder_cancel", "target": target}, "")
+            self.assertEqual(ok, {"action": "reminder_cancel", "target": "all"})
+        ok, _ = validate_watch_action({"action": "reminder_cancel", "target": "喝水"}, "")
+        self.assertEqual(ok, {"action": "reminder_cancel", "target": "喝水"})
+        ok, _ = validate_watch_action({"action": "reminder_cancel", "text": "喝水"}, "")
+        self.assertEqual(ok, {"action": "reminder_cancel", "target": "喝水"})
+        ok, err = validate_watch_action({"action": "reminder_cancel"}, "")
+        self.assertIsNone(ok)
+        self.assertIn("all", err)
+        ok, _ = validate_watch_action({"action": "reminder_cancel", "target": "喝" * 81}, "")
+        self.assertIsNone(ok)
+
+    def test_validate_health_control_actions(self):
+        for name in ("health_refresh", "health_monitor_on", "health_monitor_off"):
+            ok, err = validate_watch_action({"action": name}, "")
+            self.assertEqual(ok, {"action": name})
+            self.assertIsNone(err)
+
+    def test_agent_passes_health_and_reminder_fields(self):
+        agent = VoiceAgent(api_key="bogus")
+        schemas = {s["function"]["name"]: s["function"] for s in agent._tool_schemas()}
+        props = schemas["watch_action"]["parameters"]["properties"]
+        for key in ("rule", "value", "delay_sec", "repeat"):
+            self.assertIn(key, props)
+        self.assertEqual(props["rule"]["enum"],
+                         ["hr_high", "hr_low", "battery_low", "sedentary", "step_goal"])
+        self.assertEqual(props["repeat"]["enum"], ["once", "daily"])
+        agent._turn_context = self._ctx()
+        agent._current_text = "心率超过120就提醒我"
+        res = agent._run_tool("watch_action",
+                              {"action": "health_rule_set", "rule": "hr_high", "value": 120})
+        self.assertIn("已记录", res)
+        self.assertEqual(agent._pending_action,
+                         {"action": "health_rule_set", "rule": "hr_high", "value": 120})
+        agent._pending_action = None
+        agent._current_text = "30分钟后提醒我喝水"
+        res = agent._run_tool("watch_action",
+                              {"action": "reminder_set", "text": "喝水",
+                               "delay_sec": 1800, "repeat": "once"})
+        self.assertIn("已记录", res)
+        self.assertEqual(agent._pending_action,
+                         {"action": "reminder_set", "text": "喝水",
+                          "delay_sec": 1800, "repeat": "once"})
+        agent._pending_action = None
+        agent._current_text = "取消所有提醒"
+        res = agent._run_tool("watch_action", {"action": "reminder_cancel", "target": "全部"})
+        self.assertIn("已记录", res)
+        self.assertEqual(agent._pending_action,
+                         {"action": "reminder_cancel", "target": "all"})
+        agent._pending_action = None
+        agent._current_text = "心率超过300就提醒我"
+        res = agent._run_tool("watch_action",
+                              {"action": "health_rule_set", "rule": "hr_high", "value": 300})
+        self.assertIn("不能执行", res)
+        self.assertIsNone(agent._pending_action)
+
+    def test_agent_fast_health_and_reminder_actions(self):
+        agent = VoiceAgent(api_key="bogus-key")
+        ans, follow, action = agent.reply_with_action("我心率多少", "", self._ctx())
+        self.assertIn("72", ans)
+        self.assertIsNone(action)
+        self.assertFalse(follow)
+        ans, follow, action = agent.reply_with_action("30分钟后提醒我喝水", "", self._ctx())
+        self.assertEqual(action, {"action": "reminder_set", "text": "喝水",
+                                  "delay_sec": 1800, "repeat": "once"})
+        self.assertFalse(follow)
+        ans, follow, action = agent.reply_with_action("开启健康监测", "", self._ctx())
+        self.assertEqual(action, {"action": "health_monitor_on"})
+        self.assertFalse(follow)

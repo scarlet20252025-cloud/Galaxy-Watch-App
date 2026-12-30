@@ -503,6 +503,11 @@ fun AgentApp() {
                 .put("models", modelArr)
             if (pixelWeather != null) ctx.put("pixel_weather", pixelWeather)
             runCatching { ctx.put("audio_volume", AudioSettings.snapshot(context)) }
+            runCatching {
+                ctx.put("health", com.scarlet.watchagent.health.HealthManager.snapshot(context))
+                ctx.put("device_info", com.scarlet.watchagent.health.HealthManager.deviceInfo(context))
+                ctx.put("reminders", com.scarlet.watchagent.health.ReminderManager.listSorted(context))
+            }
             Log.i("WatchAgent", "voice context pixel_weather: ${pixelWeather?.toString() ?: "none"}")
             Log.i("WatchAgent", "voice context sessions=${listed.length()} current=${currentSessionId.take(12)} current_msgs=${currentMsgs.length()} directory=${directory.size}")
             ctx

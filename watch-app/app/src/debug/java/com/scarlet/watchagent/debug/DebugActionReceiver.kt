@@ -23,6 +23,10 @@ class DebugActionReceiver : BroadcastReceiver() {
         intent.getStringExtra("target")?.let { payload.put("target", it) }
         intent.getStringExtra("stream")?.let { payload.put("stream", it) }
         intent.getStringExtra("text")?.let { payload.put("text", it) }
+        intent.getStringExtra("rule")?.let { payload.put("rule", it) }
+        if (intent.hasExtra("value")) payload.put("value", intent.getIntExtra("value", 0))
+        if (intent.hasExtra("delay_sec")) payload.put("delay_sec", intent.getLongExtra("delay_sec", 0L))
+        intent.getStringExtra("repeat")?.let { payload.put("repeat", it) }
         Log.i("DebugAction", "dispatch $payload")
         if (action == "voice_ui_action") {
             val raw = intent.getStringExtra("json")?.trim().orEmpty()

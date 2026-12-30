@@ -13,6 +13,8 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import com.scarlet.watchagent.device.AudioSettings
+import com.scarlet.watchagent.health.HealthManager
+import com.scarlet.watchagent.health.ReminderManager
 import com.scarlet.watchagent.network.AgentRuntime
 import com.scarlet.watchagent.weather.PixelWeather
 import java.io.ByteArrayOutputStream
@@ -591,6 +593,14 @@ class VoiceController(
             val audio = AudioSettings.snapshot(app)
             ctx.put("audio_volume", audio)
             Log.i(TAG, "voice context audio_volume: $audio")
+        }
+        runCatching {
+            HealthManager.refreshAsync(app)
+            val health = HealthManager.snapshot(app)
+            ctx.put("health", health)
+            ctx.put("device_info", HealthManager.deviceInfo(app))
+            ctx.put("reminders", ReminderManager.listSorted(app))
+            Log.i(TAG, "voice context health: $health")
         }
     }
 

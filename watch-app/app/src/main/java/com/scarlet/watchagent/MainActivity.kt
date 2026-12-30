@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
             VoiceRuntime.ensureStarted(applicationContext)
         } catch (_: Exception) {
         }
+        runCatching { com.scarlet.watchagent.health.HealthManager.ensureMonitoring(applicationContext) }
         setContent { AgentApp() }
         handleStartVoice(intent)
         handleOpenTarget(intent)
@@ -100,6 +101,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        runCatching { com.scarlet.watchagent.health.HealthManager.ensureMonitoring(applicationContext) }
         // Coming back to the foreground is a reliable moment to retry a dropped link.
         try {
             AgentRuntime.ensureStarted(applicationContext)

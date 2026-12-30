@@ -170,3 +170,4 @@
 | [docs/106-watchagent-search-and-phone-tones.md](docs/106-watchagent-search-and-phone-tones.md) | 搜索加入 360 源、多源合并/去重/相关性排序与更积极作答；电话模式接通/挂断提示音；告别语音播完后延迟挂断 phone_hangup |
 - [docs/107-voice-hangup-audio-text-consistency.md](docs/107-voice-hangup-audio-text-consistency.md)
 - [docs/108-watchagent-persistent-memory.md](docs/108-watchagent-persistent-memory.md)
+- [docs/109-watchagent-health-and-proactive-alerts.md](docs/109-watchagent-health-and-proactive-alerts.md)
