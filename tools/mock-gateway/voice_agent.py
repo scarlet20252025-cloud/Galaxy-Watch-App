@@ -192,6 +192,7 @@ class VoiceAgent:
         self._pending_confirmation = None
         self._awaiting_prompt = False
         self._pending_session_send = None
+        self._pending_work = None
         self._turn_context = {}
         self._turn_search_urls = set()
         self._current_text = ""
@@ -929,6 +930,7 @@ class VoiceAgent:
         self._pending_confirmation = None
         self._awaiting_prompt = False
         self._pending_session_send = None
+        self._pending_work = None
         self._turn_search_urls = set()
 
     def reply(self, transcript: str, session_id: str = "") -> str:
@@ -1419,6 +1421,191 @@ class VoiceAgent:
             return "这个我还没记住呢，可以告诉我呀。"
         return None
 
+    @staticmethod
+    def _work_task_context(ctx) -> dict | None:
+        """Session target for a work task, even on phone_call/home (no screen check)."""
+        if not isinstance(ctx, dict):
+            return None
+        cur = ctx.get("current_session") if isinstance(ctx.get("current_session"), dict) else {}
+        sid = str(ctx.get("session_id") or cur.get("id") or "").strip()
+        if not sid:
+            return None
+        return {
+            "session_id": sid,
+            "title": str(cur.get("title") or ctx.get("session_title") or "").strip(),
+            "workspace": str(cur.get("workspace") or ctx.get("workspace") or "").strip(),
+        }
+
+    _WORK_GOAL_HINT = re.compile(
+        r"进度|进展|完成|未完成|改进|优化|建议|风险|隐患|问题|架构|代码|实现|方案|功能|测试|"
+        r"文档|计划|下一步|总结|评估|检查|梳理|质量|性能|安全|体验|设计|布局|审查|哪些|有什么"
+    )
+
+    @classmethod
+    def _work_goal_explicit(cls, text: str) -> bool:
+        return cls._WORK_GOAL_HINT.search(text or "") is not None
+
+    @staticmethod
+    def _work_goal_summary(text: str) -> str:
+        t = text or ""
+        if re.search(r"进度|进展|完成|未完成", t):
+            return "工作进度、已完成和未完成的部分以及下一步建议"
+        if re.search(r"改进|优化|建议", t):
+            return "还能做的改进和下一步建议"
+        if re.search(r"风险|隐患|问题", t):
+            return "潜在的风险和问题"
+        if re.search(r"架构|代码|实现|方案|功能|测试|质量|性能|安全|体验|设计|布局|审查", t):
+            return "技术方案、实现情况和可改进的地方"
+        return "整体情况、值得改进的地方和下一步建议"
+
+    @staticmethod
+    def _work_confirm_question(pw: dict, prefix: str = "") -> str:
+        conv = pw.get("conv") or {}
+        title = str(conv.get("title") or "当前会话").strip() or "当前会话"
+        goal = str(pw.get("goal") or "整体情况和改进建议")
+        return ("%s我理解你是想让我自己去分析《%s》的%s，分析完再汇报给你，对吗？"
+                "如果方向不对，直接告诉我重点看什么；没问题就说“确认”，我就开始。" % (prefix, title, goal))
+
+    @staticmethod
+    def _is_work_affirm(text: str) -> bool:
+        tn = normalize(text)
+        if not tn:
+            return False
+        if re.search(r"不|别|取消|算了|先不|没想好|等一下|等等|不对|不是", tn):
+            return False
+        return re.search(r"确认|确定|没错|对的|是的|开始吧|可以|好的|好呀|嗯|行|按你的判断|按你判断|你决定|都可以|没问题|就这么", tn) is not None
+
+    def _work_task_or_confirm(self, text: str, conv: dict, phone_mode: bool):
+        req = self._work_task_request(text, conv)
+        if req is None:
+            return None
+        if not self._work_goal_explicit(text):
+            pw = {"conv": conv, "raw": text, "goal": self._work_goal_summary(text)}
+            self._pending_work = pw
+            q = self._work_confirm_question(pw)
+            self.history.append({"role": "user", "content": text})
+            self.history.append({"role": "assistant", "content": q})
+            self._trim_history()
+            self.log("VoiceAgent work-task confirm asked (vague): session=%s" % conv["session_id"][:12])
+            return q, True, None
+        return self._delegate_work(text, text, phone_mode)
+
+    def _delegate_work(self, raw: str, latest: str, phone_mode: bool):
+        conv = self._work_task_context(self._turn_context)
+        if conv is None:
+            return "当前没有打开的会话，我不确定要分析哪一个；先打开一个会话好吗？", True, None
+        req = self._work_task_request(raw, conv) or self._work_task_request(latest, conv)
+        if req is None:
+            return "我还没抓准要分析的内容，能再具体和我说一句吗？", True, None
+        answer, action = req
+        answer, follow, action = self._finalize_action(answer, action, latest or raw, bool(phone_mode))
+        self.history.append({"role": "user", "content": latest or raw})
+        self.history.append({"role": "assistant", "content": answer})
+        self._trim_history()
+        self._pending_work = None
+        self.log("VoiceAgent work-task delegated: session=%s action=%s" % (
+            conv["session_id"][:12], bool(action)))
+        return answer, follow, action
+
+    @classmethod
+    def _looks_like_work_request(cls, text: str) -> bool:
+        t = (text or "").strip()
+        if not t or len(t) > 120:
+            return False
+        if re.match(r"^(?:跟|对|向|和|告诉|通知)(?:它|他|她|ta)(?:说|讲|发送|发消息|告诉|通知)", t, re.I):
+            return False
+        if re.search(r"打开|新建|新建一个|切到|切换到|挂断|清空对话", t):
+            return False
+        if re.search(r"说了什么|聊了什么|讲了什么|说了啥|聊了啥|什么内容|哪些内容|聊天记录|消息记录|最近.{0,4}消息|上下文|看看.{0,12}(?:消息|内容|记录|聊天)|检查.{0,12}(?:消息|内容|记录|聊天)", t):
+            return False
+        addressed = re.search(r"(?:^|[，,。 ])(?:小腕|你|请你|你去|你帮我|你给我|帮我|帮忙|麻烦你|我想让你|能不能|可以帮)", t) is not None
+        verb = re.search(r"了解|分析|研究|评估|思考|梳理|调研|总结|看看|看一下|查一下|检查|规划|改进|优化", t) is not None
+        obj = re.search(r"项目|代码|仓库|工程|方案|工作|会话|进度|改进|优化|实现|功能|架构", t) is not None
+        return addressed and verb and obj
+
+    @staticmethod
+    def _is_progress_question(text: str) -> bool:
+        t = re.sub(r"\s+", "", normalize(text))
+        if not t or len(t) > 36:
+            return False
+        if re.search(r"打开|新建|取消|停止|删除|发消息|发给|告诉它|记住|忘掉|挂断|拨打", t):
+            return False
+        # Imperative work requests ("你去研究一下…进度怎么样") are delegated to
+        # DSH with follow=true, not answered as status questions.
+        if re.search(
+            r"你去|你自己|你就自己|我让你|让你|帮我|帮忙|建议|优化|改进|发给|发送|告诉它|"
+            r"分析一下|研究一下|了解一下|看一下|处理一下|总结一下|调研一下|去分析|去研究|去了解", t):
+            return False
+        return re.search(
+            r"进度|进展|看完了|做完了|分析完了|研究完了|看好了|还在看|还在分析|还在研究|"
+            r"到哪了|到哪一步|做到哪|什么情况|完成了吗|好了没|好了吗|怎么样了", t) is not None
+
+    def _progress_reply(self, text: str) -> str | None:
+        """Deterministic status answer for an ongoing/completed work task, using live context."""
+        ctx = self._turn_context or {}
+        vt = ctx.get("voice_task") if isinstance(ctx.get("voice_task"), dict) else {}
+        cur = ctx.get("current_session") if isinstance(ctx.get("current_session"), dict) else {}
+        sessions = ctx.get("sessions") if isinstance(ctx.get("sessions"), list) else []
+        sid = str(vt.get("session_id") or cur.get("id") or ctx.get("session_id") or "").strip()
+        s = next((x for x in sessions if isinstance(x, dict) and str(x.get("id") or "") == sid), None) or {}
+        title = str(cur.get("title") or vt.get("title") or s.get("title") or "").strip() or "这个会话"
+        if not sid and not vt.get("active"):
+            return "现在没有正在分析的任务呀。"
+        state = str((s.get("state") if s.get("state") else cur.get("state")) or "").lower()
+        working = bool(s.get("working") or cur.get("working")) or state in ("working", "waiting_approval", "running")
+        if state == "waiting_approval":
+            working = True
+        activity = str(s.get("activity") or cur.get("activity") or "").strip()
+        steps = 0
+        try:
+            steps = int(s.get("steps_count") or cur.get("steps_count") or cur.get("steps") or 0)
+        except Exception:
+            steps = 0
+        task_active = bool(vt.get("active"))
+        if working:
+            elapsed = 0
+            try:
+                elapsed = max(0, int(vt.get("elapsed_seconds") or 0))
+            except Exception:
+                elapsed = 0
+            when = ""
+            if elapsed >= 60:
+                when = "已经分析 %d 分 %d 秒了" % (elapsed // 60, elapsed % 60)
+            elif task_active:
+                when = "刚开始看"
+            bits = [when] if when else []
+            if steps > 0:
+                bits.append("走到第 %d 步" % steps)
+            if activity:
+                bits.append("现在正在%s" % activity)
+            detail = "，".join(bits)
+            return ("还在分析《%s》呢%s，别急，分析完我马上告诉你呀。" %
+                    (title, ("，" + detail) if detail else ""))
+        # Not working: report imminent or summarize the latest assistant message.
+        if task_active:
+            return "《%s》已经分析完啦，我这就把结论汇报给你呀。" % title
+        msgs = cur.get("messages") if isinstance(cur.get("messages"), list) else []
+        latest = ""
+        for m in reversed(msgs):
+            if isinstance(m, dict) and str(m.get("role") or "") == "assistant":
+                t = str(m.get("text") or "").strip()
+                if t:
+                    latest = t
+                    break
+        if latest:
+            plain = re.sub(r"[*_#`>\[\]]+", "", latest).strip()
+            idx = plain.find("语音播报摘要")
+            if idx >= 0:
+                after = plain[idx:]
+                after = after[len("语音播报摘要"):].lstrip("：: ").strip()
+                if after:
+                    plain = after
+            plain = re.sub(r"\s+", " ", plain).strip()
+            if len(plain) > 110:
+                plain = plain[:110].rstrip() + "……"
+            return "《%s》已经看完啦，结论是：%s" % (title, plain)
+        return "《%s》现在没有在运行，我也还没看到新的分析结果呢。" % title
+
     def _work_task_request(self, text: str, conv: dict) -> tuple[str, dict] | None:
         """Detect a self-directed analysis/thinking request in a DSH conversation.
 
@@ -1432,9 +1619,13 @@ class VoiceAgent:
         t = (text or "").strip()
         if not t or conv is None:
             return None
+        if re.search(r"说了什么|聊了什么|讲了什么|说了啥|聊了啥|什么内容|哪些内容|聊天记录|消息记录|最近.{0,4}消息|上下文|看看.{0,12}(?:消息|内容|记录|聊天)|检查.{0,12}(?:消息|内容|记录|聊天)", t):
+            return False
         if re.match(r"^(?:给|向|朝|对|和).*(?:发(?:个|条|一个|一条)?消息|发送消息)", t):
             return None
-        if re.match(r"^(?:跟|对|向|和|告诉|通知)(?:它|他|她|ta)(?:说|讲|发送|发消息|告诉|通知)?[：:，,]", t, re.I):
+        if re.match(r"^(?:跟|对|向|和|告诉|通知)(?:它|他|她|ta)(?:说|讲|发送|发消息|告诉|通知|\s)", t, re.I):
+            return None
+        if re.search(r"^(?:不用|别|不要)(?:对它|对他|对她|跟它|跟他|跟她)(?:说|讲|发)", t) and not re.search(r"你自己|你自己去|你就自己|我让你|让你自己", t):
             return None
         has_verb = re.search(r"了解|分析|研究|评估|思考|梳理|调研|总结|看看|看一下|查一下|规划|改进|优化|建议", t) is not None
         if not has_verb:
@@ -1444,7 +1635,7 @@ class VoiceAgent:
             return None
         # Require a project/work/analysis object or explicit "分析/思考" intent, so
         # casual questions like "你觉得这个怎么样" are not turned into tasks.
-        if not re.search(r"项目|代码|仓库|工程|方案|架构|系统|功能|工作|会话|实现|这个|改进|优化|分析|思考|研究|总结|建议|问题", t):
+        if not re.search(r"项目|代码|仓库|工程|方案|架构|系统|功能|工作|会话|实现|这个|改进|优化|分析|思考|研究|总结|建议|问题|进度", t):
             return None
         sid = str(conv.get("session_id") or "").strip()
         if not sid:
@@ -1468,7 +1659,7 @@ class VoiceAgent:
         ) % (head, t)
         action = {"action": "prompt_current", "text": prompt, "follow": True, "work_task": True}
         label = ("《%s》" % title[:14] + ("…" if len(title) > 14 else "")) if title else "这个项目"
-        answer = "好呀，我这就去认真看看%s，分析好了再告诉你呀。" % label
+        answer = "好呀，我这就去认真看看%s，分析好了再告诉你呀；着急的话随时问我进度。" % label
         return answer, action
 
     def reply_with_action_stream(self, transcript: str, session_id: str = "", context: dict | None = None,
@@ -1548,14 +1739,61 @@ class VoiceAgent:
         if any(k in text for k in ("清空对话", "重新开始", "忘掉之前", "新话题", "清空记忆")):
             self.history = []
             self._awaiting_prompt = False
+            self._pending_work = None
             if self.memory is not None and "清空记忆" in text:
                 self.memory.clear_all()
             return "好呀，我们重新开始。", False, None
+        if self._pending_work is not None:
+            pw = self._pending_work
+            if self._is_cancel(text) or re.search(r"取消|算了|先不|不要|别弄|不做了|没想好", text):
+                self._pending_work = None
+                return "好呀，那先不开始。", False, None
+            parsed_now = parse_fast_command(text, self._turn_context)
+            is_other_cmd = (parsed_now is not None and parsed_now[1] is not None and
+                            parsed_now[1].get("action") not in ("prompt_current", "session_search"))
+            if is_other_cmd:
+                self._pending_work = None
+            else:
+                extra = (text or "").strip()
+                goal_hit = self._work_goal_explicit(extra) and len(normalize(extra)) > 8
+                if self._is_work_affirm(text):
+                    self._pending_work = None
+                    new_raw = pw["raw"] + ("\n补充要求：" + extra if goal_hit else "")
+                    return self._delegate_work(
+                        new_raw, extra if goal_hit else new_raw,
+                        bool((self._turn_context or {}).get("phone_mode")))
+                new_raw = pw["raw"] + "\n补充说明：" + extra
+                pw["raw"] = new_raw
+                pw["goal"] = self._work_goal_summary(new_raw)
+                self._pending_work = pw
+                q = self._work_confirm_question(pw, prefix="好的，我更新一下需求：")
+                self.history.append({"role": "user", "content": text})
+                self.history.append({"role": "assistant", "content": q})
+                self._trim_history()
+                self.log("VoiceAgent work-task confirm updated: session=%s" % (
+                    str((pw.get("conv") or {}).get("session_id") or "")[:12]))
+                return q, True, None
+        if self._is_progress_question(text):
+            prog = self._progress_reply(text)
+            if prog:
+                self.history.append({"role": "user", "content": text})
+                self.history.append({"role": "assistant", "content": prog})
+                self._trim_history()
+                self.log("VoiceAgent progress reply: %r" % prog[:120])
+                return prog, bool((self._turn_context or {}).get("phone_mode")), None
         if self._awaiting_prompt:
             self._awaiting_prompt = False
             tn = normalize(text)
             if tn in CANCEL_WORDS or tn in ("取消吧", "不用了", "算了", "不说了", "没事", "不用发了", "先不用"):
                 return "好呀，那先不发了。", False, None
+            # After opening a session, "你自己去研究一下它的工作进度" is a
+            # work-analysis request addressed to 小腕 (not a message body to send).
+            # Delegate it with follow=true instead of treating it as raw text.
+            w_conv = self._work_task_context(self._turn_context)
+            w_res = (self._work_task_or_confirm(text, w_conv, bool((self._turn_context or {}).get("phone_mode")))
+                     if w_conv is not None else None)
+            if w_res is not None:
+                return w_res
             # If the user clearly issued another watch command instead of the
             # mental "what to say" text, honour the command. Search/typing-like
             # utterances are still sent as the prompt text.
@@ -1597,19 +1835,22 @@ class VoiceAgent:
             self.history.append({"role": "assistant", "content": answer})
             self._trim_history()
             return answer, _follow, action
+        work_conv = self._work_task_context(self._turn_context)
+        if work_conv is not None:
+            w_res = self._work_task_or_confirm(text, work_conv, bool((self._turn_context or {}).get("phone_mode")))
+            if w_res is not None:
+                return w_res
+        elif self._looks_like_work_request(text):
+            # No current session to analyze: confirm which project/session first
+            # instead of guessing or forwarding the instruction somewhere random.
+            msg = ("你想让我分析哪一个项目或会话呀？我还没确定目标呢。"
+                   "先把那个会话打开，或者告诉我它的名字，我再和你确认清楚要分析什么。")
+            self.history.append({"role": "user", "content": text})
+            self.history.append({"role": "assistant", "content": msg})
+            self._trim_history()
+            return msg, True, None
         conv = self._conversation_session(self._turn_context)
         if conv is not None:
-            work = self._work_task_request(text, conv)
-            if work is not None:
-                w_answer, w_action = work
-                w_answer, w_follow, w_action = self._finalize_action(
-                    w_answer, w_action, text, bool((self._turn_context or {}).get("phone_mode")))
-                self.history.append({"role": "user", "content": text})
-                self.history.append({"role": "assistant", "content": w_answer})
-                self._trim_history()
-                self.log("VoiceAgent work-task delegated: session=%s action=%s" % (
-                    conv["session_id"][:12], bool(w_action)))
-                return w_answer, w_follow, w_action
             if self._session_message_needs_confirmation(text):
                 self._pending_session_send = {
                     "text": text,

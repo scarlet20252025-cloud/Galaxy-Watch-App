@@ -1111,6 +1111,129 @@ class SessionDirectoryPromptTests(unittest.TestCase):
         self.assertIn("会话-59", prompt)
         self.assertNotIn("会话-60", prompt)
 
+
+
+class WorkTaskConfirmAndProgressTests(unittest.TestCase):
+    """Vague work instructions ask for confirmation; work progress is queryable."""
+
+    CTX = {
+        "screen": "conversation", "session_id": "s1", "session_title": "Test Project",
+        "workspace": "demo",
+        "current_session": {"id": "s1", "title": "Test Project", "messages": []},
+        "sessions": [{"id": "s1", "title": "Test Project", "state": "idle"}],
+    }
+
+    def _agent(self):
+        from voice_agent import VoiceAgent
+        return VoiceAgent(api_key="", log=lambda *x: None)
+
+    def test_vague_work_request_confirms_before_delegating(self):
+        a = self._agent()
+        ans, follow, act = a.reply_with_action("帮我分析一下这个项目", context=self.CTX)
+        self.assertIsNone(act)
+        self.assertTrue(follow)
+        self.assertIn("我理解", ans)
+        self.assertIn("Test Project", ans)
+        self.assertIn("确认", ans)
+        self.assertIsNotNone(a._pending_work)
+        ans, follow, act = a.reply_with_action("确认", context=self.CTX)
+        self.assertIsNotNone(act)
+        self.assertEqual(act["action"], "prompt_current")
+        self.assertTrue(act.get("follow"))
+        self.assertTrue(act.get("work_task"))
+        self.assertIn("小腕转交的工作请求", act["text"])
+        self.assertIn("语音播报摘要", act["text"])
+        self.assertIsNone(a._pending_work)
+
+    def test_clarification_updates_and_reconfirms_until_confirmed(self):
+        a = self._agent()
+        a.reply_with_action("帮我分析一下这个项目", context=self.CTX)
+        ans, follow, act = a.reply_with_action("主要看工作进度", context=self.CTX)
+        self.assertIsNone(act)
+        self.assertTrue(follow)
+        self.assertIn("更新一下", ans)
+        self.assertIn("工作进度", ans)
+        self.assertIsNotNone(a._pending_work)
+        ans, follow, act = a.reply_with_action("确认", context=self.CTX)
+        self.assertIsNotNone(act)
+        self.assertTrue(act.get("follow"))
+        self.assertIn("主要看工作进度", act["text"])
+
+    def test_cancel_pending_work_does_not_send(self):
+        a = self._agent()
+        a.reply_with_action("帮我分析一下这个项目", context=self.CTX)
+        ans, follow, act = a.reply_with_action("算了先不弄了", context=self.CTX)
+        self.assertIsNone(act)
+        self.assertIn("先不开始", ans)
+        self.assertIsNone(a._pending_work)
+
+    def test_no_target_work_request_asks_which_project(self):
+        a = self._agent()
+        ctx = {"screen": "phone_call", "phone_mode": True}
+        ans, follow, act = a.reply_with_action("帮我分析一下这个项目", context=ctx)
+        self.assertIsNone(act)
+        self.assertTrue(follow)
+        self.assertIn("哪一个项目或会话", ans)
+
+    def test_awaiting_prompt_self_analysis_not_forwarded_as_raw_message(self):
+        a = self._agent()
+        a._awaiting_prompt = True
+        ctx = {
+            "screen": "phone_call", "phone_mode": True, "session_id": "s1",
+            "current_session": {"id": "s1", "title": "RCV变声器工具音源调研", "messages": []},
+            "sessions": [{"id": "s1", "title": "RCV变声器工具音源调研", "state": "idle"}],
+        }
+        ans, follow, act = a.reply_with_action(
+            "不用对他说什么， 你就自己去研究一下他目前工作进度怎么样。", context=ctx)
+        self.assertIsNotNone(act)
+        self.assertEqual(act["action"], "prompt_current")
+        self.assertTrue(act.get("follow"))
+        self.assertTrue(act.get("work_task"))
+        self.assertNotIn("发过去啦", ans)
+        self.assertIn("小腕转交的工作请求", act["text"])
+        self.assertIn("RCV变声器工具音源调研", act["text"])
+        self.assertNotIn("你自己去研究一下他目前的工作进度怎么样", act["text"].split("用户刚才对你说：")[1][:200])
+
+    def test_progress_query_working(self):
+        a = self._agent()
+        ctx = {
+            "screen": "phone_call", "phone_mode": True, "session_id": "s1",
+            "current_session": {"id": "s1", "title": "Test Project", "state": "working",
+                                "working": True, "activity": "正在执行 ops_bash",
+                                "steps_count": 4, "messages": []},
+            "sessions": [{"id": "s1", "title": "Test Project", "state": "working",
+                          "working": True, "activity": "正在执行 ops_bash", "steps_count": 4}],
+            "voice_task": {"active": True, "session_id": "s1", "title": "Test Project",
+                           "elapsed_seconds": 125},
+        }
+        ans, follow, act = a.reply_with_action("进度怎么样了", context=ctx)
+        self.assertIsNone(act)
+        self.assertTrue(follow)
+        self.assertIn("还在分析", ans)
+        self.assertIn("2 分 5 秒", ans)
+        self.assertIn("第 4 步", ans)
+        self.assertIn("ops_bash", ans)
+
+    def test_progress_query_completed_uses_summary(self):
+        a = self._agent()
+        ctx = {
+            "screen": "phone_call", "phone_mode": True, "session_id": "s1",
+            "current_session": {"id": "s1", "title": "Test Project", "state": "idle",
+                                "working": False,
+                                "messages": [{"role": "assistant",
+                                              "text": "分析完成。\n语音播报摘要：项目已完成大半，建议补测试。"}]},
+            "sessions": [{"id": "s1", "title": "Test Project", "state": "idle", "working": False}],
+        }
+        ans, follow, act = a.reply_with_action("分析完了吗", context=ctx)
+        self.assertIsNone(act)
+        self.assertIn("已经看完", ans)
+        self.assertIn("建议补测试", ans)
+
+    def test_progress_query_without_task(self):
+        a = self._agent()
+        ans, follow, act = a.reply_with_action("进度怎么样了", context={"screen": "home"})
+        self.assertIsNone(act)
+        self.assertIn("没有正在分析的任务", ans)
 
 if __name__ == "__main__":
     unittest.main()

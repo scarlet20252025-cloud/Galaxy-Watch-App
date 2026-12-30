@@ -74,6 +74,7 @@ fun PhoneCallScreen(
     state: VoiceUiState,
     muted: Boolean,
     proactive: Boolean,
+    taskProgress: String? = null,
     onToggleMute: () -> Unit,
     onToggleProactive: () -> Unit,
     onHangUp: () -> Unit,
@@ -166,6 +167,19 @@ fun PhoneCallScreen(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (!taskProgress.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "✦ $taskProgress",
+                    color = Color(0xFFFFE7A8),
+                    fontSize = 9.sp,
+                    lineHeight = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
             Spacer(Modifier.height(4.dp))
             CallCaptionCard(state = state, modifier = Modifier.fillMaxWidth().height(48.dp))
             Spacer(Modifier.weight(1f))

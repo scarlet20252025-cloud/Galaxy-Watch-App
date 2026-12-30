@@ -128,6 +128,7 @@ import com.scarlet.watchagent.voice.VoiceOrbView
 import com.scarlet.watchagent.voice.VoicePhase
 import com.scarlet.watchagent.voice.AnnouncementManager
 import com.scarlet.watchagent.voice.VoiceRuntime
+import com.scarlet.watchagent.voice.TaskProgressNotifier
 import com.scarlet.watchagent.voice.VoiceUiState
 import com.scarlet.watchagent.voice.WakeWordBus
 
@@ -161,6 +162,7 @@ private data class VoiceTaskFollow(
     val baselineIds: Set<String>,
     val startedAt: Long,
     val requestText: String,
+    val title: String = "",
 )
 
 private fun connectionColor(state: ConnectionState): Color = when (state) {
@@ -418,6 +420,8 @@ fun AgentApp() {
                         .put("state", s.state.name.lowercase())
                         .put("working", s.state == RunState.WORKING || s.state == RunState.WAITING_APPROVAL)
                         .put("preview", s.preview.take(140))
+                        .put("activity", s.activity)
+                        .put("steps_count", s.steps.size)
                         .put("updated_at", s.updatedAt)
                 )
             }
@@ -465,10 +469,15 @@ fun AgentApp() {
             }
             val currentEntry = directory.firstOrNull { it.id == currentSessionId }
             val curTitle = currentEntry?.title ?: ""
+            val curState = currentEntry?.state
             val currentSessionObj = JSONObject()
                 .put("id", currentSessionId)
                 .put("title", curTitle)
                 .put("workspace", currentEntry?.workspace ?: "")
+                .put("state", curState?.name?.lowercase() ?: "")
+                .put("working", curState == RunState.WORKING || curState == RunState.WAITING_APPROVAL)
+                .put("activity", currentEntry?.activity ?: "")
+                .put("steps_count", currentEntry?.steps?.size ?: 0)
             val currentMsgs = JSONArray()
             if (currentSessionId.isNotBlank()) {
                 store.messagesFor(currentSessionId).takeLast(8).forEach { m ->
@@ -511,6 +520,18 @@ fun AgentApp() {
                 .put("sessions", listed)
                 .put("current_session", currentSessionObj)
                 .put("models", modelArr)
+            val taskNow = pendingVoiceTask
+            if (taskNow != null) {
+                val ts = sessions.firstOrNull { it.id == taskNow.sessionId }
+                ctx.put("voice_task", JSONObject()
+                    .put("active", true)
+                    .put("session_id", taskNow.sessionId)
+                    .put("title", taskNow.title.ifBlank { ts?.title ?: "" })
+                    .put("elapsed_seconds", ((System.currentTimeMillis() - taskNow.startedAt) / 1000L).coerceAtLeast(0L))
+                    .put("state", ts?.state?.name?.lowercase() ?: "")
+                    .put("activity", ts?.activity ?: "")
+                    .put("steps_count", ts?.steps?.size ?: 0))
+            }
             if (pixelWeather != null) ctx.put("pixel_weather", pixelWeather)
             runCatching { ctx.put("audio_volume", AudioSettings.snapshot(context)) }
             runCatching {
@@ -765,15 +786,24 @@ fun AgentApp() {
                             val msgId = client.sendPrompt(id, text)
                             if (msgId.isNotBlank()) {
                                 store.addLocalMessage(msgId, id, text)
+                                val listedHit = sessions.firstOrNull { it.id == id }
+                                val entry = listedHit ?: store.directorySessions().firstOrNull { it.id == id }
                                 if (a.optBoolean("follow", false) || a.optBoolean("work_task", false)) {
                                     val baseline = store.messagesFor(id)
                                         .filter { it.role == MessageRole.AGENT && it.text.isNotBlank() }
                                         .map { it.id }.toSet()
-                                    pendingVoiceTask = VoiceTaskFollow(id, baseline, System.currentTimeMillis(), text)
-                                    Log.i("WatchAgent", "voice task follow registered session=${id.take(12)} baseline=${baseline.size}")
+                                    val taskTitle = entry?.title ?: listedHit?.title ?: ""
+                                    pendingVoiceTask = VoiceTaskFollow(
+                                        id, baseline, System.currentTimeMillis(), text, taskTitle
+                                    )
+                                    TaskProgressNotifier.update(context, taskTitle, "正在提交任务", 0, 0)
+                                    proactiveNotice = ProactiveNotice(
+                                        "小腕开始分析《${taskTitle.ifBlank { "当前会话" }.take(12)}》· 查看进度",
+                                        Screen.SessionDetail(id), id
+                                    )
+                                    proactiveSeq += 1
+                                    Log.i("WatchAgent", "voice task follow registered session=${id.take(12)} baseline=${baseline.size} title=${taskTitle.take(16)}")
                                 }
-                                val listedHit = sessions.firstOrNull { it.id == id }
-                                val entry = listedHit ?: store.directorySessions().firstOrNull { it.id == id }
                                 entry?.workspace?.takeIf { it.isNotBlank() }?.let { lastWorkspace = it }
                                 currentSessionId = id
                                 if (listedHit != null) {
@@ -825,10 +855,37 @@ fun AgentApp() {
         summary = summary.removePrefix("小腕：").trim()
         if (summary.length > 280) summary = summary.take(280).trimEnd() + "……详细内容在手表屏幕上了，点开就能看。"
         val accepted = AnnouncementManager.speakOrQueue(context, "小腕汇报：$summary", "task")
+        val taskTitle = task.title.ifBlank { sessions.firstOrNull { it.id == task.sessionId }?.title ?: "" }
+        TaskProgressNotifier.report(context, taskTitle, summary)
         Log.i("WatchAgent", "voice task follow completed session=${task.sessionId.take(12)} chars=${summary.length} spoken=$accepted")
         proactiveNotice = ProactiveNotice("小腕分析完了 · 点此查看", Screen.SessionDetail(task.sessionId), task.sessionId)
         proactiveSeq += 1
         pendingVoiceTask = null
+    }
+
+    // Silent visible progress notification while the delegated task runs; cleared
+    // when the task ends or the app has no pending task.
+    LaunchedEffect(pendingVoiceTask, sessions.map { it.id to Triple(it.state, it.activity, it.steps.size) }) {
+        val task = pendingVoiceTask
+        if (task == null) {
+            TaskProgressNotifier.cancel(context)
+            return@LaunchedEffect
+        }
+        val s = sessions.firstOrNull { it.id == task.sessionId }
+        val state = s?.state
+        val working = state == RunState.WORKING || state == RunState.WAITING_APPROVAL
+        val title = task.title.ifBlank { s?.title ?: "" }
+        val activity = when {
+            s == null -> "正在提交任务"
+            working -> s.activity.ifBlank {
+                if (state == RunState.WAITING_APPROVAL) "等待审批" else "正在处理"
+            }
+            else -> "正在整理分析结果"
+        }
+        TaskProgressNotifier.update(
+            context, title, activity, s?.steps?.size ?: 0,
+            ((System.currentTimeMillis() - task.startedAt) / 1000L).coerceAtLeast(0L).toInt(),
+        )
     }
 
     // Proactive assistant notices: new approvals waiting, or a running session
@@ -1122,10 +1179,21 @@ fun AgentApp() {
             }
         }
         if (phoneMode) {
+            val taskText = pendingVoiceTask?.let { t ->
+                val ts = sessions.firstOrNull { it.id == t.sessionId }
+                val title = t.title.ifBlank { ts?.title ?: "当前会话" }
+                buildString {
+                    append("正在分析《${title.take(10)}》")
+                    ts?.activity?.takeIf { it.isNotBlank() }?.let { append(" · ${it.take(12)}") }
+                    val n = ts?.steps?.size ?: 0
+                    if (n > 0) append(" · ${n}步")
+                }
+            }
             PhoneCallScreen(
                 state = voiceState,
                 muted = phoneMuted,
                 proactive = phoneProactive,
+                taskProgress = taskText,
                 onToggleMute = { VoiceRuntime.setPhoneMuted(!phoneMuted) },
                 onToggleProactive = { VoiceRuntime.setPhoneProactive(!phoneProactive) },
                 onHangUp = { VoiceRuntime.endPhoneMode() },

@@ -176,3 +176,4 @@
 - [docs/112-watchagent-human-like-chat-and-empty-reply-fix.md](docs/112-watchagent-human-like-chat-and-empty-reply-fix.md)
 - [docs/113-watchagent-sleep-bridge.md](docs/113-watchagent-sleep-bridge.md)
 - [docs/114-watchagent-voice-work-task-follow.md](docs/114-watchagent-voice-work-task-follow.md)
+- [docs/115-watchagent-work-task-progress-and-confirmation.md](docs/115-watchagent-work-task-progress-and-confirmation.md)
