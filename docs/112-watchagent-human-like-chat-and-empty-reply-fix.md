@@ -56,3 +56,10 @@ PCSERVER `voice.log` 在 18:57:29 / 18:57:42 两轮：
 - `E:/肥鱼不乐园/Galaxy-Watch-App/tools/mock-gateway/{voice_agent.py,watch_persona.py,voice_memory.py,test_watch_persona.py}`
 - 部署：PCSERVER `C:/Users/PCserver/watch-gateway/tools/mock-gateway/`，任务 `WatchVoiceGateway`，日志 `logs/voice.log`
 - 无需重装手表 APK（本轮均为服务端改动）。
+
+## 后续定位（2026-12-30 23:32 补充）
+日志证实空回复的直接原因是**隐藏推理耗尽 `max_tokens`**：`VoiceAgent stream empty: finish=length reasoning_chars=1497`，`finish_reason=length` 且可见 `content` 为空。参数探测（PCSERVER 同模型）：
+- base：2.19s，175 reasoning tokens；
+- `reasoning_effort: "none"`：0.76s，0 reasoning tokens；
+- `enable_thinking:false` / `thinking:{type:disabled}` 同样有效。
+修复：`voice_agent.py` 的 `_post_chat` 与 `_stream_chat` 请求体加入 `"reasoning_effort": "none"`；保留重试兜底。真实 LLM 实测睡眠问题 0.86s 一次成功，不再出现空内容。

@@ -745,6 +745,7 @@ class VoiceAgent:
             "stream": False,
             "temperature": 0.5,
             "max_tokens": 600,
+            "reasoning_effort": "none",
         }
         if tools:
             body["tools"] = tools
@@ -804,6 +805,7 @@ class VoiceAgent:
             "stream": True,
             "temperature": 0.5,
             "max_tokens": 600,
+            "reasoning_effort": "none",
         }
         if tools:
             body["tools"] = tools

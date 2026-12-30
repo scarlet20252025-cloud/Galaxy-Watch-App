@@ -362,7 +362,7 @@ object HealthManager {
         val perm = permissionStatus(ctx)
         val hasAnyPermission = perm.optBoolean("health_connect") || perm.optBoolean("body_sensors") || perm.optBoolean("activity_recognition")
         val dataKeys = listOf("heart_rate", "resting_hr", "steps", "calories_kcal", "distance_m",
-                "sleep_minutes", "sleep_start_ms", "sleep_end_ms", "sleep_7d_avg_minutes", "sleep_7d_nights",
+                "sleep_minutes", "sleep_start_ms", "sleep_end_ms", "sleep_7d_avg_minutes", "sleep_7d_nights", "sleep_score",
                 "spo2", "hrv_ms", "respiratory_rate", "heart_rate_time")
         val now = System.currentTimeMillis()
         val manualMinutes = p.getInt("manual_sleep_minutes", -1)
@@ -393,6 +393,7 @@ object HealthManager {
             out.put("sleep_end_ms", phoneEnd)
             if (!phoneSleep.isNull("sleep_7d_avg_minutes")) out.put("sleep_7d_avg_minutes", phoneSleep.optDouble("sleep_7d_avg_minutes"))
             if (!phoneSleep.isNull("sleep_7d_nights")) out.put("sleep_7d_nights", phoneSleep.optInt("sleep_7d_nights"))
+            if (!phoneSleep.isNull("sleep_score")) out.put("sleep_score", phoneSleep.optInt("sleep_score"))
         } else if (useManual) {
             out.put("sleep_minutes", manualMinutes)
             out.put("sleep_start_ms", p.getLong("manual_sleep_start", manualAt - manualMinutes * 60_000L))
