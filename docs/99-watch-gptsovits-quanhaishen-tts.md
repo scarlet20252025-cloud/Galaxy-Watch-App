@@ -310,3 +310,11 @@
 - worker `BEST_OF` 默认 2→3，第 3 候选换 top_p .80/top_k 25；/health best_of=3；实测自由句 rolls=3 pick=0 sv=.8487 q=2.937，
   4.66s 音频耗时 7.43s；预热 94/94 in 0.68s。
 - 交付 `E:\作业\交付\泉海参GPT-SoVITS-自由回复三候选-20261231.zip`。
+
+## 24. 2026-12-31 05:42 真实 16 条自由回复对照：coquettish 第 4 候选不采用
+
+- 从 voice.log 随机抽 16 条真实自由回复句，对比 A（现线上 3 中性候选）vs B（+coquettish 第 4 候选）：
+  A sv .8033/OVRL 3.064/SIG 3.385/P808 3.885；B sv .8111/OVRL 3.049/SIG 3.383/P808 3.834。
+  → sv 仅 +.0078、OVRL/P808 下降，不采用。
+- 端到端复测：reply 固定回复缓存命中，FIRST_PCM_S 0.36，PCM 115840。
+- 交付 `E:\作业\交付\泉海参GPT-SoVITS-真实自由句对照-20261231.zip`。
