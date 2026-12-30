@@ -255,3 +255,12 @@
 - `synth_pcm16k` 的 best-of-2 score 从纯 DNSMOS 改为 `sv + 0.15*OVRL`，提前停条件加 sv>=0.80；日志/响应头加 X-Sv/X-Pick/X-Quality。
   实测 “今天也辛苦啦…” → sv=0.8808 pick=0 q=2.842 rolls=2；e2e 网关 reply 0.44s cached，PCM 110720；33/33 预热恢复。
 - 交付 `E:\作业\交付\泉海参GPT-SoVITS-相似度选样上线-20261231.zip`。
+
+## 17. 2026-12-31 03:50 GPT 在 cl208 上微调 8 轮：3-roll 复验否决
+
+- 从 fix2ft_sfxclean-e2 在 cl208 上微调 8 轮：cl208_gpt-e2/e4/e6/e8；SoVITS 固定 cl208_e3。
+- 单 roll 初筛 e4 看似 sv .7720→.7863、OVRL 2.949→3.041；3-roll 复验（21 wav/组）：
+  gpt_old .7836/2.972 vs e4 .7821/2.930 → 不通过，不替换。happy 句 e4 有改善（t1 .7133→.7443、OVRL 2.759→2.943），
+  但 ABC/中文句变差（t4 .8284→.8004、c2 .7966→.7684），净负。
+- 另测 happy 标点/大小写变体（Happy！×3、逗号等）sv .753~.770 无显著差异，不改写。
+- 交付 `E:\作业\交付\泉海参GPT-SoVITS-GPT-cl208复验-20261231.zip`；线上仍 old GPT + cl208_e3。
