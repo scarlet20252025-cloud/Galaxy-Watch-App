@@ -1548,17 +1548,22 @@ class VoiceAgent:
                 pre_search_query, len(pre_result), pre_elapsed))
         try:
             for _ in range(6):
+                streamed_this_call = []
                 if self._stream_on_sentence is not None:
                     # Only stream plain text while no action is pending: action
                     # turns may override the answer (session_open / confirmation).
                     use_emit = self._stream_on_sentence if not self._pending_actions else None
-                    sbuf = _SentenceBuffer(use_emit) if use_emit is not None else None
+
+                    def _capture_sentence(piece):
+                        piece = (piece or "").strip()
+                        if piece:
+                            streamed_this_call.append(piece)
+                            if use_emit is not None:
+                                use_emit(piece)
+
+                    sbuf = _SentenceBuffer(_capture_sentence) if use_emit is not None else None
                     msg = self._stream_chat(messages, tools, on_delta=(sbuf.feed if sbuf else None))
-                    if sbuf is not None and not (msg.get("tool_calls") or []):
-                        sbuf.flush()
-                    elif sbuf is not None:
-                        # Tool-call turn: content emitted early (rare) is kept;
-                        # final answer/action is handled by the loop below.
+                    if sbuf is not None:
                         sbuf.flush()
                 else:
                     msg = self._call_llm(messages, tools)
@@ -1608,6 +1613,36 @@ class VoiceAgent:
                             "tool_call_id": call.get("id", ""),
                             "content": result,
                         })
+                    # phone_hangup is special: the model usually speaks its
+                    # farewell in the same assistant message as the tool call.
+                    # That sentence has already been streamed to TTS, so using
+                    # the post-tool reply instead would play one goodbye while
+                    # showing another. Treat the already-spoken farewell as the
+                    # final answer and never chase it with a second one.
+                    def _is_phone_hangup_call(call):
+                        fn = call.get("function") or {}
+                        if str(fn.get("name") or "") != "watch_action":
+                            return False
+                        raw_args = fn.get("arguments") or "{}"
+                        try:
+                            args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args or {})
+                        except Exception:
+                            return False
+                        return str(args.get("action") or "") == "phone_hangup"
+
+                    hangup_only = len(tool_calls) == 1 and _is_phone_hangup_call(tool_calls[0])
+                    if hangup_only and streamed_this_call:
+                        answer = "".join(streamed_this_call).strip()
+                        action = self._take_pending_action()
+                        if action is None:
+                            action = {"action": "phone_hangup"}
+                        answer, follow_up, action = self._finalize_action(answer, action, text, True)
+                        self.history.append({"role": "user", "content": text})
+                        self.history.append({"role": "assistant", "content": answer})
+                        self._trim_history()
+                        self.log("VoiceAgent timing: total=%.2fs llm_calls=%d tool_time=%.2fs reply_len=%d follow_up=%s action=%s pre_tool_farewell=1" % (
+                            time.monotonic() - t_start, llm_calls, tool_time, len(answer), follow_up, action))
+                        return answer, follow_up, action
                     if follow_up and not self._pending_actions:
                         # The first LLM call already asked for follow-up; a second
                         # LLM call only to restate the question wastes 1-2 seconds.

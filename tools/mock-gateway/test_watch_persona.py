@@ -1275,7 +1275,8 @@ class PhoneHangupFarewellTests(unittest.TestCase):
 
     def test_phone_hangup_returns_farewell_and_deferred_action(self):
         ctx = self._phone_ctx()
-        for text in ("挂断", "挂断电话", "结束通话", "你挂断吧", "你主动挂断吧", "可以挂了"):
+        for text in ("挂断", "挂断电话", "结束通话", "你挂断吧", "你主动挂断吧", "可以挂了",
+                     "挂了吧", "挂了拜拜", "我挂了", "不聊了拜拜", "先这样吧"):
             r = parse_fast_command(text, ctx)
             self.assertIsNotNone(r, text)
             reply, action = r
@@ -1288,6 +1289,37 @@ class PhoneHangupFarewellTests(unittest.TestCase):
         # Non-phone hangup keeps the immediate voice_close behavior.
         reply, action = parse_fast_command("挂断", CTX)
         self.assertEqual(action, {"action": "voice_close"})
+
+    def test_streamed_pre_tool_farewell_is_reused_as_final_answer(self):
+        agent = VoiceAgent(api_key="test", base_url="http://127.0.0.1:9/v1")
+        calls = []
+        farewell = "那就到这儿啦，我挂断咯，拜拜。"
+
+        def fake_stream(messages, tools, on_delta=None):
+            calls.append(1)
+            if len(calls) == 1:
+                if on_delta is not None:
+                    on_delta(farewell)
+                return {
+                    "content": farewell,
+                    "tool_calls": [{
+                        "id": "call_hangup", "type": "function",
+                        "function": {
+                            "name": "watch_action",
+                            "arguments": "{\"action\": \"phone_hangup\"}",
+                        },
+                    }],
+                }
+            raise AssertionError("phone_hangup farewell must not call the LLM twice")
+
+        agent._stream_chat = fake_stream
+        emitted = []
+        answer, follow, action = agent.reply_with_action_stream(
+            "挂断吧，我困了", context=self._phone_ctx(), on_sentence=emitted.append)
+        self.assertEqual(action, {"action": "phone_hangup"})
+        self.assertEqual(answer, farewell)
+        self.assertEqual("".join(emitted), farewell)
+        self.assertEqual(len(calls), 1)
 
     def test_phone_hangup_registered_and_prompted(self):
         self.assertIn("phone_hangup", ALLOWED_ACTIONS)

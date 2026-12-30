@@ -1116,6 +1116,8 @@ def parse_fast_command(text: str, context: dict | None = None):
         or re.fullmatch(r"(?:你|您)?(?:来|主动)?(?:挂断|挂掉|挂)(?:电话|通话)?(?:吧|啊|呀|啦)?", t)
         or re.fullmatch(r"(?:可以|好了|那就|那咱们|我们)(?:挂|挂了|挂断|挂断吧|挂了吧)(?:啦|呀|啊)?", t)
         or re.fullmatch(r"(?:现在)?可以挂了(?:啦|呀|啊)?", t)
+        or re.fullmatch(r"(?:那|那就|好吧|行了|好啦|嗯)?(?:我)?挂(?:了|啦)(?:[，,]?(?:拜拜|再见|晚安|啦|咯|哦|呀|吧))*", t)
+        or re.fullmatch(r"(?:那|那就|先)?(?:不聊了|先这样|下次聊|回头聊|回头见)(?:[，,]?(?:拜拜|再见|晚安))*[吧啦呀哦]*", t)
     )
     if phone_in_call and hangup_req:
         # Say goodbye first; the watch waits for TTS playback to finish, plays
