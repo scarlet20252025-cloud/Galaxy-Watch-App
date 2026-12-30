@@ -44,7 +44,7 @@ os.chdir(SRC)
 # inference_webui imports auto-load whatever weight.json points at; make sure the
 # module-level import loads the current default weights instead of a deleted experiment.
 os.environ.setdefault("gpt_path", r"D:\GPT-SoVITS\weights\fix2ft_sfxclean-e2.ckpt")
-os.environ.setdefault("sovits_path", r"D:\GPT-SoVITS\weights\quanhaishen_en4blend30.pth")
+os.environ.setdefault("sovits_path", r"D:\GPT-SoVITS\weights\quanhaishen_en4_e6_s1284.pth")
 # P106-090 (6.1) 实测：启用 AR 加速后 decode 0.48s -> 6.8s，必须走普通推理。
 os.environ["CUDAGraph"] = "0"
 # tqdm 进度条不再刷 tts.log（每条请求数百次 stderr 写入）。
@@ -80,7 +80,7 @@ REFS = {
 ALIAS = {"1": "neutral", "2": "happy", "3": "excited", "4": "angry", "5": "gentle",
          "6": "coquettish", "7": "sad", "8": "surprised", "9": "question", "10": "tease"}
 DEF_GPT = r"D:\GPT-SoVITS\weights\fix2ft_sfxclean-e2.ckpt"
-DEF_SOVITS = r"D:\GPT-SoVITS\weights\quanhaishen_en4blend30.pth"
+DEF_SOVITS = r"D:\GPT-SoVITS\weights\quanhaishen_en4_e6_s1284.pth"
 DNSMOS_DIR = os.environ.get("GPT_DNSMOS_DIR", r"D:\GPT-SoVITS\dnsmos")
 BEST_OF = max(1, int(os.environ.get("GPT_BEST_OF", "2")))
 AI_FIX = lambda t: re.sub(r"(?i)(?<![A-Za-z])AI(?![A-Za-z])", "诶艾", t)

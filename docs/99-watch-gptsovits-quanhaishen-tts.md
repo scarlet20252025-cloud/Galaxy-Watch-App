@@ -201,3 +201,11 @@
 - 上线 `quanhaishen_en4blend30.pth`（worker 默认 + weight.json 更新，重启两个计划任务，best-of-2 质量选样生效，33/33 预热 83.9s）。
   交付 `E:\作业\交付\泉海参GPT-SoVITS-新素材与相似度版-20261231.zip`。
 - 后台继续把 en4 SoVITS 从 e3 续训到 e6（`s2_en4_train2.log`），下轮评 e4–e6。
+
+## 11. 2026-12-31 02:01 en4 续训 e4–e6 评测，e6 上线
+
+- 从 en4_e3 继续（lr 2e-5）到 e6：`quanhaishen_en4_e4_s856.pth`、`e5_s1070`、`e6_s1284`。
+- 7 句评测（sv / OVRL / SIG / P808）：soup 0.7845 / 3.023 / 3.376 / 3.753；blend30（上一版上线）0.7858 / 2.920 / 3.318 / 3.619；
+  en4_e4 0.7944 / 2.863；en4_e5 0.7903 / 2.921；**en4_e6 0.7910 / 3.050 / 3.376 / 3.721** → e6 相似度高于 soup 与 blend30，质量与 soup 持平。
+- 上线 `quanhaishen_en4_e6_s1284.pth`：worker 默认 + weight.json 更新，重启两个计划任务，best-of-2 质量选样生效，
+  33/33 预热 80.2s。交付 `E:\作业\交付\泉海参GPT-SoVITS-e6续训版-20261231.zip`。
