@@ -175,3 +175,4 @@
 - [docs/111-watchagent-health-sleep-and-care.md](docs/111-watchagent-health-sleep-and-care.md)
 - [docs/112-watchagent-human-like-chat-and-empty-reply-fix.md](docs/112-watchagent-human-like-chat-and-empty-reply-fix.md)
 - [docs/113-watchagent-sleep-bridge.md](docs/113-watchagent-sleep-bridge.md)
+- [docs/114-watchagent-voice-work-task-follow.md](docs/114-watchagent-voice-work-task-follow.md)

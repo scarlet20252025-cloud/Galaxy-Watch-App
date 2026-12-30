@@ -126,6 +126,7 @@ import com.scarlet.watchagent.service.WakeWordService
 import com.scarlet.watchagent.voice.VoiceController
 import com.scarlet.watchagent.voice.VoiceOrbView
 import com.scarlet.watchagent.voice.VoicePhase
+import com.scarlet.watchagent.voice.AnnouncementManager
 import com.scarlet.watchagent.voice.VoiceRuntime
 import com.scarlet.watchagent.voice.VoiceUiState
 import com.scarlet.watchagent.voice.WakeWordBus
@@ -153,6 +154,14 @@ private sealed interface Screen {
 }
 
 private data class ProactiveNotice(val text: String, val target: Screen, val sessionId: String = "")
+
+/** A voice-initiated DSH work task whose result 小腕 should read back aloud. */
+private data class VoiceTaskFollow(
+    val sessionId: String,
+    val baselineIds: Set<String>,
+    val startedAt: Long,
+    val requestText: String,
+)
 
 private fun connectionColor(state: ConnectionState): Color = when (state) {
     ConnectionState.CONNECTED -> Green
@@ -233,6 +242,7 @@ fun AgentApp() {
     var currentSessionId by remember { mutableStateOf("") }
     var lastWorkspace by remember { mutableStateOf("") }
     var proactiveNotice by remember { mutableStateOf<ProactiveNotice?>(null) }
+    var pendingVoiceTask by remember { mutableStateOf<VoiceTaskFollow?>(null) }
     var proactiveSeq by remember { mutableStateOf(0) }
     var lastPendingCount by remember { mutableStateOf<Int?>(null) }
     var lastWorkingIds by remember { mutableStateOf<Set<String>?>(null) }
@@ -755,6 +765,13 @@ fun AgentApp() {
                             val msgId = client.sendPrompt(id, text)
                             if (msgId.isNotBlank()) {
                                 store.addLocalMessage(msgId, id, text)
+                                if (a.optBoolean("follow", false) || a.optBoolean("work_task", false)) {
+                                    val baseline = store.messagesFor(id)
+                                        .filter { it.role == MessageRole.AGENT && it.text.isNotBlank() }
+                                        .map { it.id }.toSet()
+                                    pendingVoiceTask = VoiceTaskFollow(id, baseline, System.currentTimeMillis(), text)
+                                    Log.i("WatchAgent", "voice task follow registered session=${id.take(12)} baseline=${baseline.size}")
+                                }
                                 val listedHit = sessions.firstOrNull { it.id == id }
                                 val entry = listedHit ?: store.directorySessions().firstOrNull { it.id == id }
                                 entry?.workspace?.takeIf { it.isNotBlank() }?.let { lastWorkspace = it }
@@ -778,6 +795,40 @@ fun AgentApp() {
                 "voice_close" -> VoiceRuntime.cancel()
             }
         }
+    }
+
+    // A voice task handed to DSH (prompt_current + follow=true): once the session
+    // stops working and a fresh assistant reply exists, read it back aloud via the
+    // proactive speaker (queued if the user is in a voice call). DSH usually also
+    // appends a "语音播报摘要：" line; prefer that when present.
+    LaunchedEffect(sessions.map { it.id to it.state }, store.messages.size, pendingVoiceTask) {
+        val task = pendingVoiceTask ?: return@LaunchedEffect
+        fun freshReply(): ChatMessage? = store.messagesFor(task.sessionId)
+            .filter { it.role == MessageRole.AGENT && it.text.isNotBlank() && it.id !in task.baselineIds }
+            .maxByOrNull { it.seq }
+        fun isWorking(): Boolean {
+            val st = sessions.firstOrNull { it.id == task.sessionId }?.state
+            return st == RunState.WORKING || st == RunState.WAITING_APPROVAL
+        }
+        if (freshReply() == null || isWorking()) return@LaunchedEffect
+        delay(1400)
+        if (isWorking()) return@LaunchedEffect
+        val last = freshReply() ?: return@LaunchedEffect
+        val plain = MarkdownFormat.toPlainText(last.text).replace(Regex("\\s+"), " ").trim()
+        if (plain.isBlank()) return@LaunchedEffect
+        var summary = plain
+        val marker = plain.indexOf("语音播报摘要")
+        if (marker >= 0) {
+            val after = plain.substring(marker).substringAfter("：", "").substringAfter(":", "").trim()
+            if (after.isNotBlank()) summary = after
+        }
+        summary = summary.removePrefix("小腕：").trim()
+        if (summary.length > 280) summary = summary.take(280).trimEnd() + "……详细内容在手表屏幕上了，点开就能看。"
+        val accepted = AnnouncementManager.speakOrQueue(context, "小腕汇报：$summary", "task")
+        Log.i("WatchAgent", "voice task follow completed session=${task.sessionId.take(12)} chars=${summary.length} spoken=$accepted")
+        proactiveNotice = ProactiveNotice("小腕分析完了 · 点此查看", Screen.SessionDetail(task.sessionId), task.sessionId)
+        proactiveSeq += 1
+        pendingVoiceTask = null
     }
 
     // Proactive assistant notices: new approvals waiting, or a running session

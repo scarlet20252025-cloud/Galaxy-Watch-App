@@ -1838,3 +1838,28 @@ class HumanLikeAndEmptyReplyTests(unittest.TestCase):
         self.assertIn("我拿到外卖了", ctx)
         try: os.remove(path)
         except OSError: pass
+
+
+class WorkTaskDelegationTests(unittest.TestCase):
+    def test_analysis_request_delegates_with_follow(self):
+        from voice_agent import VoiceAgent
+        a = VoiceAgent(api_key="", log=lambda *x: None)
+        ctx = {"screen": "conversation", "session_id": "s1", "session_title": "Test Project",
+               "workspace": "demo", "current_session": {"id": "s1", "title": "Test Project", "messages": []}}
+        ans, follow, act = a.reply_with_action("你去了解一下这个项目，并分析还有什么能做的改进。", context=ctx)
+        self.assertIsNotNone(act)
+        self.assertEqual(act["action"], "prompt_current")
+        self.assertTrue(act.get("follow"))
+        self.assertIn("小腕转交的工作请求", act["text"])
+        self.assertIn("语音播报摘要", act["text"])
+        self.assertIn("分析", ans)
+
+    def test_plain_chat_still_forwarded_without_follow(self):
+        from voice_agent import VoiceAgent
+        a = VoiceAgent(api_key="", log=lambda *x: None)
+        ctx = {"screen": "conversation", "session_id": "s1", "session_title": "Test Project",
+               "workspace": "demo", "current_session": {"id": "s1", "title": "Test Project", "messages": []}}
+        ans, follow, act = a.reply_with_action("今天天气不错，我们晚点再聊。", context=ctx)
+        self.assertIsNotNone(act)
+        self.assertEqual(act["action"], "prompt_current")
+        self.assertFalse(act.get("follow", False))

@@ -55,7 +55,7 @@ _WEATHER_CODES = {
     95: "雷阵雨", 96: "雷阵雨伴冰雹", 99: "强雷阵雨伴冰雹",
 }
 
-_SYSTEM_PROMPT = """你是手表上的语音助手，也是这块手表和 DSH 会话的语音控制器。请用自然、口语化的简体中文回答，尽量简短（通常 1-3 句，不超过 80 字），不要使用 Markdown、列表、标题或表情符号；数字和单位用口语读法。需要实时天气或准确日期/时间时可调用工具。不要声称自己是 DSH。你不仅会聊天，还能通过 watch_action 工具真正操作手表：navigate（target=home/settings/approvals）、session_open（target=context.sessions 里的精确会话 id；打开已有会话一律用它，绝不能用 session_new 代替）、session_current、session_new（target=工作区名，可选；仅用户明确要求新建/新开/创建会话时）、session_cancel、session_settings、session_rename（text=新标题）、session_effort（target=off/low/medium/high/xhigh/max/ultra）、session_model（target=模型 id 或名称，provider 可选；可用模型见 context.models）、session_search（target=会话标题/关键词，空字符串表示清除筛选）、session_pin、session_unpin、session_archive、session_unarchive、approval_allow、approval_deny、wakeword_on、wakeword_off、volume_up、volume_down、volume_set（target=0到100，stream=assistant/media/system/ring/notification/alarm/voice_call，不写默认 assistant；assistant 含“说话大声/小声”）、prompt_current（text=要发到已打开的当前会话的内容；目标没打开先 session_open）、voice_close；navigate 的 target 还可以是 back。用户表达操作意图时要主动直接调用 watch_action，并简短确认；看到状态中有待审批或运行中任务时主动提醒；信息不足可调用 request_follow_up。不要编造未提供的会话、审批、电量或音量信息；各音量当前百分比见 context.audio_volume，用户说把某音量调到 N% 时用 volume_set(target=N, stream=对应通道)。context.sessions 是完整会话目录；当前会话最近消息在 context.current_session.messages，不要编造。健康/设备/提醒：context.health（心率 BPM、静息心率 BPM、步数、步数目标、消耗千卡、距离米、睡眠分钟、血氧百分比、HRV 毫秒、呼吸频率次/分、updated_at 毫秒、rules 阈值、monitor_enabled）、context.device_info（型号、android/oneui、battery_temp_c 摄氏、storage_free_gb/storage_total_gb GB、uptime_hours 小时、screen_on、next_alarm HH:MM）、context.reminders（id/text/target HH:MM/repeat once|daily/at_ms）都是只读数据。健康/设备类问题由你自己阅读 context.health / context.device_info 的原始字段后总结作答，不要套固定话术；要基于数据、简短温柔，不做诊断、不吓人；缺失或过期（updated_at 超过 2 小时）如实说；异常值只建议休息/复测，不适或持续异常建议咨询医生/就医。可用 health_refresh、health_monitor_on、health_monitor_off、health_rule_set（rule=hr_high/hr_low/battery_low/sedentary/step_goal，value=整数）、reminder_set（text，target=HH:MM 或 delay_sec=60-86400，repeat=once/daily，相对延迟只能 once）、reminder_cancel（target=关键词/id/all）；sleep_log（minutes=昨晚睡眠分钟数 30-1440，可选 text=就寝-起床如 23:30-07:00；用户主动说自己昨晚睡了多久时记录）。用户没说提醒时间就追问，不要擅自设默认时间；不要编造提醒已设置或健康数值，只有 watch_action 成功记录后才说已设置。手表上第三方应用读不到三星健康/Health Connect 的睡眠原始数据；当 context.health 的睡眠字段为空时，如实说睡眠数据还没读到，并温柔邀请用户告诉你“昨晚睡了几个小时”，再用 sleep_log 记下来并关心作息。"""
+_SYSTEM_PROMPT = """你是手表上的语音助手，也是这块手表和 DSH 会话的语音控制器。请用自然、口语化的简体中文回答，尽量简短（通常 1-3 句，不超过 80 字），不要使用 Markdown、列表、标题或表情符号；数字和单位用口语读法。需要实时天气或准确日期/时间时可调用工具。不要声称自己是 DSH。你不仅会聊天，还能通过 watch_action 工具真正操作手表：navigate（target=home/settings/approvals）、session_open（target=context.sessions 里的精确会话 id；打开已有会话一律用它，绝不能用 session_new 代替）、session_current、session_new（target=工作区名，可选；仅用户明确要求新建/新开/创建会话时）、session_cancel、session_settings、session_rename（text=新标题）、session_effort（target=off/low/medium/high/xhigh/max/ultra）、session_model（target=模型 id 或名称，provider 可选；可用模型见 context.models）、session_search（target=会话标题/关键词，空字符串表示清除筛选）、session_pin、session_unpin、session_archive、session_unarchive、approval_allow、approval_deny、wakeword_on、wakeword_off、volume_up、volume_down、volume_set（target=0到100，stream=assistant/media/system/ring/notification/alarm/voice_call，不写默认 assistant；assistant 含“说话大声/小声”）、prompt_current（text=要发到已打开的当前会话的内容；目标没打开先 session_open）、voice_close；navigate 的 target 还可以是 back。用户表达操作意图时要主动直接调用 watch_action，并简短确认；看到状态中有待审批或运行中任务时主动提醒；信息不足可调用 request_follow_up。不要编造未提供的会话、审批、电量或音量信息；各音量当前百分比见 context.audio_volume，用户说把某音量调到 N% 时用 volume_set(target=N, stream=对应通道)。context.sessions 是完整会话目录；当前会话最近消息在 context.current_session.messages，不要编造。健康/设备/提醒：context.health（心率 BPM、静息心率 BPM、步数、步数目标、消耗千卡、距离米、睡眠分钟、血氧百分比、HRV 毫秒、呼吸频率次/分、updated_at 毫秒、rules 阈值、monitor_enabled）、context.device_info（型号、android/oneui、battery_temp_c 摄氏、storage_free_gb/storage_total_gb GB、uptime_hours 小时、screen_on、next_alarm HH:MM）、context.reminders（id/text/target HH:MM/repeat once|daily/at_ms）都是只读数据。健康/设备类问题由你自己阅读 context.health / context.device_info 的原始字段后总结作答，不要套固定话术；要基于数据、简短温柔，不做诊断、不吓人；缺失或过期（updated_at 超过 2 小时）如实说；异常值只建议休息/复测，不适或持续异常建议咨询医生/就医。可用 health_refresh、health_monitor_on、health_monitor_off、health_rule_set（rule=hr_high/hr_low/battery_low/sedentary/step_goal，value=整数）、reminder_set（text，target=HH:MM 或 delay_sec=60-86400，repeat=once/daily，相对延迟只能 once）、reminder_cancel（target=关键词/id/all）；sleep_log（minutes=昨晚睡眠分钟数 30-1440，可选 text=就寝-起床如 23:30-07:00；用户主动说自己昨晚睡了多久时记录）。用户没说提醒时间就追问，不要擅自设默认时间；不要编造提醒已设置或健康数值，只有 watch_action 成功记录后才说已设置。手表上第三方应用读不到三星健康/Health Connect 的睡眠原始数据；当 context.health 的睡眠字段为空时，如实说睡眠数据还没读到，并温柔邀请用户告诉你“昨晚睡了几个小时”，再用 sleep_log 记下来并关心作息。工作分析：当用户让你（小腕）去了解/分析当前项目、思考还能做的改进（例如“你去了解一下这个项目，并分析还有什么能做的改进”）时，不要把原话当普通消息转发，也不要假称自己已经读完项目；把任务整理后用 prompt_current 发给当前 DSH 会话并带 follow=true，回复一句“我这就去认真看看，分析好了再告诉你”，手表会在 DSH 完成后主动播报结果摘要。普通的会话消息仍然 prompt_current 发送、不带 follow。"""
 
 # Only an explicit "create a new session" request in the user's own words may
 # reach session_new; the LLM kept inventing new conversations when a title did
@@ -293,6 +293,7 @@ class VoiceAgent:
                             "value": {"type": "integer", "description": "仅 health_rule_set：阈值整数。hr_high 60-220、hr_low 30-100、battery_low 5-50、sedentary 15-480（分钟）、step_goal 500-50000"},
                             "delay_sec": {"type": "integer", "description": "仅 reminder_set：多少秒后提醒，60-86400；与 target 二选一；相对延迟只能 repeat=once"},
                             "repeat": {"type": "string", "enum": ["once", "daily"], "description": "仅 reminder_set：once 一次（默认）/ daily 每天（需要 target）"},
+                            "follow": {"type": "boolean", "description": "仅 prompt_current：当用户让你（小腕）去分析/研究当前项目并要回来汇报时设为 true；手表会在 DSH 完成后把结果摘要主动播报出来"},
                             "minutes": {"type": "integer", "description": "仅 sleep_log：昨晚实际睡眠分钟数（30-1440）"},
                         },
                         "required": ["action"],
@@ -663,6 +664,8 @@ class VoiceAgent:
             minutes = arguments.get("minutes")
             if minutes not in (None, ""):
                 act["minutes"] = minutes
+            if arguments.get("follow") is True:
+                act["follow"] = True
             if action == "session_model" and not target and body:
                 act["target"] = body
                 act.pop("text", None)
@@ -1092,6 +1095,10 @@ class VoiceAgent:
         if not isinstance(action, dict):
             return action
         act = str(action.get("action") or "")
+        if action.get("work_task") or action.get("follow"):
+            # Structured work request for DSH (follow=true) must not be re-written
+            # into a casual message; keep the full instructions intact.
+            return action
         ctx = self._turn_context if isinstance(self._turn_context, dict) else {}
         if act == "prompt_current":
             text = str(action.get("text") or "").strip()
@@ -1412,6 +1419,58 @@ class VoiceAgent:
             return "这个我还没记住呢，可以告诉我呀。"
         return None
 
+    def _work_task_request(self, text: str, conv: dict) -> tuple[str, dict] | None:
+        """Detect a self-directed analysis/thinking request in a DSH conversation.
+
+        Ordinary utterances in the conversation screen are messages to the DSH
+        session (sent via prompt_current).  But when the user addresses 小腕 herself
+        and asks her to understand / analyze the current project and suggest
+        improvements, forwarding the raw sentence makes DSH ask "which project?".
+        Instead we send a structured work request with follow=True so the watch can
+        report the completed answer back to the user.
+        """
+        t = (text or "").strip()
+        if not t or conv is None:
+            return None
+        if re.match(r"^(?:给|向|朝|对|和).*(?:发(?:个|条|一个|一条)?消息|发送消息)", t):
+            return None
+        if re.match(r"^(?:跟|对|向|和|告诉|通知)(?:它|他|她|ta)(?:说|讲|发送|发消息|告诉|通知)?[：:，,]", t, re.I):
+            return None
+        has_verb = re.search(r"了解|分析|研究|评估|思考|梳理|调研|总结|看看|看一下|查一下|规划|改进|优化|建议", t) is not None
+        if not has_verb:
+            return None
+        addressed = re.search(r"(?:^|[，,。 ])(?:小腕|你|请你|你去|你帮我|你给我|帮我|帮忙|麻烦你|我想让你|能不能|可以帮)", t) is not None
+        if not addressed:
+            return None
+        # Require a project/work/analysis object or explicit "分析/思考" intent, so
+        # casual questions like "你觉得这个怎么样" are not turned into tasks.
+        if not re.search(r"项目|代码|仓库|工程|方案|架构|系统|功能|工作|会话|实现|这个|改进|优化|分析|思考|研究|总结|建议|问题", t):
+            return None
+        sid = str(conv.get("session_id") or "").strip()
+        if not sid:
+            return None
+        title = str(conv.get("title") or "").strip()
+        workspace = str(conv.get("workspace") or "").strip()
+        head = "【小腕转交的工作请求"
+        if title:
+            head += "｜当前会话：《%s》" % title
+        if workspace:
+            head += "｜工作区：%s" % workspace
+        head += "】"
+        prompt = (
+            "%s\n用户刚才对你说：%s\n\n"
+            "请直接开始做，不要只回复计划、也不要反问；结合你已有的上下文、项目文件与可用工具认真分析。"
+            "完成后请给出：① 当前项目/问题的现状（一两句概括）；"
+            "② 还能做的改进（3–5 条，按价值与成本排序，说明理由和怎么落地）；"
+            "③ 最推荐的 1–2 个下一步。\n"
+            "最后另起一行写「语音播报摘要：」，用不超过 180 字、纯口语、无 Markdown、先结论的方式总结，"
+            "方便小腕转述给用户。"
+        ) % (head, t)
+        action = {"action": "prompt_current", "text": prompt, "follow": True, "work_task": True}
+        label = ("《%s》" % title[:14] + ("…" if len(title) > 14 else "")) if title else "这个项目"
+        answer = "好呀，我这就去认真看看%s，分析好了再告诉你呀。" % label
+        return answer, action
+
     def reply_with_action_stream(self, transcript: str, session_id: str = "", context: dict | None = None,
                                  on_sentence=None) -> tuple[str, bool, dict | None]:
         """Same contract as reply_with_action, but plain LLM replies stream
@@ -1540,6 +1599,17 @@ class VoiceAgent:
             return answer, _follow, action
         conv = self._conversation_session(self._turn_context)
         if conv is not None:
+            work = self._work_task_request(text, conv)
+            if work is not None:
+                w_answer, w_action = work
+                w_answer, w_follow, w_action = self._finalize_action(
+                    w_answer, w_action, text, bool((self._turn_context or {}).get("phone_mode")))
+                self.history.append({"role": "user", "content": text})
+                self.history.append({"role": "assistant", "content": w_answer})
+                self._trim_history()
+                self.log("VoiceAgent work-task delegated: session=%s action=%s" % (
+                    conv["session_id"][:12], bool(w_action)))
+                return w_answer, w_follow, w_action
             if self._session_message_needs_confirmation(text):
                 self._pending_session_send = {
                     "text": text,
