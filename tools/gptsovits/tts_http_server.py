@@ -632,6 +632,73 @@ def _dnsmos_ovrl(pcm):
     return float(np.mean(ovrs))
 
 
+_SPEAKER = None
+_SPEAKER_TRIED = False
+
+
+def _speaker_sim_init():
+    """加载 ERes2NetV2 说话人模型并对 refs_clean 求质心，用于 best-of-N 选更像的样。"""
+    global _SPEAKER, _SPEAKER_TRIED
+    if _SPEAKER_TRIED:
+        return _SPEAKER
+    _SPEAKER_TRIED = True
+    try:
+        import glob
+        sys.path.insert(0, os.path.join(SRC, "GPT_SoVITS", "eres2net"))
+        from ERes2NetV2 import ERes2NetV2
+        import kaldi as Kaldi
+        state = torch.load(os.path.join(SRC, "GPT_SoVITS", "pretrained_models", "sv",
+                                        "pretrained_eres2netv2w24s4ep4.ckpt"), map_location="cpu")
+        model = ERes2NetV2(baseWidth=24, scale=4, expansion=4)
+        model.load_state_dict(state); model.eval()
+
+        class _S:
+            pass
+        s = _S(); s.model = model
+
+        def emb(y16):
+            t = torch.from_numpy(np.asarray(y16, dtype=np.float32))[None, :]
+            feat = torch.stack([Kaldi.fbank(t, num_mel_bins=80, sample_frequency=16000, dither=0)])
+            with torch.no_grad():
+                e = model.forward3(feat)
+            e = e.flatten().numpy()
+            return e / (np.linalg.norm(e) + 1e-9)
+        s.emb = emb
+        from scipy.signal import resample_poly
+        embs = []
+        for p in sorted(glob.glob(os.path.join(CLEAN, "tone_*.wav"))) + [os.path.join(CLEAN, "english_happy.wav")]:
+            try:
+                x, sr = sf.read(p, dtype="float32")
+                if x.ndim > 1:
+                    x = x.mean(axis=1)
+                if sr != 16000:
+                    x = resample_poly(x, 16000, sr).astype(np.float32)
+                embs.append(emb(x))
+            except Exception:
+                traceback.print_exc()
+        if embs:
+            c = np.mean(embs, 0)
+            s.centroid = c / (np.linalg.norm(c) + 1e-9)
+            _SPEAKER = s
+    except Exception:
+        traceback.print_exc()
+        _SPEAKER = None
+    return _SPEAKER
+
+
+def _speaker_sim(pcm):
+    sp = _SPEAKER
+    if sp is None:
+        return None
+    y = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+    if len(y) < 4000:
+        return None
+    try:
+        return float(np.dot(sp.emb(y), sp.centroid))
+    except Exception:
+        return None
+
+
 def synth_pcm16k(text, emotion="neutral", temp=0.45, top_p=0.75, top_k=30,
                  use_cache=True):
     """整段合成，返回 (pcm_bytes, info_dict)。默认中性参考；仅显式 emotion=auto 才按文本选语气。"""
@@ -654,19 +721,24 @@ def synth_pcm16k(text, emotion="neutral", temp=0.45, top_p=0.75, top_k=30,
                             "synth_sec": 0.0, "bytes": len(cached), "cache": "hit"}
     t0 = time.time()
     rolls = BEST_OF if BEST_OF > 1 else 1
+    sp = _speaker_sim_init() if rolls > 1 else None
     best_pcm, best_n16, best_q, best_k = None, 0, -1.0, 0
+    best_score, best_sv = -9.0, None
     for k in range(rolls):
         sr, audio = _synth_raw_full(text, emo, float(temp), float(top_p), int(top_k))
         pcm_k, n16_k = _finalize_full_pcm(audio, sr)
         q = _dnsmos_ovrl(pcm_k) if (rolls > 1 and not _DNSMOS_FAILED) else 0.0
-        if best_pcm is None or q > best_q:
-            best_pcm, best_n16, best_q, best_k = pcm_k, n16_k, q, k
-        if k + 1 < rolls and best_q >= 3.35:
+        sv = _speaker_sim(pcm_k) if sp is not None else None
+        score = (sv + 0.15 * q) if sv is not None else q
+        if best_pcm is None or score > best_score:
+            best_pcm, best_n16, best_q, best_k, best_score, best_sv = pcm_k, n16_k, q, k, score, sv
+        if k + 1 < rolls and best_q >= 3.35 and (best_sv is None or best_sv >= 0.80):
             break
     pcm, n16 = best_pcm, best_n16
     info = {"text_used": text, "emotion": emo, "seconds": round(n16 / 16000.0, 2),
             "synth_sec": round(time.time() - t0, 2), "bytes": len(pcm), "cache": "miss",
-            "rolls": rolls, "pick": best_k, "quality": round(best_q, 3) if best_q >= 0 else None}
+            "rolls": rolls, "pick": best_k, "quality": round(best_q, 3) if best_q >= 0 else None,
+            "sv": round(best_sv, 4) if best_sv is not None else None}
     if use_cache and pcm:
         _pcm_cache_put(key, pcm)
     return pcm, info
@@ -798,10 +870,10 @@ class Handler(BaseHTTPRequestHandler):
                     text, req.get("emotion", "neutral"),
                     req.get("temp", 0.45), req.get("top_p", 0.75), req.get("top_k", 30),
                     use_cache=use_cache)
-            print("TTS %s -> %.2fs audio in %.2fs (%d bytes) cache=%s emo=%s rolls=%s pick=%s q=%s" % (
+            print("TTS %s -> %.2fs audio in %.2fs (%d bytes) cache=%s emo=%s rolls=%s pick=%s q=%s sv=%s" % (
                 info["text_used"][:40], info["seconds"], time.time() - t0,
                 len(pcm), info.get("cache"), info.get("emotion"),
-                info.get("rolls"), info.get("pick"), info.get("quality")), flush=True)
+                info.get("rolls"), info.get("pick"), info.get("quality"), info.get("sv")), flush=True)
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(len(pcm)))
@@ -809,6 +881,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Audio-Seconds", str(info["seconds"]))
             self.send_header("X-Cache", str(info.get("cache", "")))
             self.send_header("X-Emotion", str(info.get("emotion", "")))
+            self.send_header("X-Sv", str(info.get("sv", "")))
+            self.send_header("X-Pick", str(info.get("pick", "")))
+            self.send_header("X-Quality", str(info.get("quality", "")))
             self.end_headers()
             self.wfile.write(pcm)
         except Exception as exc:

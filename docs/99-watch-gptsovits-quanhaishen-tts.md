@@ -247,3 +247,11 @@
 - worker `tts_http_server.py`：新增 REFS["english"]=qhs_sp_0004.wav（refs_clean/english_happy.wav）+ `_pick_emotion`：中性 emotion 且文本里
   有 ≥2 个独立拉丁单字母时路由 english；`POST /tts "A B C D E F G"` → X-Emotion: english，85120 bytes。重启后 33/33 预热 76.67s。
 - 交付 `E:\作业\交付\泉海参GPT-SoVITS-英文单字母参考路由-20261231.zip`。
+
+## 16. 2026-12-31 03:38 best-of-2 选样加入说话人相似度（ERes2NetV2）
+
+- worker `_speaker_sim_init()`：加载 `GPT_SoVITS/pretrained_models/sv/pretrained_eres2netv2w24s4ep4.ckpt` + ERes2NetV2，
+  对 `refs_clean` 所有参考求质心；`_speaker_sim(pcm)` 计算 16k PCM 的余弦。
+- `synth_pcm16k` 的 best-of-2 score 从纯 DNSMOS 改为 `sv + 0.15*OVRL`，提前停条件加 sv>=0.80；日志/响应头加 X-Sv/X-Pick/X-Quality。
+  实测 “今天也辛苦啦…” → sv=0.8808 pick=0 q=2.842 rolls=2；e2e 网关 reply 0.44s cached，PCM 110720；33/33 预热恢复。
+- 交付 `E:\作业\交付\泉海参GPT-SoVITS-相似度选样上线-20261231.zip`。
