@@ -97,40 +97,62 @@ object PhoneLocationBridge {
         val rawTime = json.optLong("time", System.currentTimeMillis())
         val time = if (rawTime in 1_000_000_000L..9_999_999_999L) rawTime * 1000L else rawTime
         val lm = app.getSystemService(LocationManager::class.java) ?: return false
-        if (!providerAdded) {
-            try {
-                lm.addTestProvider(
-                    LocationManager.NETWORK_PROVIDER,
-                    true, false, false, false, false, false, false,
-                    Criteria.POWER_LOW, Criteria.ACCURACY_COARSE,
-                )
-                providerAdded = true
-                Log.i(TAG, "test network provider added")
-            } catch (e: Exception) {
-                Log.w(TAG, "addTestProvider(network) failed: ${e.javaClass.simpleName}: ${e.message}")
-                return false
-            }
+        if (!providerAdded && !ensureNetworkTestProvider(lm)) return false
+        val loc = Location(LocationManager.NETWORK_PROVIDER).apply {
+            latitude = lat
+            longitude = lon
+            this.accuracy = acc.toFloat()
+            this.time = time
+            elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
         }
         return try {
             lm.setTestProviderEnabled(LocationManager.NETWORK_PROVIDER, true)
-            val loc = Location(LocationManager.NETWORK_PROVIDER).apply {
-                latitude = lat
-                longitude = lon
-                this.accuracy = acc.toFloat()
-                this.time = time
-                elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
-            }
             lm.setTestProviderLocation(LocationManager.NETWORK_PROVIDER, loc)
-            lastInjectAt = System.currentTimeMillis()
-            val now = System.currentTimeMillis()
-            if (now - lastLogAt > 15_000L) {
-                lastLogAt = now
-                Log.i(TAG, "injected phone location as network: lat=${"%.5f".format(lat)} lon=${"%.5f".format(lon)} acc=${acc.toInt()} source=${json.optString("source")}")
-            }
+            markInjected(json, lat, lon, acc)
             true
+        } catch (e: IllegalArgumentException) {
+            // Something external (e.g. another test harness / shell) removed our
+            // test provider override. Re-add it and retry once.
+            Log.w(TAG, "network provider no longer test provider (${e.message}); re-adding")
+            providerAdded = false
+            if (!ensureNetworkTestProvider(lm)) return false
+            try {
+                lm.setTestProviderEnabled(LocationManager.NETWORK_PROVIDER, true)
+                lm.setTestProviderLocation(LocationManager.NETWORK_PROVIDER, loc)
+                markInjected(json, lat, lon, acc)
+                true
+            } catch (e2: Exception) {
+                Log.w(TAG, "setTestProviderLocation retry failed: ${e2.javaClass.simpleName}: ${e2.message}")
+                false
+            }
         } catch (e: Exception) {
             Log.w(TAG, "setTestProviderLocation failed: ${e.javaClass.simpleName}: ${e.message}")
             false
+        }
+    }
+
+    private fun ensureNetworkTestProvider(lm: LocationManager): Boolean {
+        return try {
+            lm.addTestProvider(
+                LocationManager.NETWORK_PROVIDER,
+                true, false, false, false, false, false, false,
+                Criteria.POWER_LOW, Criteria.ACCURACY_COARSE,
+            )
+            providerAdded = true
+            Log.i(TAG, "test network provider added")
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "addTestProvider(network) failed: ${e.javaClass.simpleName}: ${e.message}")
+            false
+        }
+    }
+
+    private fun markInjected(json: JSONObject, lat: Double, lon: Double, acc: Double) {
+        lastInjectAt = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        if (now - lastLogAt > 15_000L) {
+            lastLogAt = now
+            Log.i(TAG, "injected phone location as network: lat=${"%.5f".format(lat)} lon=${"%.5f".format(lon)} acc=${acc.toInt()} source=${json.optString("source")}")
         }
     }
 

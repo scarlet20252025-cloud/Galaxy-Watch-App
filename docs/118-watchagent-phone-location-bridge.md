@@ -26,3 +26,11 @@
 - ColorOS 省电策略可能限制后台定位；如息屏取不到位需将本 App 定位设为“始终允许”或打开 App。
 - 手机位置精度/来源依赖手机当前定位；手表真实 GPS 户外仍优先（我们只覆盖 network）。
 - 系统 `ACCESS_MOCK_LOCATION` appop 是敏感授权，已通过 ADB 为 `com.scarlet.watchagent` 开启并记录；若要撤回：`appops set com.scarlet.watchagent android:mock_location default`（定位桥会失效）。
+
+## 真机全链路验收（2027-01-01 01:17–01:21）
+- 手机 OnePlus PHP110 已开无线调试 `192.168.3.39:41809`；安装新版 `phone-debug.apk` 成功，`pm grant` 授予 FINE/COARSE/ BLUETOOTH_CONNECT/POST_NOTIFICATIONS，打开手机 PixelWeather 保持 `com.scarlet.pixelweather/.WeatherBtService` 运行；手机系统定位有真实网络定位 `network 23.02,113.92`（ColorOS 系统定位，无 Google 调用）。
+- 手表安装新版 `wear-debug.apk`（含 `/location` + `LOCQ` + weather 容错/空态改动）并打开一次 PixelWeather 让 `.wear.WearBtService` 前台运行；`content query content://com.scarlet.pixelweather.weather/location` 返回：
+  `{"type":"location","lat":23.018608,"lon":113.92358,"accuracy":22.5,"time":1798737453033,"source":"phone"}`
+- 打开高德（patched 版）后无障碍事件触发定位桥，日志 `PhoneLocationBridge: amap foreground: starting phone-location bridge` → `test network provider added` → `injected phone location as network: lat=23.01861 lon=113.92358 acc=22 source=phone`；高德“我的位置”页正常显示广州角社广场周边道路/蓝点（截图 `watch-apps/perf/phone-loc-map.png`），无任何测试 mock。
+- 发现并修复：若外部（如 `adb shell cmd location providers remove-test-provider network`）把我们的 test provider 移除，`providerAdded` 状态会残留导致 `IllegalArgumentException: network provider is not a test provider`；修复为捕获后自动重新 `addTestProvider` + 重试一次，并已重装验证。
+- 注意：此功能要求手机端保持新版 PixelWeather 及其 `WeatherBtService` 运行、手机与手表蓝牙连接、手机已有定位；ColorOS 可能在后台杀 App/限制定位，必要时给该 App 后台/始终定位权限。手表侧离开高德 45s 后自动移除 network test provider 还原系统 provider。
