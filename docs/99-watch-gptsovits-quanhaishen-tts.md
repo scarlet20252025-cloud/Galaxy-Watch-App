@@ -358,3 +358,21 @@
   3-roll×7 句：cl208_e3 sv .7924/OVRL 3.013/SIG 3.331/P808 3.800；lr_e5 .7767/2.947/3.307/3.727；
   lr_e6 .7823/3.026/3.333/3.668 → 未通过，不换线上。
 - 交付 `E:\作业\交付\泉海参GPT-SoVITS-低学习率续训否决-20261231.zip`。
+
+## 31. 2027-01-01 01:48 TTS 延迟突然升高排查与修复（公网 SSH 10022）
+
+- 现象：PCSERVER 语音合成（自由回复）时延偏高。经公网 Hub（wss://39.108.93.52:10021）实测：
+  固定回复缓存 first_pcm 0.69s；自由回复（“讲个笑话”）transcript .47s / reply 1.19s / **first_pcm 9.56s** / done 14.38s。
+- 根因（与近期改动相关）：
+  1) 12-31 05:37 把自由回复候选数 BEST_OF 从 2 改成 3（P106 每候选约 2.5s → +2.5s）；
+  2) 每个候选在 4 核 Xeon 上额外算 ERes2NetV2 说话人相似度 + DNSMOS；
+  3) `_speaker_sim_init()` 与 DNSMOS 会话是首次非缓存自由回复才懒加载（127 条预载全走缓存不会触发）→ 重启后首条自由回复额外多等。
+- 修复（worker `tts_http_server.py`，本地已提交）：
+  - `BEST_OF` 默认 3→2；第 2 个候选改用 alt 采样参数（top_p .80 / top_k 25），保留多样性；
+  - main() 启动预热里新增 `_speaker_sim_init()` 与一次 `_dnsmos_ovrl(...)`，启动日志出现 `free-reply scorer warmup done`；
+  - 重启 WatchGPTSovitsTTS + WatchVoiceGateway，/health `best_of=2`，预载 127/127 in 1.73s。
+- 修复后实测（worker 直测）：同句“诶，那我说一个：为什么香蕉从来不去看医生？” 5.34s（原首句 TTS≈8.4s，−3s）；
+  “因为它怕被剥皮呀～” 3.06s；“今天也辛苦啦，先休息一小会儿吧。” 4.23s。
+- 顺带发现：VoiceAgent 的 LLM 渠道返回 **HTTP 429**（token-plan 1-month quota exhausted，额度 01-21 16:00 UTC 重置），
+  此时自由回复会落回静态兜底“语音助手暂时出错了，请稍后再试。”（该句已缓存 0.56s）——与 TTS 延迟无关，需换 Key/渠道才能恢复自由对话。
+- 公网 SSH：`ssh -p 10022 -i ~/.ssh/id_ed25519_target -o IdentitiesOnly=yes pcserver@39.108.93.52`（本机校园网断开时用）。
