@@ -267,7 +267,9 @@ internal class ThirdPartyAppController(private val svc: AccessibilityService) {
             return
         }
         val empty = byId(r, PKG_AMAP, "tv_empty") ?: byText(r, "暂无信息")
-        if (empty != null && ticks >= 4) {
+        // Give PhoneLocationBridge time to deliver the phone location while
+        // Amap is waiting; only treat the empty view as final after ~5 s.
+        if (empty != null && ticks >= 18) {
             finish(false, "高德没拿到定位或没搜到“$dest”，请确认定位已开启并在有信号的地方再试")
             return
         }

@@ -43,6 +43,7 @@ class AssistantVolumeAccessibilityService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         AssistantSystemVolume.detach(this)
         AppControl.detach(this)
+        runCatching { PhoneLocationBridge.stopNow(applicationContext) }
         busy = false
         Log.i(TAG, "accessibility service destroyed")
         super.onDestroy()
@@ -60,7 +61,7 @@ class AssistantVolumeAccessibilityService : AccessibilityService() {
         runCatching {
             if (pkg == "com.autonavi.minimap.watch") {
                 PhoneLocationBridge.onAmapForeground(applicationContext)
-            } else {
+            } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 PhoneLocationBridge.onOtherForeground(pkg)
             }
         }.onFailure { Log.w(TAG, "foreground event hook failed: ${it.message}") }
