@@ -179,3 +179,4 @@
 - [docs/115-watchagent-work-task-progress-and-confirmation.md](docs/115-watchagent-work-task-progress-and-confirmation.md)
 - [docs/116-watchagent-phone-tones-redesign.md](docs/116-watchagent-phone-tones-redesign.md)
 - [docs/117-watchagent-netease-amap-control.md](docs/117-watchagent-netease-amap-control.md)
+- [docs/118-watchagent-phone-location-bridge.md](docs/118-watchagent-phone-location-bridge.md)

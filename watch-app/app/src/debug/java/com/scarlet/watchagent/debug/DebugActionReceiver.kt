@@ -37,6 +37,20 @@ class DebugActionReceiver : BroadcastReceiver() {
             Log.i("DebugAction", "local_voice_parse text=$text -> ${cmd?.action} | ${cmd?.confirmation}")
             return
         }
+        if (action == "location_bridge_inject") {
+            val lat = intent.getDoubleExtra("lat", Double.NaN)
+            val lon = intent.getDoubleExtra("lon", Double.NaN)
+            if (!lat.isNaN() && !lon.isNaN()) {
+                com.scarlet.watchagent.device.PhoneLocationBridge.debugInject(context, lat, lon)
+                Log.i("DebugAction", "location_bridge_inject lat=$lat lon=$lon")
+            }
+            return
+        }
+        if (action == "location_bridge_stop") {
+            com.scarlet.watchagent.device.PhoneLocationBridge.stopNow(context)
+            Log.i("DebugAction", "location_bridge_stop")
+            return
+        }
         if (action == "phone_tone") {
             if (intent.getStringExtra("target") == "connect") PhoneTones.playConnect()
             else PhoneTones.playHangup()

@@ -53,7 +53,17 @@ class AssistantVolumeAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Polling is driven explicitly by adjust(); no event handling needed.
+        // Volume automation is polling-driven (adjust()); events are only used to
+        // know whether Amap Watch is in the foreground so PhoneLocationBridge can
+        // feed the phone's location into the system network provider.
+        val pkg = event?.packageName?.toString() ?: return
+        runCatching {
+            if (pkg == "com.autonavi.minimap.watch") {
+                PhoneLocationBridge.onAmapForeground(applicationContext)
+            } else {
+                PhoneLocationBridge.onOtherForeground(pkg)
+            }
+        }.onFailure { Log.w(TAG, "foreground event hook failed: ${it.message}") }
     }
 
     /** Called on the main thread. Returns false when another request is running. */
