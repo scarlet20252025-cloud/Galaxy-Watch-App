@@ -178,3 +178,4 @@
 - [docs/114-watchagent-voice-work-task-follow.md](docs/114-watchagent-voice-work-task-follow.md)
 - [docs/115-watchagent-work-task-progress-and-confirmation.md](docs/115-watchagent-work-task-progress-and-confirmation.md)
 - [docs/116-watchagent-phone-tones-redesign.md](docs/116-watchagent-phone-tones-redesign.md)
+- [docs/117-watchagent-netease-amap-control.md](docs/117-watchagent-netease-amap-control.md)

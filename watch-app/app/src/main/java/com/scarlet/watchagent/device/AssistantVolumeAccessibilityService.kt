@@ -35,12 +35,14 @@ class AssistantVolumeAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         AssistantSystemVolume.attach(this)
+        AppControl.attach(this)
         Log.i(TAG, "accessibility service connected")
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         AssistantSystemVolume.detach(this)
+        AppControl.detach(this)
         busy = false
         Log.i(TAG, "accessibility service destroyed")
         super.onDestroy()

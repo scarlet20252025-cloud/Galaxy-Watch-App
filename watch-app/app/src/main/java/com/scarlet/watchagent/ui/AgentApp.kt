@@ -538,6 +538,7 @@ fun AgentApp() {
                 ctx.put("health", com.scarlet.watchagent.health.HealthManager.snapshot(context))
                 ctx.put("device_info", com.scarlet.watchagent.health.HealthManager.deviceInfo(context))
                 ctx.put("reminders", com.scarlet.watchagent.health.ReminderManager.listSorted(context))
+                com.scarlet.watchagent.device.MediaInfo.current(context)?.let { ctx.put("media", it) }
             }
             Log.i("WatchAgent", "voice context pixel_weather: ${pixelWeather?.toString() ?: "none"}")
             Log.i("WatchAgent", "voice context sessions=${listed.length()} current=${currentSessionId.take(12)} current_msgs=${currentMsgs.length()} directory=${directory.size}")

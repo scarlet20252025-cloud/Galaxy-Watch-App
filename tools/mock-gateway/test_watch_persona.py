@@ -1253,6 +1253,56 @@ class WorkTaskConfirmAndProgressTests(unittest.TestCase):
         self.assertIsNone(act)
         self.assertIn("没有正在分析的任务", ans)
 
+
+class MusicAndNavigationTests(unittest.TestCase):
+    def test_music_play_parsing(self):
+        from voice_actions import parse_fast_command
+        self.assertEqual(parse_fast_command("用网易云播放晴天", {})[1], {"action": "music_play", "target": "晴天"})
+        r = parse_fast_command("用网易云音乐放一首晴天 周杰伦", {})
+        self.assertEqual(r[1], {"action": "music_play", "target": "晴天 周杰伦"})
+        self.assertEqual(parse_fast_command("放一首晴天", {})[1], {"action": "music_play", "target": "晴天"})
+        self.assertEqual(parse_fast_command("我想听晴天", {})[1], {"action": "music_play", "target": "晴天"})
+        # transport and volume controls must not be treated as song titles
+        self.assertEqual(parse_fast_command("播放音乐", {})[1], {"action": "media_control", "target": "play"})
+        self.assertEqual(parse_fast_command("播放音量调到25", {})[1],
+                         {"action": "volume_set", "target": "25", "stream": "media"})
+
+    def test_amap_navigation_parsing(self):
+        from voice_actions import parse_fast_command
+        self.assertEqual(parse_fast_command("用高德导航去天安门广场", {})[1],
+                         {"action": "amap_navigate", "target": "天安门广场", "mode": "walk"})
+        self.assertEqual(parse_fast_command("高德导航到天安门", {})[1],
+                         {"action": "amap_navigate", "target": "天安门", "mode": "walk"})
+        self.assertEqual(parse_fast_command("用高德地图骑行导航去天安门", {})[1],
+                         {"action": "amap_navigate", "target": "天安门", "mode": "ride"})
+        self.assertEqual(parse_fast_command("骑车导航去天安门", {})[1],
+                         {"action": "amap_navigate", "target": "天安门", "mode": "ride"})
+        self.assertEqual(parse_fast_command("打开高德地图", {})[1],
+                         {"action": "open_app", "target": "高德地图"})
+        self.assertEqual(parse_fast_command("打开网易云音乐", {})[1],
+                         {"action": "open_app", "target": "网易云音乐"})
+
+    def test_music_and_amap_action_validation(self):
+        from voice_actions import validate_watch_action
+        ok, err = validate_watch_action({"action": "music_play", "target": "晴天"}, "播放晴天")
+        self.assertIsNone(err); self.assertEqual(ok["target"], "晴天")
+        ok, err = validate_watch_action({"action": "amap_navigate", "target": "天安门", "mode": "bike"}, "骑车导航去天安门")
+        self.assertIsNone(err); self.assertEqual(ok["mode"], "ride")
+        ok, err = validate_watch_action({"action": "amap_navigate", "target": ""}, "导航")
+        self.assertIsNone(ok)
+        ok, err = validate_watch_action({"action": "amap_navigate", "target": "天安门", "mode": "fly"}, "导航去天安门")
+        self.assertIsNone(ok)
+
+    def test_tool_schema_exposes_new_actions(self):
+        from voice_agent import VoiceAgent
+        a = VoiceAgent(api_key="", log=lambda *x: None)
+        schemas = a._tool_schemas()
+        wa = next(t for t in schemas if t["function"]["name"] == "watch_action")
+        enum = wa["function"]["parameters"]["properties"]["action"]["enum"]
+        self.assertIn("music_play", enum)
+        self.assertIn("amap_navigate", enum)
+        self.assertIn("mode", wa["function"]["parameters"]["properties"])
+
 if __name__ == "__main__":
     unittest.main()
 

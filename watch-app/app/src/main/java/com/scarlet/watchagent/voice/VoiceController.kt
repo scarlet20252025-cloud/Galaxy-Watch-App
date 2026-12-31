@@ -13,6 +13,8 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import com.scarlet.watchagent.device.AudioSettings
+import com.scarlet.watchagent.device.MediaInfo
+import com.scarlet.watchagent.device.LocalVoiceCommands
 import com.scarlet.watchagent.health.HealthManager
 import com.scarlet.watchagent.health.ReminderManager
 import com.scarlet.watchagent.network.AgentRuntime
@@ -102,6 +104,7 @@ class VoiceController(
     @Volatile private var transcriptOnly = false
     @Volatile private var phoneCall = false
     @Volatile private var phoneMuted = false
+    @Volatile private var localPhoneSkipTurn = false
     @Volatile private var phoneProactive = true
     @Volatile private var phoneConnectTonePlayed = false
     @Volatile private var phoneHangupPending = false
@@ -342,6 +345,7 @@ class VoiceController(
         transcriptOnly = false
         phoneCall = true
         phoneMuted = false
+        localPhoneSkipTurn = false
         phoneConnectTonePlayed = false
         phoneHangupPending = false
         phoneHangupCompleted = false
@@ -448,6 +452,7 @@ class VoiceController(
         followUpMode = false
         phoneCall = false
         phoneMuted = false
+        localPhoneSkipTurn = false
         phoneHangupPending = false
         phoneHangupCompleted = false
         replyExpected = false
@@ -602,6 +607,13 @@ class VoiceController(
             ctx.put("reminders", ReminderManager.listSorted(app))
             Log.i(TAG, "voice context health: $health")
         }
+        runCatching {
+            val media = MediaInfo.current(app)
+            if (media != null) {
+                ctx.put("media", media)
+                Log.i(TAG, "voice context media: $media")
+            }
+        }
     }
 
     private val listener = object : WebSocketListener() {
@@ -661,6 +673,65 @@ class VoiceController(
                 }
                 "voice.transcript" -> {
                     lastTranscript = obj.optString("text")
+                    // Fast local routing for NetEase/Amap commands: execute on the
+                    // watch and confirm through the same server TTS (voice.speak),
+                    // without waiting for the cloud LLM or letting it answer.
+                    if (!transcriptOnly) {
+                        val local = LocalVoiceCommands.parse(lastTranscript.orEmpty())
+                        if (local != null) {
+                            lastReply = local.confirmation
+                            if (phoneCall) {
+                                // Inside a phone call, keep the socket alive: execute locally, ignore the
+                                // server's/LLM's reply for this turn, then resume listening on voice.done.
+                                localPhoneSkipTurn = true
+                                Log.i(TAG, "local voice command intercepted (phone): ${local.action}")
+                                main.post {
+                                    onVoiceAction?.invoke(local.action)
+                                    onState(VoiceUiState(
+                                        phase = VoicePhase.RECORDING,
+                                        label = "我在听…",
+                                        transcript = lastTranscript,
+                                        reply = local.confirmation,
+                                    ))
+                                }
+                                main.postDelayed({
+                                    if (localPhoneSkipTurn && phoneCall && socket === webSocket) {
+                                        Log.w(TAG, "phone local command timeout, resume listening")
+                                        localPhoneSkipTurn = false
+                                        startPhoneListening()
+                                    }
+                                }, 6000L)
+                                return
+                            }
+                            Log.i(TAG, "local voice command intercepted: ${local.action}")
+                            val cur = webSocket
+                            socket = null
+                            normalClose = true
+                            stopRequested = true
+                            serverDone = true
+                            replyDone = true
+                            followUpRequested = false
+                            replyExpected = false
+                            try { cur.close(1000, "local-command") } catch (_: Exception) {}
+                            main.postDelayed({
+                                runCatching { recordThread?.interrupt() }
+                                stopReplyPlayback()
+                                releaseTrack()
+                                phase = VoicePhase.IDLE
+                                onState(VoiceUiState(
+                                    phase = VoicePhase.IDLE,
+                                    label = "已完成",
+                                    transcript = lastTranscript,
+                                    reply = local.confirmation,
+                                ))
+                                onVoiceAction?.invoke(local.action)
+                                ProactiveSpeaker.speak(context.applicationContext, local.confirmation) { ok ->
+                                    Log.i(TAG, "local voice confirmation spoken ok=$ok")
+                                }
+                            }, 90L)
+                            return
+                        }
+                    }
                     main.post {
                         onState(
                             VoiceUiState(
@@ -674,6 +745,7 @@ class VoiceController(
                 }
                 "voice.reply.append" -> {
                     val delta = obj.optString("delta")
+                    if (localPhoneSkipTurn) return
                     if (delta.isNotEmpty()) {
                         lastReply = (lastReply ?: "") + delta
                         post(VoiceUiState(
@@ -685,6 +757,7 @@ class VoiceController(
                     }
                 }
                 "voice.action" -> {
+                    if (localPhoneSkipTurn) { Log.i(TAG, "voice action ignored during local phone command"); return }
                     val action = obj.optJSONObject("action")
                     if (action != null) {
                         Log.i(TAG, "voice action: ${action.toString().take(160)}")
@@ -692,6 +765,7 @@ class VoiceController(
                     }
                 }
                 "voice.reply" -> {
+                    if (localPhoneSkipTurn) { Log.i(TAG, "voice.reply ignored during local phone command"); return }
                     replyExpected = true
                     lastReply = obj.optString("text")
                     followUpRequested = phoneCall || obj.optBoolean("follow_up", false)
@@ -721,6 +795,16 @@ class VoiceController(
                     ))
                 }
                 "voice.done" -> {
+                    if (localPhoneSkipTurn) {
+                        localPhoneSkipTurn = false
+                        serverDone = true
+                        replyDone = true
+                        Log.i(TAG, "phone local command done: skip server reply and resume listening")
+                        main.post {
+                            if (phoneCall && !turnCancelled && socket === webSocket) startPhoneListening()
+                        }
+                        return
+                    }
                     if (transcriptOnly) {
                         serverDone = true
                         normalClose = true
@@ -782,6 +866,7 @@ class VoiceController(
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
             if (webSocket !== socket) return
             if (bytes.size == 0) return
+            if (localPhoneSkipTurn) return
             val data = bytes.toByteArray()
             synchronized(replyPcm) { replyPcm.write(data) }
             if (replyHeaderReceived && !transcriptOnly && phase == VoicePhase.PLAYING) {
@@ -795,6 +880,7 @@ class VoiceController(
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             Log.w(TAG, "voice ws failure same=${webSocket === socket} phase=$phase stop=$stopRequested err=${t.javaClass.simpleName}:${t.message}")
             if (webSocket !== socket) return
+            localPhoneSkipTurn = false
             if (normalClose) {
                 if (webSocket === socket) releaseTrack()
                 return
@@ -811,6 +897,7 @@ class VoiceController(
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             Log.i(TAG, "voice ws closed: $code $reason")
             if (webSocket !== socket) return
+            localPhoneSkipTurn = false
             if (!normalClose && (phase == VoicePhase.ACKNOWLEDGING || phase == VoicePhase.CONNECTING || phase == VoicePhase.RECORDING || phase == VoicePhase.WAITING)) {
                 if (phoneCall) {
                     post(VoiceUiState(phase = VoicePhase.ERROR, label = "通话已断开，点重试", transcript = lastTranscript, reply = lastReply))

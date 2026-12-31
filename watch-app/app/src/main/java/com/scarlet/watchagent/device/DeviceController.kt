@@ -38,7 +38,7 @@ object DeviceController {
     private const val TAG = "DeviceController"
     private const val ASSISTANT_STREAM = 11
     private val DEVICE_ACTIONS = setOf(
-        "open_app", "open_system_settings", "media_control",
+        "open_app", "open_system_settings", "media_control", "music_play", "amap_navigate",
         "volume_up", "volume_down", "volume_set",
         "dnd_on", "dnd_off",
         "brightness_set", "brightness_up", "brightness_down",
@@ -85,6 +85,31 @@ object DeviceController {
                 "open_app" -> openApp(app, action.optString("target").trim())
                 "open_system_settings" -> openSystemSettings(app, action.optString("target").trim())
                 "media_control" -> mediaControl(app, action.optString("target").trim())
+                "music_play" -> {
+                    val q = action.optString("target").trim().ifBlank { action.optString("text").trim() }
+                    if (q.isBlank()) {
+                        toast(app, "要听哪首歌呀？")
+                    } else {
+                        toast(app, "正在用网易云找《$q》…")
+                        AppControl.neteasePlay(q) { ok, msg ->
+                            Log.i(TAG, "music_play result ok=$ok msg=$msg")
+                            if (!ok) toast(app, msg)
+                        }
+                    }
+                }
+                "amap_navigate" -> {
+                    val dest = action.optString("target").trim().ifBlank { action.optString("text").trim() }
+                    val mode = action.optString("mode").trim().ifBlank { "walk" }
+                    if (dest.isBlank()) {
+                        toast(app, "要导航去哪里呀？")
+                    } else {
+                        toast(app, "正在用高德规划去${dest}的路线…")
+                        AppControl.amapNavigate(dest, mode) { ok, msg ->
+                            Log.i(TAG, "amap_navigate result ok=$ok msg=$msg")
+                            toast(app, msg)
+                        }
+                    }
+                }
                 "volume_up", "volume_down", "volume_set" -> volume(app, act, action)
                 "dnd_on" -> setDnd(app, true)
                 "dnd_off" -> setDnd(app, false)
@@ -175,6 +200,10 @@ object DeviceController {
 
     private val APP_PACKAGES = mapOf(
         "天气" to listOf("com.scarlet.pixelweather"),
+        "网易云音乐" to listOf("com.netease.cloudmusic.watch"),
+        "音乐" to listOf("com.netease.cloudmusic.watch"),
+        "高德地图" to listOf("com.autonavi.minimap.watch"),
+        "地图" to listOf("com.autonavi.minimap.watch"),
         "三星健康" to listOf("com.samsung.android.wear.shealth"),
         "健康监测" to listOf("com.samsung.android.shealthmonitors", "com.samsung.android.shealthmonitor"),
     )
@@ -212,9 +241,16 @@ object DeviceController {
             if (launchPackage(context, "com.scarlet.pixelweather")) return
         }
         // Normalise parser aliases (e.g. "weather") to the canonical Chinese key.
+        if (key in listOf("网易云", "网易云音乐", "netease", "云音乐")) {
+            if (launchPackage(context, "com.netease.cloudmusic.watch")) return
+        }
+        if (key in listOf("高德", "高德地图", "amap", "gaode")) {
+            if (launchPackage(context, "com.autonavi.minimap.watch")) return
+        }
         val canonical = when (key) {
             "weather", "像素天气", "天气预报" -> "天气"
             "music", "网易云音乐", "qq音乐", "spotify" -> "音乐"
+            "高德", "高德地图", "amap", "gaode" -> "高德地图"
             "health", "samsunghealth" -> "三星健康"
             "shm", "healthmonitor" -> "健康监测"
             "clock", "alarm" -> "时钟"

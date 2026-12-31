@@ -29,7 +29,14 @@ class DebugActionReceiver : BroadcastReceiver() {
         if (intent.hasExtra("delay_sec")) payload.put("delay_sec", intent.getLongExtra("delay_sec", 0L))
         if (intent.hasExtra("minutes")) payload.put("minutes", intent.getIntExtra("minutes", 0))
         intent.getStringExtra("repeat")?.let { payload.put("repeat", it) }
+        intent.getStringExtra("mode")?.let { payload.put("mode", it) }
         Log.i("DebugAction", "dispatch $payload")
+        if (action == "local_voice_parse") {
+            val text = intent.getStringExtra("text")?.trim().orEmpty()
+            val cmd = com.scarlet.watchagent.device.LocalVoiceCommands.parse(text)
+            Log.i("DebugAction", "local_voice_parse text=$text -> ${cmd?.action} | ${cmd?.confirmation}")
+            return
+        }
         if (action == "phone_tone") {
             if (intent.getStringExtra("target") == "connect") PhoneTones.playConnect()
             else PhoneTones.playHangup()

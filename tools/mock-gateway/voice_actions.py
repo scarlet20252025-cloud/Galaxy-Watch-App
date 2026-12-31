@@ -66,6 +66,8 @@ ACTION_SPECS = {
     "open_app": _spec("打开手表上的应用", "low", "应用名：天气/音乐/时钟/日历/计算器/三星健康/健康监测/watchagent 等", category="device"),
     "open_system_settings": _spec("打开手表系统设置页（只打开页面，不代替用户修改）", "low", "wifi/bluetooth/sound/display/location/date/apps/battery/storage/accessibility/airplane/nfc/security/developer/unknown_sources/root/watchface/notification_access/health_connect", category="device"),
     "media_control": _spec("控制正在播放的媒体", "low", "play/pause/toggle/next/previous/stop", category="device"),
+    "music_play": _spec("用网易云音乐手表版按歌名搜索并播放", "low", "歌名，最好带歌手；例如“晴天 周杰伦”", category="device"),
+    "amap_navigate": _spec("用高德地图手表版搜索目的地并开始导航（步行或骑行）", "low", "目的地名称；mode=walk/ride（默认 walk）", category="device"),
     "volume_up": _spec("调大音量", "low", "stream 可选 assistant/media/system/ring/notification/alarm/voice_call；assistant=语音助手播报增益（含“说话大声/小声”），media=媒体，system=系统，ring=铃声，notification=通知，alarm=闹钟，voice_call=通话", category="device"),
     "volume_down": _spec("调小音量", "low", "stream 可选 assistant/media/system/ring/notification/alarm/voice_call；assistant=语音助手播报增益（含“说话大声/小声”），media=媒体，system=系统，ring=铃声，notification=通知，alarm=闹钟，voice_call=通话", category="device"),
     "volume_set": _spec("把音量调到百分比", "low", "0 到 100；stream 可选 assistant/media/system/ring/notification/alarm/voice_call；assistant=语音助手播报增益（含“说话大声/小声”），media=媒体，system=系统，ring=铃声，notification=通知，alarm=闹钟，voice_call=通话", category="device"),
@@ -94,12 +96,13 @@ ALLOWED_ACTIONS = set(ACTION_SPECS)
 
 APP_ALIASES = {
     "天气": "天气", "像素天气": "天气", "天气预报": "天气", "weather": "天气",
-    "音乐": "音乐", "网易云音乐": "音乐", "qq音乐": "音乐", "spotify": "音乐", "music": "音乐",
+    "音乐": "音乐", "网易云音乐": "网易云音乐", "网易云": "网易云音乐", "云音乐": "网易云音乐", "qq音乐": "音乐", "spotify": "音乐", "music": "音乐",
     "时钟": "时钟", "时钟应用": "时钟", "日历": "日历", "计算器": "计算器", "秒表": "秒表",
     "健康": "三星健康", "三星健康": "三星健康", "samsunghealth": "三星健康", "health": "三星健康",
     "健康监测": "健康监测", "shm": "健康监测", "healthmonitor": "健康监测",
     "watchagent": "watchagent", "手表助手": "watchagent", "小腕": "watchagent", "助手": "watchagent",
-    "指南针": "指南针", "地图": "地图", "心率": "心率", "睡眠": "睡眠", "录音机": "录音机",
+    "指南针": "指南针", "地图": "高德地图", "高德": "高德地图", "高德地图": "高德地图", "amap": "高德地图", "gaode": "高德地图",
+    "心率": "心率", "睡眠": "睡眠", "录音机": "录音机",
     "电话": "电话", "联系人": "联系人", "信息": "信息", "短信": "短信",
 }
 
@@ -1061,6 +1064,26 @@ def validate_watch_action(action, user_text: str = ""):
     if act == "media_control":
         if target not in ("play", "pause", "toggle", "next", "previous", "stop"):
             return None, "媒体控制只能是 play/pause/toggle/next/previous/stop。"
+    if act == "music_play":
+        q = target or text
+        if not q:
+            return None, "要听哪首歌呀？"
+        if len(q) > 80:
+            return None, "歌名太长了，换短一点的歌名或歌手吧。"
+        action["target"] = q
+    if act == "amap_navigate":
+        dest = target or text
+        if not dest:
+            return None, "要导航去哪里呀？"
+        if len(dest) > 80:
+            return None, "目的地名称太长了，说短一点吧。"
+        mode = str(action.get("mode") or "walk").strip().lower()
+        if mode in ("bike", "cycling", "骑行", "骑车", "自行车"):
+            mode = "ride"
+        if mode not in ("walk", "ride"):
+            return None, "导航方式只能是步行(walk)或骑行(ride)。"
+        action["target"] = dest
+        action["mode"] = mode
     if act == "alarm_set":
         if not re.fullmatch(r"\d{1,2}:\d{2}", target):
             return None, "闹钟时间需要用 HH:MM 格式。"
@@ -2056,6 +2079,51 @@ def parse_fast_command(text: str, context: dict | None = None):
         return "好呀，上一首。", {"action": "media_control", "target": "previous"}
     if re.fullmatch(r"(?:停止播放|停止音乐|关闭音乐|停止放歌)(?:吧|啊)?", t):
         return "好呀，停止播放。", {"action": "media_control", "target": "stop"}
+
+    # music: NetEase Cloud Music watch — search and play a specific song
+    rw = raw.strip("，。！？!? \t\n")
+
+    def _song_query(raw_q: str) -> str:
+        q = (raw_q or "").strip("：:，,。！!？? ")
+        q = re.sub(r"^(?:一首|首|歌曲|首歌|一下|那首|这首)\s*", "", q)
+        q = re.sub(r"(?:这首歌|的歌|吧|呀|好吗|可以吗|谢谢)$", "", q).strip()
+        return q
+
+    _MUSIC_STOP = {"", "歌", "歌曲", "音乐", "歌单", "电台", "吧", "啊", "呀", "一首", "首歌", "歌儿", "歌曲名"}
+
+    def _music_query_ok(q: str) -> bool:
+        if not q or q in _MUSIC_STOP:
+            return False
+        # Never hijack volume / transport / device controls such as “播放音量调到25”.
+        if re.search(r"音量|调到|调大|调小|大声|小声|静音|亮度|屏幕|设置|打开|关闭|暂停|停止|下一首|上一首|音乐|歌曲|歌单|电台|声音|播放器|视频|电话|语音", q):
+            return False
+        return True
+
+    m = re.match(r"^(?:用|打开|通过)?\s*(?:网易云音乐|网易云|云音乐)\s*(?:来|给我|帮我)?\s*(?:播放|放|听|搜|搜索)\s*(?:一下|一首|歌曲|首歌)?\s*[：:，,]?\s*(.+?)\s*$", rw)
+    if m:
+        q = _song_query(m.group(1))
+        if _music_query_ok(q):
+            return "好呀，用网易云给你放《%s》。" % q[:30], {"action": "music_play", "target": q}
+    m = re.match(r"^(?:帮我|给我|我想|我要)?\s*(?:播放|放|来)\s*(?:一首|首|一下)?\s*(.+?)\s*(?:这首歌|的歌)?\s*(?:吧|呀|好吗)?$", rw)
+    if m:
+        q = _song_query(m.group(1))
+        if _music_query_ok(q):
+            return "好呀，用网易云给你放《%s》。" % q[:30], {"action": "music_play", "target": q}
+    m = re.match(r"^(?:我想听|我要听|想听)\s*(.+?)\s*(?:这首歌)?\s*(?:吧|呀|好吗)?$", rw)
+    if m:
+        q = _song_query(m.group(1))
+        if _music_query_ok(q) and len(q) <= 20 and not re.search(r"^(?:你|我|他|她|它|这|那|一下)|说话|声音|唱歌|什么", q):
+            return "好呀，用网易云给你放《%s》。" % q[:30], {"action": "music_play", "target": q}
+
+    # Amap Watch navigation: plan a walking/cycling route and start navigation
+    nav_mode = "ride" if re.search(r"骑车|骑行|自行车|单车|bike|cycling", rw, re.I) else "walk"
+    m = re.match(r"^(?:帮我|给我|请)?\s*(?:用)?\s*(?:高德(?:地图)?|地图)?\s*(?:骑行|骑车|步行|走路)?\s*(?:导航|带路|带我|领路)\s*(?:一下)?\s*(?:去|到)\s*(.+?)\s*(?:怎么走|吧|呀|好吗)?$", rw)
+    if m:
+        dest = m.group(1).strip("：:，,。 ")
+        dest = re.sub(r"^(?:目的地|地点)\s*", "", dest)
+        if dest:
+            label = "骑行" if nav_mode == "ride" else "步行"
+            return "好呀，正在用高德给你规划去%s的%s路线～" % (dest[:24], label), {"action": "amap_navigate", "target": dest, "mode": nav_mode}
 
     # per-stream volume: assistant / media / system / ring / notification / alarm / voice_call
     volume = _parse_volume_command(t)
