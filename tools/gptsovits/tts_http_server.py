@@ -96,6 +96,7 @@ DEF_GPT = r"D:\GPT-SoVITS\weights\fix2ft_sfxclean-e2.ckpt"
 DEF_SOVITS = r"D:\GPT-SoVITS\weights\quanhaishen_cl208_e3_s624.pth"
 DNSMOS_DIR = os.environ.get("GPT_DNSMOS_DIR", r"D:\GPT-SoVITS\dnsmos")
 BEST_OF = max(1, int(os.environ.get("GPT_BEST_OF", "2")))
+EARLY_STOP_SCORE = float(os.environ.get("GPT_EARLY_STOP_SCORE", "1.26"))
 AI_FIX = lambda t: re.sub(r"(?i)(?<![A-Za-z])AI(?![A-Za-z])", "诶艾", t)
 DEFAULT_REWRITES = [("集火", "集中火力"), ("等一下", "等等"), ("不是吧", "不会吧")]
 
@@ -729,22 +730,39 @@ def synth_pcm16k(text, emotion="neutral", temp=0.45, top_p=0.75, top_k=30,
     sp = _speaker_sim_init() if rolls > 1 else None
     best_pcm, best_n16, best_q, best_k = None, 0, -1.0, 0
     best_score, best_sv = -9.0, None
-    for k in range(rolls):
-        # 第 3 个候选换采样参数（top_p .80 / top_k 25）增加多样性：33 条固定回复实测 sv .8093→.8170、OVRL 2.959→2.980
-        tp, tk = (0.80, 25) if (rolls >= 2 and k > 0 and k == rolls - 1) else (float(top_p), int(top_k))
-        sr, audio = _synth_raw_full(text, emo, float(temp), tp, tk)
-        pcm_k, n16_k = _finalize_full_pcm(audio, sr)
-        q = _dnsmos_ovrl(pcm_k) if (rolls > 1 and not _DNSMOS_FAILED) else 0.0
-        sv = _speaker_sim(pcm_k) if sp is not None else None
-        score = (sv + 0.15 * q) if sv is not None else q
-        if best_pcm is None or score > best_score:
-            best_pcm, best_n16, best_q, best_k, best_score, best_sv = pcm_k, n16_k, q, k, score, sv
-        if k + 1 < rolls and best_q >= 3.35 and (best_sv is None or best_sv >= 0.80):
-            break
+    tries = 0
+    from concurrent.futures import ThreadPoolExecutor
+    pool = ThreadPoolExecutor(max_workers=2)
+    try:
+        for k in range(rolls):
+            tries = k + 1
+            # 第 2 个候选换采样参数（top_p .80 / top_k 25）增加多样性
+            tp, tk = (0.80, 25) if (rolls >= 2 and k > 0 and k == rolls - 1) else (float(top_p), int(top_k))
+            sr, audio = _synth_raw_full(text, emo, float(temp), tp, tk)
+            pcm_k, n16_k = _finalize_full_pcm(audio, sr)
+            q, sv = 0.0, None
+            # SV 与 DNSMOS 都是 CPU 打分：并行跑（~0.45s + ~0.49s -> 约 0.6s）压掉一半评分时间
+            fq = pool.submit(_dnsmos_ovrl, pcm_k) if (rolls > 1 and not _DNSMOS_FAILED) else None
+            fs = pool.submit(_speaker_sim, pcm_k) if sp is not None else None
+            if fs is not None:
+                sv = fs.result()
+            if fq is not None:
+                q = fq.result()
+            score = (sv + 0.15 * q) if sv is not None else q
+            if best_pcm is None or score > best_score:
+                best_pcm, best_n16, best_q, best_k, best_score, best_sv = pcm_k, n16_k, q, k, score, sv
+            if k + 1 < rolls:
+                # 相似度评分达标就提前停：真实 16 句对照，T=1.26 时 12/16 句省掉第 2 个候选（sv .8184→.8206、OVRL 3.051→3.028）
+                if best_sv is not None and best_score >= EARLY_STOP_SCORE:
+                    break
+                if best_sv is None and best_q >= 3.35:
+                    break
+    finally:
+        pool.shutdown(wait=False)
     pcm, n16 = best_pcm, best_n16
     info = {"text_used": text, "emotion": emo, "seconds": round(n16 / 16000.0, 2),
             "synth_sec": round(time.time() - t0, 2), "bytes": len(pcm), "cache": "miss",
-            "rolls": rolls, "pick": best_k, "quality": round(best_q, 3) if best_q >= 0 else None,
+            "rolls": rolls, "tries": tries, "pick": best_k, "quality": round(best_q, 3) if best_q >= 0 else None,
             "sv": round(best_sv, 4) if best_sv is not None else None}
     if use_cache and pcm:
         _pcm_cache_put(key, pcm)
@@ -907,10 +925,10 @@ class Handler(BaseHTTPRequestHandler):
                     text, req.get("emotion", "neutral"),
                     req.get("temp", 0.45), req.get("top_p", 0.75), req.get("top_k", 30),
                     use_cache=use_cache)
-            print("TTS %s -> %.2fs audio in %.2fs (%d bytes) cache=%s emo=%s rolls=%s pick=%s q=%s sv=%s" % (
+            print("TTS %s -> %.2fs audio in %.2fs (%d bytes) cache=%s emo=%s rolls=%s tries=%s pick=%s q=%s sv=%s" % (
                 info["text_used"][:40], info["seconds"], time.time() - t0,
                 len(pcm), info.get("cache"), info.get("emotion"),
-                info.get("rolls"), info.get("pick"), info.get("quality"), info.get("sv")), flush=True)
+                info.get("rolls"), info.get("tries"), info.get("pick"), info.get("quality"), info.get("sv")), flush=True)
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(len(pcm)))

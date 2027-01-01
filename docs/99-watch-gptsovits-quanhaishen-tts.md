@@ -385,3 +385,16 @@
     first_pcm 6.28s、4 句共 499200 bytes（此时 best_of=2 + 6dB 柔化，未再触发 429）。
   - 固定回复“今天天气怎么样？”→ 拆成两句命中预载片段缓存，first_pcm 0.26s、129920 bytes。
 - 剩余可提速选项：自由回复 BEST_OF 1（每句少一半候选，但失去相似度/DNSMOS 选优）；当前默认 2。
+
+## 33. 2027-01-01 11:20 保留相似度选样下的延迟优化：SV+DNSMOS 并行评分 + 早停（score≥1.26）
+
+- PCSERVER 实测 CPU 打分开销：SV 嵌入 0.45s(2s音频)/0.66s(4s音频)，DNSMOS 0.49s(2s音频) → 单候选约 1s 评分。
+- worker `synth_pcm16k` 改动（备份 `tts_http_server.py.bak-before-parallel-scoring`）：
+  1) 每个候选的 `_dnsmos_ovrl` 与 `_speaker_sim` 丢进 ThreadPoolExecutor(2) 并行（~0.45+0.49→约0.6s）；
+  2) 早停：候选 0 的 `score = sv + 0.15*OVRL >= 1.26` 就直接采用、不再生成候选 1
+     （真实 16 句 worker 口径对照：停 12/16，sv .8184→.8206、OVRL 3.051→3.028）；
+     日志新增 `tries=`；X-Stop 阈值可用环境变量 `GPT_EARLY_STOP_SCORE` 调。
+- 实测（5 条全新未缓存句）：耗时 3.50 / 1.28 / 1.51 / 2.50 / 1.67s（平均 2.09s；均值音频 2.42s）；3/5 句 tries=1。
+  对比之前（修复后 B2 均值 3.62s/句，音频 2.74s）RTF 1.32→0.86；端到端经 Hub 自由回复 first_pcm：
+  9.56s（3候选）→ 6.28s（2候选）→ **3.92s**；done 29.31s→10.48s。
+- 保留：SV 相似度仍参与选样（并用于早停决策）；BEST_OF=2（第 2 候选 alt 参数）。
