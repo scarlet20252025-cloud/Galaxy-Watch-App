@@ -32,3 +32,10 @@
 - 构建：`gradle --no-daemon ... :app:assembleDebug` → `BUILD SUCCESSFUL in 40s`；安装到 `192.168.3.4:40153` 成功。
 - 真机验证日志见上；候选列表由 ProactiveSpeaker 用 GPT-SoVITS 语音播报已确认连接并收到回复文本（完整长句音频仍在播放时记录截断）。
 - 收尾：HOME、高德 force-stop、`screen_off_timeout=15000`、`stay_on_while_plugged_in=0`、定位 test provider 已清理（`provider [mock]` 计数 0）。
+
+## 5. PCSERVER 公网 SSH 部署补记（2027-01-01 12:10）
+- 当前外网通过公网 FRP SSH 入口（39.108.93.52:10022 → PCSERVER:22）可访问 PCSERVER，无需等回校网。
+- 对比哈希发现 PCSERVER 语音网关文件落后且 **x-asr 热词文件缺失**：`voice_agent.py` / `voice_actions.py` / `watch_persona.py` 仍是旧版，`models/x-asr-zh-en/hotwords.txt` 无“湿地公园”。这解释了 ASR 把“湿地”听成“实地”。
+- 已在本地把 `sherpa_asr.py` 增加 `实地公园/失地公园/湿的公园 → 湿地公园` 纠错，`asr-hotwords-zh.txt` 增补“湿地公园/燕岭湿地公园/荔香湿地公园/银山湿地公园/导航附近”热词；单测 160 项通过。
+- 已通过公网 scp 上传最新 `voice_agent.py`、`voice_actions.py`、`watch_persona.py`、`sherpa_asr.py`、`asr-hotwords-zh.txt`，并把热词写入 `models/x-asr-zh-en/hotwords.txt`；远端备份在 `tools/mock-gateway/bak-20270101-1210/`；上传后哈希与本地逐字节一致，远端 `py_compile` 通过，GPT-SoVITS worker `/health` 正常。
+- 因当时手表仍有一条活跃的语音 WebSocket（用户在外使用电话模式/导航），未立刻重启网关；已启动空闲重启看守脚本 `E:/肥鱼不乐园/tools/voice-gateway-restart-when-idle.sh`，等 8766 无活动连接后自动 `schtasks /End` + `/Run WatchVoiceGateway` 并检查 `https://39.108.93.52:10021/health`。

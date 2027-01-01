@@ -83,6 +83,7 @@ _STARFIELD_RE = re.compile(r"(?:心际|星迹|星际)拓荒|星际拓慌|星纪�
 _PLAY_RE = re.compile(r"拓荒丸(?=什么)")
 _TIMER_RE = re.compile(r"(?<!规)定时期|定时汽")
 _TIMERQI_RE = re.compile(r"计时气(?=器|$)")
+_WETLAND_RE = re.compile(r"实地公园|失地公园|湿的公园")
 _OPEN_RE = re.compile(r"^(来开|那开)(?=勿扰|手电|蓝牙|设置|闹钟|计时器|亮|音量|消息|会话)")
 
 
@@ -109,6 +110,7 @@ def normalize_transcript(text):
     t = _PLAY_RE.sub("拓荒玩", t)
     t = _TIMER_RE.sub("定时器", t)
     t = _TIMERQI_RE.sub("计时器", t)
+    t = _WETLAND_RE.sub("湿地公园", t)
     t = _OPEN_RE.sub("打开", t)
     t = _WAN_RE.sub("小腕", t)
     return t
