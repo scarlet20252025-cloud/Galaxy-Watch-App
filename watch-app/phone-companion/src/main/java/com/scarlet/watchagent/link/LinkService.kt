@@ -38,6 +38,10 @@ class LinkService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
+        // Keep the remote DSH WebSocket alive while the hub service runs in the
+        // background (approval notifications / session updates).
+        DshClient.init(this)
+        DshClient.startIfConfigured()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -68,8 +72,8 @@ class LinkService : Service() {
             )
             val notification = Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_link)
-                .setContentTitle("WatchAgent 手机桥运行中")
-                .setContentText("手表可按需获取手机定位与三星健康睡眠")
+                .setContentTitle("小腕中枢运行中")
+                .setContentText("手表桥与 DSH 远程连接保持后台运行")
                 .setContentIntent(open)
                 .setOngoing(true)
                 .setShowWhen(false)

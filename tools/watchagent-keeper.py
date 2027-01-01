@@ -267,7 +267,7 @@ def start_gateway():
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     cmd = [PY, "tools/mock-gateway/server.py",
-           "--host", "127.0.0.1,192.168.137.1", "--port", str(GATEWAY_PORT),
+           "--host", "0.0.0.0", "--port", str(GATEWAY_PORT),
            "--voice-mode", "tts", "--tts-backend", "none",
            "--tls-cert", TLS_CERT, "--tls-key", TLS_KEY,
            "--auth-token-file", AUTH_TOKEN_FILE,

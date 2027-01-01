@@ -1,6 +1,6 @@
-# 去掉像素天气依赖：WatchAgent Link 手机伴侣与按需蓝牙客户端
+# 去掉像素天气依赖：小腕中枢（原 WatchAgent Link）与按需蓝牙客户端
 
-日期：2027-01-01（代码与 APK 已构建；手机伴侣尚未安装，PixelWeather 尚未卸载）
+日期：2027-01-01（代码与 APK 已构建；小腕中枢尚未安装，PixelWeather 尚未卸载）
 
 ## 背景
 
@@ -20,7 +20,7 @@
         → 仍是 gps+network test provider 注入，离开即关闭流并移除 provider
   └─ 健康刷新时（90 秒防抖）：WatchPhoneLink.fetchSleep → 发 SLEQ 读一次，10 分钟缓存
 
-手机伴侣 APK：com.scarlet.watchagent.link（watch-app/phone-companion）
+小腕中枢 APK：com.scarlet.watchagent.link（watch-app/phone-companion）
   └─ 低重要性前台 LinkService：RFCOMM 监听 UUID_REQUEST（仅定位/睡眠/心跳）
         LOCQ 单次定位 / LOCS 每秒定位流 / SLEQ Samsung Health 睡眠 / PING
   └─ 平台 LocationManager（gps/network/passive，lastKnown + 监听），不使用 Google/Fused；
@@ -51,16 +51,27 @@
    - 睡眠问答能读到 Samsung Health 数据（`SLEQ`）。
 7. 验证通过后在手表卸载 PixelWeather（`pm uninstall com.scarlet.pixelweather`），确认无 WatchAgent 依赖后再决定是否归档删除工程目录（当前保留 `ZeusWatch-Pixel` 不删，避免丢参考数据）。
 
+## 真机切换验证（2027-01-01 16:38–16:41）
+
+- 手机安装完整版小腕中枢（包名仍为 `com.scarlet.watchagent.link`，显示名“小腕中枢”），授予蓝牙/定位/后台定位/通知与三星健康全部读取权限。
+- 停用旧手机 PixelWeather 后，手表安装新版 WatchAgent（`BLUETOOTH_CONNECT`、`mock_location=allow`）：
+  - 高德前台：`WatchPhoneLink: phone peer: name=一加 Ace 2V` → `location stream connected; LOCS sent` → `PhoneLocationBridge: injected phone location as gps+network: lat=23.01859 lon=113.92355 acc=22 source=phone`；手机端 `WatchLinkService: command=LOCS`、`LOCS frames=1 last={...source:phone}`。
+  - 退出高德（HOME）后约 1 秒定位流关闭并移除测试 provider；高德重新前台时自动重连。
+  - 睡眠：`WatchPhoneLink: SLEQ: sleep updated minutes=243 nights=4`，手机端 `WatchLinkService: command=SLEQ` → `SLEQ reply {"ok":true,...sleep_minutes":243,"sleep_score":61,...}`（与三星健康读取的 4 小时 3 分一致）。
+- **PixelWeather 已卸载**：`pm uninstall com.scarlet.pixelweather` 在手表与手机均返回 `Success`；卸载后再次打开高德定位流与 SLEQ 读取仍正常。手表端不再有 WearBtService 常驻监听。
+- 注意：SLEQ 与 LOCS 并发测试时曾出现 RFCOMM 第二连接未被及时 accept（高德前台期间触发健康刷新导致 SLEQ 失败）；退出高德、定位流关闭后 SLEQ 正常。健康刷新与导航同时进行的极端场景下，手机会在下一次健康刷新重试睡眠读取。
+- 收尾：手表 `screen_off_timeout=15000`、`stay_on_while_plugged_in=0`、HOME、无 `[mock]` provider。
+
 ## 验证记录与当前状态
 
 - 2027-01-01 15:45：子代理 `phone-link` 完成代码，两个构建 `BUILD SUCCESSFUL`。
 - 2027-01-01 15:47：清理剩余 PixelWeather 引用后 `:app:assembleDebug` 再次 `BUILD SUCCESSFUL`。
-- **尚未安装**新 WatchAgent / 手机伴侣（手表现装仍是 15:39 的导航修复 APK，仍通过旧 PixelWeather 读取定位；手机无线调试端口 46888 处于 offline/未开启）。因此**尚未卸载**手表/手机 PixelWeather；待手机 ADB 可用后完成切换与真机验证。
+- **尚未安装**新 WatchAgent / 小腕中枢（手表现装仍是 15:39 的导航修复 APK，仍通过旧 PixelWeather 读取定位；手机无线调试端口 46888 处于 offline/未开启）。因此**尚未卸载**手表/手机 PixelWeather；待手机 ADB 可用后完成切换与真机验证。
 
 ## 权限与风险
 
-- 手机伴侣需 `BLUETOOTH_CONNECT`、`ACCESS_FINE_LOCATION`/`ACCESS_COARSE_LOCATION`/`ACCESS_BACKGROUND_LOCATION`、`POST_NOTIFICATIONS`、`FOREGROUND_SERVICE_CONNECTED_DEVICE`、`RECEIVE_BOOT_COMPLETED`、三星健康 `health.READ_SLEEP`。
+- 小腕中枢需 `BLUETOOTH_CONNECT`、`ACCESS_FINE_LOCATION`/`ACCESS_COARSE_LOCATION`/`ACCESS_BACKGROUND_LOCATION`、`POST_NOTIFICATIONS`、`FOREGROUND_SERVICE_CONNECTED_DEVICE`、`RECEIVE_BOOT_COMPLETED`、三星健康 `health.READ_SLEEP`。
 - 手表 WatchAgent Manifest 新增 `BLUETOOTH_CONNECT`；现有 UI 不会请求该运行时权限，需 `pm grant` 或在系统设置授权，否则 `WatchPhoneLink` 找不到手机并静默失败（高德定位桥失效）。
 - Samsung Health Data SDK 睡眠读取需要三星健康开发者模式与手机弹窗授权；新包名需重新授权（授权不随旧应用迁移）。
 - 手机定位后台受 ColorOS 电池优化影响；Activity 只弹前台定位，后台“始终允许”需手动设置。
-- 新手机伴侣只有定位/睡眠，不再提供天气数据；WatchAgent 语音天气不再注入 `pixel_weather`（LLM 可按用户说的城市查询）。原生三星天气依赖定位桥，不受影响。
+- 新小腕中枢只有定位/睡眠，不再提供天气数据；WatchAgent 语音天气不再注入 `pixel_weather`（LLM 可按用户说的城市查询）。原生三星天气依赖定位桥，不受影响。

@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">WatchAgent 手机桥</string>
-    <string name="intro">最小手机伴侣：只做两件事 —— 给手表提供手机定位流，以及通过三星健康读取最近睡眠。不包含天气功能。\n\n使用前请授予蓝牙、定位（建议「始终允许」）与通知权限；三星健康睡眠需先在三星健康 App 里开启「数据读取开发者模式」再授权。服务启动后会常驻低优先级通知，手表只会在需要时主动连接。</string>
+    <string name="app_name">小腕中枢</string>
+    <string name="intro">小腕中枢 = 手表桥接 + 三星健康 + 手机远程管理 DSH。\n\n蓝牙桥只响应手表按需连接（定位流、睡眠、健康）；DSH 远程管理支持会话、聊天、审批、模型与通知；三星健康数据来自手机端三星健康 SDK。\n\n请授予蓝牙、定位（建议始终允许）、通知与三星健康数据读取权限。</string>
     <string name="status_title">当前权限状态</string>
     <string name="btn_request_permissions">授予蓝牙 / 定位 / 通知权限</string>
     <string name="btn_request_sleep">授权三星健康睡眠读取</string>
