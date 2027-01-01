@@ -398,3 +398,17 @@
   对比之前（修复后 B2 均值 3.62s/句，音频 2.74s）RTF 1.32→0.86；端到端经 Hub 自由回复 first_pcm：
   9.56s（3候选）→ 6.28s（2候选）→ **3.92s**；done 29.31s→10.48s。
 - 保留：SV 相似度仍参与选样（并用于早停决策）；BEST_OF=2（第 2 候选 alt 参数）。
+
+## 34. 2027-01-01 15:36 SV 评分移到 GPU + 在线选样只用 SV（省掉 DNSMOS CPU） + SV≥0.81 早停
+
+- 背景：实测 PCSERVER 上 SV CPU 0.35~0.63s/次、DNSMOS CPU 0.49s/次；GPU 上 SV 4s 音频 0.11s（warmup 后）。
+- 改动（备份 `tts_http_server.py.bak-before-gpusv`）：
+  1) `_speaker_sim_init` 把 ERes2NetV2 放到 CUDA（不可用回退 CPU）；emb 在 GPU 前向、回 CPU 归一化；
+  2) 在线选样只用 SV（`ONLINE_DNSMOS=0` 默认，GPT_ONLINE_DNSMOS=1 可恢复 sv+0.15*OVRL 的旧逻辑）；
+  3) 早停条件改为 `sv >= 0.81`（GPT_EARLY_STOP_SV）：真实 16 句 worker 口径：停 11/16，sv .8206 / OVRL 3.028
+     与之前 sv+0.15q 选样等效（.8206/3.028）。
+- 实测（5 条全新未缓存句，长度 1.6~3.1s 音频）：0.96 / 1.09 / 1.10 / 1.12 / 1.40s（均 1.16s，均音频 2.54s，RTF≈0.46）；
+  4/5 句 tries=1（早停）；启动 warmup 28.15→18.50s。
+- 端到端经 Hub 自由回复：first_pcm 3.92→**3.67s**（网关 tts first_pcm_s=2.41）；固定回复缓存仍 ~0.3s。
+- 历史记录澄清：Qwen3-TTS 0.6B（coopanion）AMD 核显 RTF≈2.0/首包 6s（docs/22）；P106 上 Qwen 首块 1.0–1.3s（docs/98）；
+  0.1–0.3s 的是固定回复缓存或 sherpa xiao_ya（不同音色）。
