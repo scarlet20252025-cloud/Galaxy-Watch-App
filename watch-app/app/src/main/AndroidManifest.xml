@@ -5,6 +5,9 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- On-demand RFCOMM client to the WatchAgent Link phone companion
+         (device/WatchPhoneLink.kt). Runtime permission; requested/granted by the user. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -38,7 +41,6 @@
     <queries>
         <!-- Pixel Weather's read-only weather snapshot provider (Android 11+
              package visibility). -->
-        <provider android:authorities="com.scarlet.pixelweather.weather" />
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>

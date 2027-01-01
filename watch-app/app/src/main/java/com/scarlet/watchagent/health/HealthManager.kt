@@ -57,6 +57,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import com.scarlet.watchagent.device.WatchPhoneLink
 
 /**
  * Health & device snapshot for the voice companion.
@@ -341,12 +342,22 @@ object HealthManager {
     }
 
     private fun readPhoneSleep(ctx: Context): JSONObject? {
-        return runCatching {
-            val uri = android.net.Uri.parse("content://com.scarlet.pixelweather.weather/sleep")
-            ctx.contentResolver.query(uri, arrayOf("payload"), null, null, null)?.use { c ->
-                if (c.moveToFirst()) JSONObject(c.getString(0)) else null
-            }
-        }.onFailure { Log.w(TAG, "read phone sleep failed: ${it.message}") }.getOrNull()
+        // Phone sleep now comes from the minimal WatchAgent Link phone companion
+        // (Samsung Health Data SDK over an on-demand RFCOMM request, SLEQ) instead
+        // of the retired PixelWeather ContentProvider. snapshot() may run on the UI
+        // thread, so never block here: return the 10-minute cache and refresh it in
+        // the background when it is missing or stale (debounced inside WatchPhoneLink).
+        return try {
+            val fresh = WatchPhoneLink.cachedSleep(ctx)
+            if (fresh != null) return fresh
+            WatchPhoneLink.fetchSleepAsync(ctx)
+            // Fall back to a stale cached payload; snapshot() still rejects sleep
+            // whose sleep_end_ms is older than 36h.
+            WatchPhoneLink.cachedSleep(ctx, maxAgeMs = Long.MAX_VALUE)
+        } catch (t: Throwable) {
+            Log.w(TAG, "read phone sleep failed: ${t.javaClass.simpleName}: ${t.message}")
+            null
+        }
     }
 
     private fun isStale(ctx: Context, maxAgeMs: Long): Boolean {
@@ -369,8 +380,8 @@ object HealthManager {
         val manualAt = p.getLong("manual_sleep_at", 0L)
         val manualEnd = p.getLong("manual_sleep_end", manualAt)
         val useManual = manualMinutes > 0 && now - manualAt < 36L * 3600_000L
-        // Phone Health Connect bridge (PixelWeather provider /sleep): Samsung Health
-        // sleep synced to the phone and pushed over RFCOMM to the watch.
+        // Phone sleep bridge: Samsung Health sleep read by the WatchAgent Link phone
+        // companion and cached on the watch (WatchPhoneLink, SLEQ over RFCOMM).
         val phoneSleep = readPhoneSleep(ctx)
         val phoneMinutes = phoneSleep?.optInt("sleep_minutes", 0) ?: 0
         val phoneEnd = phoneSleep?.optLong("sleep_end_ms", 0L) ?: 0L
@@ -440,6 +451,10 @@ object HealthManager {
     @Synchronized
     fun refreshBlocking(ctx: Context): JSONObject {
         val out = JSONObject()
+        // Kick a debounced background sleep refresh (SLEQ) so health workers, which
+        // do not call snapshot(), also keep the phone sleep cache up to date.
+        runCatching { WatchPhoneLink.fetchSleepAsync(ctx) }
+            .onFailure { Log.w(TAG, "kick phone sleep fetch failed: ${it.message}") }
         var usedHc = false
         var usedSensors = false
         val granted = grantedHealthConnectPermissions(ctx)

@@ -6,7 +6,6 @@ import android.bluetooth.BluetoothManager
 import android.net.wifi.WifiManager
 import com.scarlet.watchagent.device.AudioSettings
 import com.scarlet.watchagent.device.DeviceController
-import com.scarlet.watchagent.weather.PixelWeather
 import android.content.ClipData
 import android.media.AudioManager
 import android.os.BatteryManager
@@ -494,9 +493,6 @@ fun AgentApp() {
                 }
             }
             currentSessionObj.put("messages", currentMsgs)
-            // Pixel Weather's synced snapshot (read-only provider). Omitted when
-            // unavailable so a missing provider never breaks context building.
-            val pixelWeather = PixelWeather.read(context)
             val ctx = JSONObject()
                 .put("screen", screenName)
                 .put("session_id", currentSessionId)
@@ -532,7 +528,6 @@ fun AgentApp() {
                     .put("activity", ts?.activity ?: "")
                     .put("steps_count", ts?.steps?.size ?: 0))
             }
-            if (pixelWeather != null) ctx.put("pixel_weather", pixelWeather)
             runCatching { ctx.put("audio_volume", AudioSettings.snapshot(context)) }
             runCatching {
                 ctx.put("health", com.scarlet.watchagent.health.HealthManager.snapshot(context))
@@ -540,7 +535,6 @@ fun AgentApp() {
                 ctx.put("reminders", com.scarlet.watchagent.health.ReminderManager.listSorted(context))
                 com.scarlet.watchagent.device.MediaInfo.current(context)?.let { ctx.put("media", it) }
             }
-            Log.i("WatchAgent", "voice context pixel_weather: ${pixelWeather?.toString() ?: "none"}")
             Log.i("WatchAgent", "voice context sessions=${listed.length()} current=${currentSessionId.take(12)} current_msgs=${currentMsgs.length()} directory=${directory.size}")
             ctx
         }

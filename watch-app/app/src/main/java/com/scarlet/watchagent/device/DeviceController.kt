@@ -257,7 +257,7 @@ object DeviceController {
     // ------------------------------------------------------------ open apps
 
     private val APP_PACKAGES = mapOf(
-        "天气" to listOf("com.scarlet.pixelweather"),
+        "天气" to listOf("com.samsung.android.watch.weather"),
         "网易云音乐" to listOf("com.netease.cloudmusic.watch"),
         "音乐" to listOf("com.netease.cloudmusic.watch"),
         "高德地图" to listOf("com.autonavi.minimap.watch"),
@@ -266,7 +266,7 @@ object DeviceController {
         "健康监测" to listOf("com.samsung.android.shealthmonitors", "com.samsung.android.shealthmonitor"),
     )
     private val APP_LABELS = mapOf(
-        "天气" to listOf("天气", "像素天气", "Weather", "Pixel Weather"),
+        "天气" to listOf("天气", "Weather"),
         "音乐" to listOf("音乐", "Music", "网易云音乐", "QQ音乐", "Spotify"),
         "时钟" to listOf("时钟", "闹钟", "Clock", "Alarm", "Desk Clock"),
         "日历" to listOf("日历", "Calendar"),
@@ -295,9 +295,6 @@ object DeviceController {
             runCatching { context.startActivity(i) }
             return
         }
-        if (key in listOf("天气", "像素天气", "weather", "pixelweather")) {
-            if (launchPackage(context, "com.scarlet.pixelweather")) return
-        }
         // Normalise parser aliases (e.g. "weather") to the canonical Chinese key.
         if (key in listOf("网易云", "网易云音乐", "netease", "云音乐")) {
             if (launchPackage(context, "com.netease.cloudmusic.watch")) return
@@ -306,7 +303,7 @@ object DeviceController {
             if (launchPackage(context, "com.autonavi.minimap.watch")) return
         }
         val canonical = when (key) {
-            "weather", "像素天气", "天气预报" -> "天气"
+            "weather", "天气预报" -> "天气"
             "music", "网易云音乐", "qq音乐", "spotify" -> "音乐"
             "高德", "高德地图", "amap", "gaode" -> "高德地图"
             "health", "samsunghealth" -> "三星健康"

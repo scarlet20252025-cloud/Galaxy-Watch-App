@@ -18,7 +18,6 @@ import com.scarlet.watchagent.device.LocalVoiceCommands
 import com.scarlet.watchagent.health.HealthManager
 import com.scarlet.watchagent.health.ReminderManager
 import com.scarlet.watchagent.network.AgentRuntime
-import com.scarlet.watchagent.weather.PixelWeather
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -604,13 +603,6 @@ class VoiceController(
         runCatching {
             ctx.put("dnd", nm != null && nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL)
         }
-        // Pixel Weather (watch) exposes its synced snapshot through a read-only
-        // ContentProvider. Include it so "天气怎么样" is answered for the city
-        // the watch already shows instead of asking the user where they are.
-        runCatching {
-            val weather = PixelWeather.read(app)
-            if (weather != null) ctx.put("pixel_weather", weather)
-        }
         Log.i(
             TAG,
             "voice context device: canWrite=${ctx.optBoolean("can_write_settings")}" +
@@ -618,7 +610,6 @@ class VoiceController(
                 " overlay=${ctx.optBoolean("overlay")} brightness=${ctx.opt("brightness")}" +
                 " dnd=${ctx.optBoolean("dnd")}",
         )
-        Log.i(TAG, "voice context pixel_weather: ${ctx.optJSONObject("pixel_weather")?.toString() ?: "none"}")
         runCatching {
             val audio = AudioSettings.snapshot(app)
             ctx.put("audio_volume", audio)

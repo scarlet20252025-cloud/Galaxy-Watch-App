@@ -1,7 +1,6 @@
 package com.scarlet.watchagent.device
 
 import android.content.Context
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -51,10 +50,8 @@ object PoiSearch {
     private data class Outcome(val ok: Boolean, val msg: String, val names: List<String>)
 
     private fun readPhoneLocation(app: Context): Pair<Double, Double>? {
-        val direct = readProvider(app)?.let { parseLocation(it) }
-        if (direct != null) return direct
-        // Fallback: last known location from any system provider (may come from
-        // the phone-location bridge's test providers while Amap/Weather is open).
+        // Last known location from any system provider may come from the
+        // phone-location bridge's test providers while Amap/Weather is open.
         val lm = app.getSystemService(android.location.LocationManager::class.java)
         if (lm != null) {
             for (p in listOf("network", "gps", "fused", "passive")) {
@@ -62,31 +59,17 @@ object PoiSearch {
                 if (l.latitude != 0.0 || l.longitude != 0.0) return l.latitude to l.longitude
             }
         }
-        return null
-    }
-
-    private fun readProvider(app: Context): String? {
-        return runCatching {
-            app.contentResolver.query(
-                Uri.parse("content://com.scarlet.pixelweather.weather/location"),
-                arrayOf("payload"), null, null, null
-            )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-        }.onFailure { Log.w(TAG, "location provider query failed: ${it.message}") }.getOrNull()
-    }
-
-    private fun parseLocation(raw: String): Pair<Double, Double>? {
-        return runCatching {
-            val o = JSONObject(raw)
-            if (o.optBoolean("ok", true) == false) return null
-            val lat = o.optDouble("lat", Double.NaN); val lon = o.optDouble("lon", Double.NaN)
-            if (lat.isNaN() || lon.isNaN()) null else lat to lon
-        }.getOrNull()
+        // No cached fix: ask the phone companion directly over RFCOMM (once).
+        val o = WatchPhoneLink.fetchLocationOnce(app) ?: return null
+        if (o.optBoolean("ok", true) == false) return null
+        val lat = o.optDouble("lat", Double.NaN); val lon = o.optDouble("lon", Double.NaN)
+        return if (lat.isNaN() || lon.isNaN()) null else lat to lon
     }
 
     private fun doSearch(app: Context, queryRaw: String): Outcome {
         val query = queryRaw.trim()
         if (query.isEmpty()) return Outcome(false, "要找附近什么呀？", emptyList())
-        val loc = readPhoneLocation(app) ?: return Outcome(false, "还没收到手机定位，打开一下手机像素天气或稍等呀。", emptyList())
+        val loc = readPhoneLocation(app) ?: return Outcome(false, "还没收到手机定位，打开一下高德或者稍等一会儿呀。", emptyList())
         val (lat, lon) = loc
         val safe = query.replace("\"", "").replace("\\", "").replace(Regex("(?:附近的?|周边的?|最近的?|旁边的?)"), "").trim()
         val base = safe.removeSuffix("公园").trim()
