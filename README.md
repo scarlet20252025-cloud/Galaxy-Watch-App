@@ -187,3 +187,4 @@
 - [123 去掉像素天气依赖：小腕中枢（原 WatchAgent Link）与按需蓝牙客户端](docs/123-watchagent-phone-companion-migration.md)
 - [124 小腕中枢 2.0：远程 DSH 管理、三星健康多维读取与手表桥接](docs/124-xiaowan-hub-dsh-remote-health.md)
 - [125 健康佩戴/充电保护、手机拍照上传与 phone 独立通道](docs/125-watchagent-health-wear-guard-phone-attachments.md)
+- [126 小腕中枢专业化美化（对齐 DSH Go 暗色风格）](docs/126-watchagent-hub-polish-dshgo.md)

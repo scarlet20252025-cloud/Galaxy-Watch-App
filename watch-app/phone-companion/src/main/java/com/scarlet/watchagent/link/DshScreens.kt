@@ -1,6 +1,9 @@
 package com.scarlet.watchagent.link
 
+import android.app.Activity
+import android.content.Intent
 import android.net.Uri
+import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,33 +31,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Send
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -66,8 +58,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -79,10 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -422,7 +409,6 @@ private fun NewSessionDialog(onDismiss: () -> Unit) {
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DshChatScreen(activity: MainActivity, sessionId: String) {
     val st = DshClient.state
@@ -432,8 +418,10 @@ private fun DshChatScreen(activity: MainActivity, sessionId: String) {
     val context = LocalContext.current
     var input by remember(sessionId) { mutableStateOf("") }
     var steerMode by remember(sessionId) { mutableStateOf(false) }
-    var menu by remember { mutableStateOf(false) }
-    var attachMenu by remember { mutableStateOf(false) }
+    var showAttachSheet by remember { mutableStateOf(false) }
+    var showChatSheet by remember { mutableStateOf(false) }
+    var showNew by remember { mutableStateOf(false) }
+    var processMessageId by remember { mutableStateOf<String?>(null) }
     var preparing by remember { mutableStateOf(false) }
     var preparingLabel by remember { mutableStateOf("") }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -504,6 +492,17 @@ private fun DshChatScreen(activity: MainActivity, sessionId: String) {
         }
     }
 
+    // System speech recognizer (no RECORD_AUDIO permission needed; the recognizer app owns the mic).
+    val speechLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()?.trim().orEmpty()
+            if (spoken.isNotEmpty()) {
+                input = if (input.isBlank()) spoken else input.trimEnd() + " " + spoken
+            }
+        }
+    }
+
     // System camera only (no CAMERA permission): write into cacheDir/camera via FileProvider.
     fun openCamera() {
         if (busy) return
@@ -518,354 +517,290 @@ private fun DshChatScreen(activity: MainActivity, sessionId: String) {
         }.onFailure { toast("无法打开相机：${it.message ?: "没有可用的相机应用"}") }
     }
 
-    LaunchedEffect(messages.size, sessionId) {
-        if (messages.isNotEmpty()) runCatching { listState.animateScrollToItem(messages.size) }
+    fun startVoiceInput() {
+        if (busy) return
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-CN")
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "请说出要发送给小腕中枢的内容")
+        }
+        runCatching { speechLauncher.launch(intent) }
+            .onFailure { toast("当前设备没有可用的语音识别服务") }
+    }
+
+    fun submit() {
+        val text = input.trim()
+        if (text.isEmpty() || busy) return
+        if (DshClient.sendPrompt(sessionId, text, if (steerMode) "steer" else "queue")) {
+            input = ""
+        } else {
+            toast("发送失败：请检查 DSH 网关连接")
+        }
+    }
+
+    LaunchedEffect(messages.size, messages.lastOrNull()?.id, sessionId) {
+        if (messages.isNotEmpty()) {
+            val more = st.historyHasMore[sessionId] == true || (st.historyBefore[sessionId] ?: 0L) > 0L
+            runCatching { listState.animateScrollToItem(messages.size + if (more) 1 else 0) }
+        }
     }
     LaunchedEffect(sessionId) { DshClient.openSession(sessionId) }
 
+    val hasMore = st.historyHasMore[sessionId] == true || (st.historyBefore[sessionId] ?: 0L) > 0L
+    val processMessage = processMessageId?.let { id -> messages.firstOrNull { it.id == id } }
+    val statusLine = when {
+        preparing -> preparingLabel.ifBlank { "正在处理附件…" }
+        st.uploading -> st.uploadStatus.ifBlank { "正在上传…" }
+        else -> ""
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        // The chat screen already sits inside HubApp's padded content; do not add system
+        // bar insets again here. The IME is handled by the bottom bar / composer only.
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            Column {
-                TopAppBar(
-                    navigationIcon = { IconButton(onClick = { DshClient.closeSession() }) { Icon(Icons.Rounded.ArrowBack, "返回") } },
-                    title = {
-                        Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(session?.title ?: "会话", fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                if (session?.working == true) {
-                                    Spacer(Modifier.width(8.dp))
-                                    CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp)
-                                }
-                            }
-                            Text(session?.workspace?.ifBlank { "未指定工作区" }.orEmpty(), fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    },
-                    actions = {
-                        if (session != null) StatePill(session.stateLabel, stateColor(session.state))
-                        Box {
-                            IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "更多") }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                DropdownMenuItem(text = { Text("重命名") }, onClick = { menu = false; showRename = true })
-                                DropdownMenuItem(text = { Text("切换模型 / 思考") }, onClick = { menu = false; showModel = true })
-                                DropdownMenuItem(text = { Text(if (session?.working == true) "停止运行" else "停止（无运行也发送）") },
-                                    onClick = { menu = false; showCancel = true })
-                                DropdownMenuItem(text = { Text(if (session?.pinned == true) "取消置顶" else "置顶") }, onClick = {
-                                    menu = false
-                                    DshClient.sessionAction(sessionId, if (session?.pinned == true) "session.unpin" else "session.pin")
-                                })
-                                DropdownMenuItem(text = { Text("归档会话") }, onClick = { menu = false; showArchive = true })
-                            }
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
-            }
+            DshChatTopBar(
+                title = session?.title?.ifBlank { "对话" } ?: "对话",
+                workspace = session?.workspace.orEmpty(),
+                working = session?.working == true,
+                online = st.status == DshStatus.CONNECTED,
+                onBack = { DshClient.closeSession() },
+                onOpenSettings = { showChatSheet = true },
+                onNewSession = { showNew = true },
+            )
         },
         bottomBar = {
             Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).imePadding()) {
                 if (approvals.isNotEmpty()) {
                     Column(
-                        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         for (a in approvals) {
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = Color(0xFFFFB020).copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, Color(0xFFFFB020).copy(alpha = 0.35f)),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f)),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("待审批 · ${a.tool}", fontSize = 11.sp, color = Color(0xFFFFB020), fontWeight = FontWeight.SemiBold)
-                                        Text(a.summary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(
+                                    Modifier.padding(start = 12.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.Warning, null, Modifier.size(15.dp),
+                                        tint = MaterialTheme.colorScheme.tertiary)
+                                    Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                                        Text(
+                                            "待审批 · ${a.tool.ifBlank { "工具" }}",
+                                            fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.tertiary,
+                                        )
+                                        Text(
+                                            a.summary, fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
-                                    TextButton(onClick = { DshClient.respondApproval(a.id, "allow_once") },
-                                        contentPadding = PaddingValues(horizontal = 8.dp)) { Text("允许", fontSize = 12.sp) }
-                                    TextButton(onClick = { DshClient.respondApproval(a.id, "deny") },
-                                        contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                        Text("拒绝", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    TextButton(
+                                        onClick = { DshClient.respondApproval(a.id, "allow_once") },
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                    ) { Text("允许", fontSize = 12.sp) }
+                                    TextButton(
+                                        onClick = { DshClient.respondApproval(a.id, "deny") },
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                    ) {
+                                        Text("拒绝", fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                             }
                         }
                     }
                 }
-                val statusLine = when {
-                    preparing -> preparingLabel.ifBlank { "正在处理附件…" }
-                    st.uploading -> st.uploadStatus.ifBlank { "正在上传…" }
-                    else -> ""
-                }
                 if (statusLine.isNotBlank()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp)
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(8.dp))
-                        Text(statusLine, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Text(statusLine, fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                // DSH-Go style composer: one pill = attach button + input + mode chip + send.
-                Surface(
-                    shape = RoundedCornerShape(26.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                ) {
-                    Row(Modifier.padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.Bottom) {
-                        Box {
-                            Surface(
-                                onClick = { attachMenu = true },
-                                enabled = !busy,
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (busy) 0.45f else 0.9f),
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                    else Icon(Icons.Rounded.AttachFile, "添加附件", Modifier.size(21.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                            DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
-                                AttachMenuItem("拍照", "系统相机 · 自动压缩到 ≤1600px / JPEG 82%",
-                                    Icons.Rounded.PhotoCamera) { attachMenu = false; openCamera() }
-                                AttachMenuItem("从相册选图", "自动压缩后再上传，base64 ≤ 2MB",
-                                    Icons.Rounded.PhotoLibrary) {
-                                    attachMenu = false
-                                    galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                }
-                                AttachMenuItem("发送文件", "≤10MB，非图片不压缩直接上传",
-                                    Icons.Rounded.Description) {
-                                    attachMenu = false
-                                    fileLauncher.launch("*/*")
-                                }
-                            }
-                        }
-                        Spacer(Modifier.width(4.dp))
-                        BasicTextField(
-                            value = input,
-                            onValueChange = { input = it },
-                            modifier = Modifier.weight(1f).padding(vertical = 9.dp),
-                            textStyle = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, color = MaterialTheme.colorScheme.onSurface),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            maxLines = 5,
-                            decorationBox = { inner ->
-                                Box(contentAlignment = Alignment.CenterStart) {
-                                    if (input.isEmpty()) {
-                                        Text("给 DSH 发消息…", fontSize = 14.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f))
-                                    }
-                                    inner()
-                                }
-                            },
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Surface(
-                            onClick = { steerMode = !steerMode },
-                            shape = RoundedCornerShape(50),
-                            color = if (steerMode) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.18f)
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.padding(bottom = 5.dp),
-                        ) {
-                            Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(6.dp).background(
-                                    if (steerMode) Color(0xFFFFB86B) else Color(0xFF60A5FA), RoundedCornerShape(50)))
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (steerMode) "插入" else "排队", fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
-                                    color = if (steerMode) Color(0xFFFFB86B) else MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Surface(
-                            onClick = {
-                                val text = input.trim()
-                                if (text.isNotEmpty() && DshClient.sendPrompt(sessionId, text, if (steerMode) "steer" else "queue")) input = ""
-                            },
-                            enabled = input.isNotBlank(),
-                            shape = RoundedCornerShape(50),
-                            color = if (input.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.padding(bottom = 1.dp).size(38.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.Send, "发送", Modifier.size(18.dp),
-                                    tint = if (input.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
+                DshComposerPill(
+                    value = input,
+                    onValueChange = { input = it },
+                    busy = busy,
+                    steerMode = steerMode,
+                    onToggleMode = { steerMode = !steerMode },
+                    onAttach = { if (!busy) showAttachSheet = true },
+                    onSend = { submit() },
+                    onVoice = { startVoiceInput() },
+                )
             }
         },
     ) { pad ->
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().padding(pad),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            val hasMore = st.historyHasMore[sessionId] == true || (st.historyBefore[sessionId] ?: 0L) > 0L
             if (hasMore) {
                 item("older") {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                        if (sessionId in st.historyLoading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        else TextButton(onClick = { DshClient.loadOlder(sessionId) }) { Text("加载更早的消息", fontSize = 12.sp) }
+                        if (sessionId in st.historyLoading) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            Surface(
+                                onClick = { DshClient.loadOlder(sessionId) },
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                            ) {
+                                Text(
+                                    "加载更早的消息", fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
             if (messages.isEmpty()) {
                 item("empty") {
                     Column(
-                        Modifier.fillMaxWidth().padding(vertical = 44.dp),
+                        Modifier.fillMaxWidth().padding(top = 72.dp, bottom = 24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)) {
-                            Icon(Icons.Rounded.ChatBubbleOutline, null, Modifier.padding(14.dp).size(26.dp),
-                                tint = MaterialTheme.colorScheme.secondary)
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            modifier = Modifier.size(64.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.ChatBubbleOutline, null, Modifier.size(28.dp),
+                                    tint = MaterialTheme.colorScheme.primary)
+                            }
                         }
-                        Spacer(Modifier.height(12.dp))
-                        Text(if (st.status == DshStatus.CONNECTED) "还没有消息" else "DSH 未连接",
-                            fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(16.dp))
                         Text(
-                            if (st.status == DshStatus.CONNECTED) "发条消息，或用输入栏左侧的附件按钮拍照 / 选图上传到当前会话工作区。"
+                            if (st.status == DshStatus.CONNECTED) "还没有消息" else "DSH 未连接",
+                            fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            if (st.status == DshStatus.CONNECTED) "发条消息，或用输入栏左侧的 + 拍照 / 选图 / 上传文件到当前会话工作区。"
                             else "请先到 DSH 页连接网关后再聊天。",
-                            fontSize = 11.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 28.dp),
+                            fontSize = 12.sp, lineHeight = 19.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 32.dp),
                         )
                     }
                 }
             }
-            items(messages, key = { it.id }) { m -> DshMessageCard(m) }
-            item("bottom") { Spacer(Modifier.height(2.dp)) }
+            items(messages, key = { m -> m.id }) { m ->
+                DshMessageItem(m, onOpenProcess = { msg -> processMessageId = msg.id })
+            }
         }
     }
+
+    if (showAttachSheet) {
+        DshAttachSheet(
+            busy = busy,
+            modelLabel = dshModelLabel(session),
+            steerMode = steerMode,
+            workspace = session?.workspace.orEmpty(),
+            onDismiss = { showAttachSheet = false },
+            onGallery = {
+                showAttachSheet = false
+                galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onCamera = { showAttachSheet = false; openCamera() },
+            onFile = { showAttachSheet = false; fileLauncher.launch("*/*") },
+            onVoice = { showAttachSheet = false; startVoiceInput() },
+            onOpenModel = { showAttachSheet = false; showModel = true },
+            onToggleMode = { steerMode = !steerMode },
+        )
+    }
+    if (showChatSheet) {
+        DshChatSettingsSheet(
+            session = session,
+            messageCount = messages.size,
+            approvalCount = approvals.size,
+            steerMode = steerMode,
+            onDismiss = { showChatSheet = false },
+            onOpenModel = { showChatSheet = false; showModel = true },
+            onToggleMode = { steerMode = !steerMode },
+            onNewSession = { showChatSheet = false; showNew = true },
+            onRename = { showChatSheet = false; showRename = true },
+            onCancelRun = { showChatSheet = false; showCancel = true },
+            onTogglePin = {
+                showChatSheet = false
+                DshClient.sessionAction(sessionId, if (session?.pinned == true) "session.unpin" else "session.pin")
+            },
+            onArchive = { showChatSheet = false; showArchive = true },
+        )
+    }
+    if (processMessage != null) {
+        DshProcessSheet(message = processMessage, onDismiss = { processMessageId = null })
+    }
+    if (showNew) NewSessionDialog(onDismiss = { showNew = false })
     if (showRename) {
         var title by remember { mutableStateOf(session?.title.orEmpty()) }
-        AlertDialog(onDismissRequest = { showRename = false }, title = { Text("重命名会话") },
+        AlertDialog(
+            onDismissRequest = { showRename = false },
+            title = { Text("重命名会话") },
             text = { OutlinedTextField(value = title, onValueChange = { title = it }, singleLine = true) },
-            confirmButton = { Button(onClick = { DshClient.renameSession(sessionId, title); showRename = false }) { Text("保存") } },
-            dismissButton = { TextButton(onClick = { showRename = false }) { Text("取消") } })
+            confirmButton = {
+                Button(onClick = { DshClient.renameSession(sessionId, title); showRename = false }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showRename = false }) { Text("取消") } },
+        )
     }
     if (showModel) {
-        ModelPickerDialog(sessionId = sessionId, currentProvider = session?.provider.orEmpty(),
-            currentModel = session?.model.orEmpty(), currentEffort = session?.effort.orEmpty(), onDismiss = { showModel = false })
+        ModelPickerDialog(
+            sessionId = sessionId,
+            currentProvider = session?.provider.orEmpty(),
+            currentModel = session?.model.orEmpty(),
+            currentEffort = session?.effort.orEmpty(),
+            onDismiss = { showModel = false },
+        )
     }
     if (showArchive) {
-        AlertDialog(onDismissRequest = { showArchive = false }, title = { Text("归档会话？") },
+        AlertDialog(
+            onDismissRequest = { showArchive = false },
+            title = { Text("归档会话？") },
             text = { Text("归档后会话会从列表隐藏，可稍后在 DSH 中恢复。") },
-            confirmButton = { Button(onClick = { DshClient.sessionAction(sessionId, "session.archive"); showArchive = false; DshClient.closeSession() }) { Text("归档") } },
-            dismissButton = { TextButton(onClick = { showArchive = false }) { Text("取消") } })
+            confirmButton = {
+                Button(onClick = {
+                    DshClient.sessionAction(sessionId, "session.archive")
+                    showArchive = false
+                    DshClient.closeSession()
+                }) { Text("归档") }
+            },
+            dismissButton = { TextButton(onClick = { showArchive = false }) { Text("取消") } },
+        )
     }
     if (showCancel) {
-        AlertDialog(onDismissRequest = { showCancel = false }, title = { Text("停止当前运行？") },
+        AlertDialog(
+            onDismissRequest = { showCancel = false },
+            title = { Text("停止当前运行？") },
             text = { Text("会向 DSH 发送停止信号，已生成的回复会保留。") },
-            confirmButton = { Button(onClick = { DshClient.cancelSession(sessionId); showCancel = false }) { Text("停止") } },
-            dismissButton = { TextButton(onClick = { showCancel = false }) { Text("取消") } })
-    }
-}
-
-@Composable
-private fun AttachMenuItem(title: String, subtitle: String, icon: ImageVector, onClick: () -> Unit) {
-    DropdownMenuItem(
-        onClick = onClick,
-        leadingIcon = { Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary) },
-        text = {
-            Column {
-                Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                Text(subtitle, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        },
-    )
-}
-
-@Composable
-private fun DshMessageCard(m: DshMessage) {
-    val isUser = m.isUser
-    val isSystem = m.isSystem
-    var expanded by remember { mutableStateOf(false) }
-    val hasMeta = m.thinking.isNotBlank() || m.tools.isNotEmpty()
-    if (m.text.isBlank() && !hasMeta) return
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
-        verticalAlignment = Alignment.Top,
-    ) {
-        if (!isUser) {
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = if (isSystem) Color(0xFF64748B).copy(alpha = 0.25f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
-                modifier = Modifier.padding(top = 2.dp).size(24.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = if (isSystem) "S" else "D",
-                        fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                        color = if (isSystem) Color(0xFFCBD5E1) else Color(0xFFB9AEFF),
-                    )
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-        }
-        Surface(
-            shape = RoundedCornerShape(
-                topStart = 18.dp, topEnd = 18.dp,
-                bottomStart = if (isUser) 18.dp else 6.dp,
-                bottomEnd = if (isUser) 6.dp else 18.dp,
-            ),
-            color = when {
-                isUser -> MaterialTheme.colorScheme.primaryContainer
-                isSystem -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                else -> MaterialTheme.colorScheme.surface
+            confirmButton = {
+                Button(onClick = { DshClient.cancelSession(sessionId); showCancel = false }) { Text("停止") }
             },
-            border = if (isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
-            modifier = Modifier.fillMaxWidth(if (isUser) 0.86f else 0.95f),
-        ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = if (isUser) "我" else if (isSystem) "系统" else "DSH",
-                        fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
-                        color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (m.time.isNotBlank()) {
-                        Spacer(Modifier.width(6.dp))
-                        Text(m.time, fontSize = 10.sp,
-                            color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.55f)
-                            else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    if (hasMeta) {
-                        Text(if (expanded) "收起过程 ▴" else "思考/工具 ▾", fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.clickable { expanded = !expanded })
-                    }
-                }
-                if (expanded && hasMeta) {
-                    if (m.thinking.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(m.thinking.take(1200), fontSize = 11.sp, lineHeight = 16.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (m.tools.isNotEmpty()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text("工具：${m.tools.joinToString(" · ")}", fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                if (m.text.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        m.text, fontSize = 14.sp, lineHeight = 20.sp,
-                        color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
-        }
+            dismissButton = { TextButton(onClick = { showCancel = false }) { Text("取消") } },
+        )
     }
 }
 

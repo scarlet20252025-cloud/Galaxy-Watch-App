@@ -4,16 +4,21 @@ import android.Manifest
 import android.app.ActivityManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
 
 /**
  * 小腕中枢: one Android hub app for the watch bridge (location/sleep/health over
@@ -29,13 +34,43 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // The manifest AppTheme still inherits from the platform Light theme.
+        // Switch to the platform dark theme before the window is created so the
+        // starting window, default window background and bar icons are dark.
+        setTheme(android.R.style.Theme_DeviceDefault_NoActionBar)
         super.onCreate(savedInstanceState)
+        applyDarkSystemBars()
         DshClient.init(this)
         DshClient.startIfConfigured()
         setContent {
             HubTheme {
                 HubApp(activity = this)
             }
+        }
+    }
+
+    /**
+     * Draws the Compose UI behind a transparent status / navigation bar and keeps
+     * light icons on the slate background (no more pale system bars). Insets are
+     * handled by the root Scaffold in HubApp.
+     */
+    private fun applyDarkSystemBars() {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
+        window.setBackgroundDrawable(ColorDrawable(0xFF0B0F17.toInt()))
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
         }
     }
 
