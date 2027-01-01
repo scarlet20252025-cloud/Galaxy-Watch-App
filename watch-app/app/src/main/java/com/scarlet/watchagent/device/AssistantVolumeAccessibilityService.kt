@@ -33,12 +33,13 @@ class AssistantVolumeAccessibilityService : AccessibilityService() {
     private var noProgressCount = 0
     private var lastSeen = -1
     private var hudPolling = false
+    @Volatile private var lastSettingsBackAt = 0L
     private val amapPkg = "com.autonavi.minimap.watch"
     private val hudPollRunnable = object : Runnable {
         override fun run() {
             if (!hudPolling) return
             runCatching { readNavigationHud() }.onFailure { Log.w(TAG, "hud read failed: ${it.message}") }
-            handler.postDelayed(this, 1000L)
+            handler.postDelayed(this, 900L)
         }
     }
 
@@ -46,7 +47,11 @@ class AssistantVolumeAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         AssistantSystemVolume.attach(this)
         AppControl.attach(this)
-        Log.i(TAG, "accessibility service connected")
+        // Keep polling independently of AccessibilityEvent delivery: Amap's
+        // navigation HUD often updates its TextViews without emitting a
+        // content-changed event our service can rely on.
+        startHudPolling()
+        Log.i(TAG, "accessibility service connected; HUD polling started")
     }
 
     override fun onDestroy() {
@@ -82,7 +87,7 @@ class AssistantVolumeAccessibilityService : AccessibilityService() {
                 val lower = pkg.lowercase()
                 val isIme = lower.contains("inputmethod") || lower.contains("honeyboard") || lower.contains("gboard") || lower.contains("sogou")
                 if (!isIme) {
-                    stopHudPolling()
+                    NavigationSession.onLeftAmap()
                     NavigationAnnouncer.reset()
                 }
             }
@@ -100,9 +105,25 @@ class AssistantVolumeAccessibilityService : AccessibilityService() {
         handler.removeCallbacks(hudPollRunnable)
     }
 
+    private fun isTransientPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        return lower.contains("inputmethod") || lower.contains("honeyboard") || lower.contains("gboard") ||
+            lower.contains("sogou") || lower.contains("permissioncontroller") || lower == "android"
+    }
+
     private fun readNavigationHud() {
         val root = rootInActiveWindow ?: return
-        if (root.packageName?.toString() != amapPkg) return
+        val pkg = root.packageName?.toString() ?: return
+        if (pkg != amapPkg) {
+            // Home/watch-face (SysUI) really is "left Amap": mark it so the
+            // wake lock is released and the next Amap open restores navigation.
+            // Only keyboard/permission/system sheets are transient.
+            if (!isTransientPackage(pkg)) {
+                NavigationSession.onLeftAmap()
+                NavigationAnnouncer.reset()
+            }
+            return
+        }
         fun nodeText(id: String): String? {
             val list = root.findAccessibilityNodeInfosByViewId("$amapPkg:id/$id") ?: return null
             return list.firstOrNull { !it.text.isNullOrBlank() }?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
@@ -113,8 +134,19 @@ class AssistantVolumeAccessibilityService : AccessibilityService() {
         val title = nodeText("hudModeDetail") ?: nodeText("mapModeTitle") ?: nodeText("hudModeTitle")
         if (title == null) {
             NavigationAnnouncer.reset()
+            val settings = nodeText("btnAbout") != null || nodeText("btnService") != null || nodeText("btnPrivacy") != null
+            NavigationSession.onReturnedNoHud(applicationContext, settings)
+            if (settings && !AppControl.isBusy() && NavigationSession.shouldAutoBackFromSettings()) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastSettingsBackAt > 2200L) {
+                    lastSettingsBackAt = now
+                    Log.i(TAG, "amap stuck on Settings page (no recoverable navigation); pressing back")
+                    runCatching { performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }
+                }
+            }
             return
         }
+        NavigationSession.onHudVisible()
         NavigationAnnouncer.onHud(applicationContext, title, null)
     }
 

@@ -31,6 +31,8 @@ object AppControl {
 
     fun isConnected(): Boolean = controller != null
 
+    fun isBusy(): Boolean = controller?.isBusy() == true
+
     internal fun attach(svc: AssistantVolumeAccessibilityService) {
         controller = ThirdPartyAppController(svc)
         Log.i(TAG, "third-party app control attached")
@@ -89,6 +91,12 @@ internal class ThirdPartyAppController(private val svc: AccessibilityService) {
     private var currentMode = ""
     private var searchCb: ((Boolean, String, List<String>) -> Unit)? = null
     private var searchCollectPending = false
+
+    fun isBusy(): Boolean = busy
+
+    private fun amapOnSettingsPage(r: AccessibilityNodeInfo?): Boolean {
+        return byId(r, PKG_AMAP, "btnAbout") != null || byId(r, PKG_AMAP, "btnService") != null || byId(r, PKG_AMAP, "btnPrivacy") != null
+    }
 
     fun cancelAll() {
         handler.removeCallbacksAndMessages(null)
@@ -151,7 +159,18 @@ internal class ThirdPartyAppController(private val svc: AccessibilityService) {
     private fun ensureAmapSearchHome(attempt: Int, query: String) {
         if (!busy || currentMode != "amap_search") return
         val r = root()
+        if (r == null || r.packageName?.toString() != PKG_AMAP) {
+            if (attempt >= 4) { finishSearch(false, "高德地图没回到首页，暂时没法控制", emptyList()); return }
+            Log.i(TAG, "amap not foreground (attempt=$attempt), relaunching")
+            launchAmap()
+            handler.postDelayed({ ensureAmapSearchHome(attempt + 1, query) }, 900L); return
+        }
         if (byId(r, PKG_AMAP, "searchInput") != null) { beginAmapSearchOptions(query); return }
+        if (amapOnSettingsPage(r)) {
+            Log.i(TAG, "amap on Settings page, pressing back")
+            runCatching { svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }
+            handler.postDelayed({ ensureAmapSearchHome(attempt + 1, query) }, 550L); return
+        }
         val close = byId(r, PKG_AMAP, "closeBtn")
         if (close != null) {
             click(close)
@@ -159,7 +178,7 @@ internal class ThirdPartyAppController(private val svc: AccessibilityService) {
         }
         val pos = byId(r, PKG_AMAP, "btnPositive")
         if (pos != null) { click(pos); handler.postDelayed({ ensureAmapSearchHome(attempt, query) }, 600L); return }
-        if (attempt >= 6) { finishSearch(false, "高德地图没回到首页，暂时没法控制", emptyList()); return }
+        if (attempt >= 8) { finishSearch(false, "高德地图没回到首页，暂时没法控制", emptyList()); return }
         runCatching { svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }
         handler.postDelayed({ ensureAmapSearchHome(attempt + 1, query) }, 520L)
     }
@@ -325,7 +344,20 @@ internal class ThirdPartyAppController(private val svc: AccessibilityService) {
     private fun ensureAmapHome(attempt: Int, dest: String, mode: String) {
         if (!busy || currentMode != "amap") return
         val r = root()
+        if (r == null || r.packageName?.toString() != PKG_AMAP) {
+            if (attempt >= 4) { finish(false, "高德地图没回到首页，暂时没法控制"); return }
+            Log.i(TAG, "amap not foreground (attempt=$attempt), relaunching")
+            launchAmap()
+            handler.postDelayed({ ensureAmapHome(attempt + 1, dest, mode) }, 900L); return
+        }
         if (byId(r, PKG_AMAP, "searchInput") != null) { beginAmapSearch(dest, mode); return }
+        // The Settings page (About / Terms / Privacy) has no visible back button;
+        // press system back so the state machine never gets trapped there.
+        if (amapOnSettingsPage(r)) {
+            Log.i(TAG, "amap on Settings page, pressing back")
+            runCatching { svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }
+            handler.postDelayed({ ensureAmapHome(attempt + 1, dest, mode) }, 550L); return
+        }
         // A navigation HUD has an explicit close button; leave it first.
         val close = byId(r, PKG_AMAP, "closeBtn")
         if (close != null) {
@@ -335,7 +367,7 @@ internal class ThirdPartyAppController(private val svc: AccessibilityService) {
         // A first-run agreement / confirm dialog should not block leaving.
         val pos = byId(r, PKG_AMAP, "btnPositive")
         if (pos != null) { click(pos); handler.postDelayed({ ensureAmapHome(attempt, dest, mode) }, 600L); return }
-        if (attempt >= 6) { finish(false, "高德地图没回到首页，暂时没法控制"); return }
+        if (attempt >= 8) { finish(false, "高德地图没回到首页，暂时没法控制"); return }
         runCatching { svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }
         handler.postDelayed({ ensureAmapHome(attempt + 1, dest, mode) }, 520L)
     }
@@ -398,8 +430,8 @@ internal class ThirdPartyAppController(private val svc: AccessibilityService) {
             return
         }
         // Some plans jump straight into HUD after choosing mode; handle that too.
-        if (byId(r, PKG_AMAP, "hudModeTitle") != null || byId(r, PKG_AMAP, "closeBtn") != null) {
-            finish(true, "已用高德开始${modeLabel(mode)}导航去$dest"); return
+        if (amapNavigationStarted(r)) {
+            finishAmapNaviInMapMode(dest, mode, 0); return
         }
         if (System.currentTimeMillis() >= deadline) { finish(false, "高德没有打开路线方案页"); return }
         handler.postDelayed({ waitAmapRoute(dest, mode, deadline, ticks + 1) }, POLL_MS)
@@ -408,8 +440,8 @@ internal class ThirdPartyAppController(private val svc: AccessibilityService) {
     private fun waitAmapPlan(dest: String, unused: String, mode: String, deadline: Long, agreed: Boolean, ticks: Int) {
         if (!busy || currentMode != "amap") return
         val r = root()
-        if (byId(r, PKG_AMAP, "hudModeTitle") != null || byId(r, PKG_AMAP, "closeBtn") != null) {
-            finish(true, "已用高德开始${modeLabel(mode)}导航去$dest"); return
+        if (amapNavigationStarted(r)) {
+            finishAmapNaviInMapMode(dest, mode, 0); return
         }
         val pos = byId(r, PKG_AMAP, "btnPositive")
         if (pos != null && !agreed) {
@@ -432,6 +464,34 @@ internal class ThirdPartyAppController(private val svc: AccessibilityService) {
         }
         if (System.currentTimeMillis() >= deadline) { finish(false, "高德没有开始导航（可能卡在路线页）"); return }
         handler.postDelayed({ waitAmapPlan(dest, unused, mode, deadline, agreed, ticks + 1) }, POLL_MS)
+    }
+
+    private fun amapNavigationStarted(r: Any?): Boolean {
+        val root = r as? android.view.accessibility.AccessibilityNodeInfo ?: return false
+        return byId(root, PKG_AMAP, "hudModeTitle") != null ||
+            byId(root, PKG_AMAP, "hudModeDetail") != null ||
+            byId(root, PKG_AMAP, "closeBtn") != null ||
+            byId(root, PKG_AMAP, "mapModeTitle") != null ||
+            byId(root, PKG_AMAP, "mapModeBtn") != null ||
+            byId(root, PKG_AMAP, "switchModeBtn") != null
+    }
+
+    /**
+     * Amap Watch opens navigation in its text-HUD view where switchModeBtn is
+     * visible.  Tap it once so the route map view (mapModeView/mapView) is shown
+     * by default; the user can still tap mapModeBtn to switch back to the HUD.
+     */
+    private fun finishAmapNaviInMapMode(dest: String, mode: String, attempt: Int) {
+        if (!busy || currentMode != "amap") return
+        val r = root()
+        val switch = byId(r, PKG_AMAP, "switchModeBtn")
+        if (switch != null && attempt < 2) {
+            Log.i(TAG, "amap nav started in HUD mode: switching to route map view")
+            click(switch)
+            handler.postDelayed({ finishAmapNaviInMapMode(dest, mode, attempt + 1) }, 850L)
+            return
+        }
+        finish(true, "已用高德开始${modeLabel(mode)}导航去$dest，地图模式已打开")
     }
 
     private fun modeLabel(mode: String): String = if (mode == "ride") "骑行" else "步行"

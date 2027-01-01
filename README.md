@@ -183,3 +183,4 @@
 - [119 高德手表版空白与卡顿：根因、手机定位共享与性能结论](docs/119-watchagent-amap-blank-and-performance.md)
 - [120 原生三星天气接入手机定位桥 + 高德导航语音播报](docs/120-watchagent-native-weather-location-and-navigation-tts.md)
 - [121 模糊导航目的地候选选择 + 语音被打断修复](docs/121-watchagent-vague-navigation-and-voice-interruption-fix.md)
+- [122 高德导航自动地图路线页、常驻前台与持续语音播报](docs/122-watchagent-navigation-map-resident-and-voice.md)

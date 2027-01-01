@@ -137,6 +137,7 @@ object DeviceController {
                         toast(app, "正在用高德规划去${dest}的路线…")
                         AppControl.amapNavigate(dest, mode) { ok, msg ->
                             Log.i(TAG, "amap_navigate result ok=$ok msg=$msg")
+                            if (ok) NavigationSession.start(app, dest, mode)
                             toast(app, msg)
                         }
                     }

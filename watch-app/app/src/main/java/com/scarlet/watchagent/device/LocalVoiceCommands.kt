@@ -120,6 +120,10 @@ object LocalVoiceCommands {
             m = Regex("^(?:帮我|给我|请)?\\s*(?:去|到)\\s*(.+?)\\s*怎么走?$").find(rw)
             if (m != null) navDest = m.groupValues[1].trim('：', ':', '，', ',', '。', ' ')
         }
+        if (navDest == null) {
+            m = Regex("^(?:帮我|给我|请问|请)?\\s*(.+?)\\s*怎么走(?:呀|啊|呢|吧|吗)?$").find(rw)
+            if (m != null) navDest = m.groupValues[1].trim('：', ':', '，', ',', '。', ' ')
+        }
         if (navDest != null) {
             var dest = navDest
                 .replace(Regex("^(?:目的地|地点)\\s*"), "")
