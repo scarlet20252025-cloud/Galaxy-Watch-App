@@ -62,7 +62,7 @@ class Hub:
         self.pair_code = str(pair_code or "")
         if self.auth_token and not self.pair_code:
             self.pair_code = "%06d" % secrets.randbelow(1_000_000)
-        self.channels = {"agent": Channel("agent"), "voice": Channel("voice")}
+        self.channels = {"agent": Channel("agent"), "phone": Channel("phone"), "voice": Channel("voice")}
 
 
 async def send_http(writer, status, obj):
@@ -76,10 +76,19 @@ async def send_http(writer, status, obj):
     await writer.drain()
 
 
-def make_handler(hub, channel_name):
-    ch = hub.channels[channel_name]
-    client_path = "/ws/agent" if channel_name == "agent" else "/ws/voice"
-    backend_path = "/ws/agent-backend" if channel_name == "agent" else "/ws/voice-backend"
+def make_handler(hub, channel_name=None):
+    """Build a request handler.
+
+    channel_name=None is the shared agent port: it serves both the watch/legacy
+    channel (/ws/agent + /ws/agent-backend) and the phone channel (/ws/phone +
+    /ws/phone-backend), so the two devices get independent local gateway
+    backend connections and independent watch_targets.  A non-None value (the
+    voice port) keeps the fixed single-channel paths.
+    """
+    fixed = channel_name is not None
+    if fixed:
+        client_path = "/ws/agent" if channel_name == "agent" else "/ws/voice"
+        backend_path = "/ws/agent-backend" if channel_name == "agent" else "/ws/voice-backend"
 
     async def handle(reader, writer):
         peer = writer.get_extra_info("peername")
@@ -100,17 +109,33 @@ def make_handler(hub, channel_name):
         path = (parts[1] if len(parts) > 1 else "/").split("?", 1)[0]
 
         if path == "/health" and method == "GET":
-            await send_http(writer, 200, {
-                "ok": True, "channel": channel_name, "auth": bool(hub.auth_token),
-                "backend": ch.backend is not None, "client": bool(ch.clients),
-                "clients": len(ch.clients),
-                "backend_peer": str(ch.backend[1].get_extra_info("peername")) if ch.backend else None,
-            })
+            if fixed:
+                ch = hub.channels[channel_name]
+                await send_http(writer, 200, {
+                    "ok": True, "channel": channel_name, "auth": bool(hub.auth_token),
+                    "backend": ch.backend is not None, "client": bool(ch.clients),
+                    "clients": len(ch.clients),
+                    "backend_peer": str(ch.backend[1].get_extra_info("peername")) if ch.backend else None,
+                })
+            else:
+                a = hub.channels["agent"]
+                ph = hub.channels["phone"]
+                await send_http(writer, 200, {
+                    "ok": True, "channel": "agent", "auth": bool(hub.auth_token),
+                    "backend": a.backend is not None, "client": bool(a.clients),
+                    "clients": len(a.clients),
+                    "backend_peer": str(a.backend[1].get_extra_info("peername")) if a.backend else None,
+                    "phone": {"backend": ph.backend is not None, "client": bool(ph.clients),
+                              "clients": len(ph.clients),
+                              "backend_peer": str(ph.backend[1].get_extra_info("peername")) if ph.backend else None},
+                    "voice": {"backend": hub.channels["voice"].backend is not None,
+                              "client": bool(hub.channels["voice"].clients)},
+                })
             writer.close()
             return
 
         if path == "/pair" and method == "POST":
-            if channel_name != "agent":
+            if fixed and channel_name == "voice":
                 await send_http(writer, 404, {"ok": False, "error": "not found"})
                 writer.close()
                 return
@@ -135,14 +160,29 @@ def make_handler(hub, channel_name):
             writer.close()
             return
 
-        if path not in (client_path, backend_path):
+        if fixed:
+            ch = hub.channels[channel_name]
+            cpath, bpath = client_path, backend_path
+            valid = (path == cpath or path == bpath)
+        else:
+            if path in ("/ws/phone", "/ws/phone-backend"):
+                ch = hub.channels["phone"]
+                cpath, bpath = "/ws/phone", "/ws/phone-backend"
+                valid = True
+            elif path in ("/ws/agent", "/ws/agent-backend"):
+                ch = hub.channels["agent"]
+                cpath, bpath = "/ws/agent", "/ws/agent-backend"
+                valid = True
+            else:
+                valid = False
+        if not valid:
             await send_http(writer, 404, {"ok": False, "error": "not found"})
             writer.close()
             return
         if hub.auth_token:
             expected = "Bearer " + hub.auth_token
             if not hmac.compare_digest(headers.get("authorization", ""), expected):
-                log("unauthorized", channel_name, "attempt from", peer, "path", path)
+                log("unauthorized", ch.name, "attempt from", peer, "path", path)
                 await send_http(writer, 401, {"ok": False, "error": "unauthorized"})
                 writer.close()
                 return
@@ -151,7 +191,7 @@ def make_handler(hub, channel_name):
             await send_http(writer, 400, {"ok": False, "error": "not websocket"})
             writer.close()
             return
-        is_backend = path == backend_path
+        is_backend = path == bpath
         if not is_backend and ch.backend is None:
             await send_http(writer, 503, {"ok": False, "error": "backend offline"})
             writer.close()
@@ -298,7 +338,7 @@ async def main():
     ctx.load_cert_chain(args.tls_cert, args.tls_key)
     hub = Hub(token, args.pair_code)
     log("auth: token required; pairing code:", hub.pair_code, "(POST /pair, single-use)")
-    agent = await asyncio.start_server(make_handler(hub, "agent"), args.host, args.agent_port, ssl=ctx)
+    agent = await asyncio.start_server(make_handler(hub, None), args.host, args.agent_port, ssl=ctx)
     voice = await asyncio.start_server(make_handler(hub, "voice"), args.host, args.voice_port, ssl=ctx)
     log(f"watch hub listening wss://{args.host}:{args.agent_port} (agent) and :{args.voice_port} (voice)")
     await asyncio.gather(agent.serve_forever(), voice.serve_forever())

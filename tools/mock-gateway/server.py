@@ -94,6 +94,42 @@ def make_messages():
     ]
 
 
+UPLOAD_MAX_BASE64 = 16 * 1024 * 1024
+
+
+def validate_upload_payload(payload):
+    """Validate a phone file.upload payload.
+
+    Returns (session_id, name, base64, raw_size). Mirrors the relay safety
+    rules (single file name, no path separators / reserved chars) so a bad
+    request fails fast without a round trip to the relay.
+    """
+    sid = str(payload.get("session_id") or "").strip()
+    name = str(payload.get("name") or "").strip()
+    b64 = payload.get("base64") or ""
+    if not sid:
+        raise ValueError("session_id 不能为空")
+    if not name:
+        raise ValueError("文件名 name 不能为空")
+    if name in (".", "..") or "/" in name or "\\" in name:
+        raise ValueError("文件名不合法：只能是单个文件名，不能含路径分隔符")
+    if len(name) > 220 or name.endswith((" ", ".")) or any(
+            (ord(ch) < 32) or ch in '<>:"|?*' for ch in name):
+        raise ValueError("文件名不合法：含保留字符或过长")
+    if not isinstance(b64, str) or not b64.strip():
+        raise ValueError("base64 内容不能为空")
+    b64 = b64.strip()
+    if len(b64) > UPLOAD_MAX_BASE64:
+        raise ValueError("文件过大：base64 超过 %d MB 上限" % (UPLOAD_MAX_BASE64 // 1024 // 1024))
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except Exception:
+        raise ValueError("base64 内容无法解码")
+    if not raw:
+        raise ValueError("文件内容为空")
+    return sid, name, b64, len(raw)
+
+
 class Gateway:
     def __init__(self, voice_mode="tts", vosk_model="", llm_url="", llm_model="gpt-4o-mini", llm_api_key="",
                  tts_backend="sapi", coopanion_runtime="", sherpa_tts_model="", gptsovits_url="", dsh_relay="", dsh_token="", dsh_token_file="",
@@ -512,6 +548,39 @@ class Gateway:
                 "v": 1, "type": "pong", "ts": obj.get("ts", 0),
                 "server_ts": int(time.time() * 1000),
             })
+        elif typ == "file.upload":
+            payload = obj.get("payload") or {}
+            cid = str(obj.get("client_msg_id") or "")
+            result = {"ok": False, "client_msg_id": cid, "name": str(payload.get("name") or ""),
+                      "path": "", "size": 0, "error": ""}
+            try:
+                if self.dsh is None:
+                    raise RuntimeError("backend does not support file.upload")
+
+                def _do_upload():
+                    sid, name, b64, raw_size = validate_upload_payload(payload)
+                    data = self.dsh.upload_file(sid, name, b64)
+                    data = data if isinstance(data, dict) else {}
+                    if data and not data.get("ok"):
+                        raise RuntimeError(str(data.get("error") or "upload rejected"))
+                    try:
+                        size = int(data.get("size") or raw_size)
+                    except Exception:
+                        size = raw_size
+                    return {
+                        "ok": True, "client_msg_id": cid, "session_id": sid,
+                        "name": str(data.get("name") or name),
+                        "path": str(data.get("path") or ""),
+                        "size": size, "error": "",
+                    }
+
+                result = await asyncio.to_thread(_do_upload)
+                log("file.upload ok:", result.get("name"), result.get("path"), result.get("size"))
+            except Exception as e:
+                result["ok"] = False
+                result["error"] = str(e) or "upload failed"
+                log("file.upload failed:", e)
+            await self.send(client, {"v": 1, "type": "file.upload.result", "payload": result})
         elif typ in ("session.cancel", "session.create", "session.model"):
             payload = obj.get("payload") or {}
             sid = payload.get("session_id") or ""
@@ -1311,7 +1380,7 @@ async def run_hub_bridge(hub_url, channel, local_url, token, ssl_ctx):
     Keeps the hub backend connection alive independently of the watch; it
     reconnects both legs with a short backoff when either side drops.
     """
-    suffix = "/ws/agent-backend" if channel == "agent" else "/ws/voice-backend"
+    suffix = {"agent": "/ws/agent-backend", "phone": "/ws/phone-backend", "voice": "/ws/voice-backend"}.get(channel, "/ws/agent-backend")
     backend_url = hub_url.rstrip("/") + suffix
     while True:
         hub = None
@@ -1505,8 +1574,8 @@ async def main():
                     help="6-digit one-time pairing code; random when omitted and auth is enabled")
     ap.add_argument("--hub-url", default=os.environ.get("WATCH_HUB_URL", ""),
                     help="public WatchAgent hub base URL, e.g. wss://39.108.93.52:10020; enables outbound bridge (no frp)")
-    ap.add_argument("--hub-channel", choices=["agent", "voice"], default=os.environ.get("WATCH_HUB_CHANNEL", "agent"),
-                    help="which hub channel this server bridges: agent (control) or voice")
+    ap.add_argument("--hub-channel", default=os.environ.get("WATCH_HUB_CHANNEL", "agent"),
+                    help="hub channel(s) this server bridges: agent (watch/legacy), phone (mobile app), voice; comma separated e.g. agent,phone")
     args = ap.parse_args()
     if args.tts_backend == "qwen" and not args.coopanion_runtime:
         ap.error("--tts-backend qwen requires --coopanion-runtime or COOPANION_TTS_RUNTIME")
@@ -1616,12 +1685,16 @@ async def main():
             log("hub bridge: not starting (no auth token configured)")
         else:
             local_scheme = "wss" if ssl_ctx else "ws"
-            local_path = "/ws/agent" if args.hub_channel == "agent" else "/ws/voice"
-            local_url = f"{local_scheme}://127.0.0.1:{args.port}{local_path}"
             bridge_ssl = ssl.create_default_context(cafile=args.tls_cert) if ssl_ctx else None
-            log("hub bridge: enabled ->", args.hub_url, "channel=", args.hub_channel)
-            bridge_task = asyncio.create_task(
-                run_hub_bridge(args.hub_url, args.hub_channel, local_url, auth_token, bridge_ssl))
+            channels = [c.strip() for c in str(args.hub_channel).split(",") if c.strip()]
+            bridge_tasks = []
+            for ch in channels:
+                local_path = "/ws/voice" if ch == "voice" else "/ws/agent"
+                local_url = f"{local_scheme}://127.0.0.1:{args.port}{local_path}"
+                log("hub bridge: enabled ->", args.hub_url, "channel=", ch, "local=", local_url)
+                bridge_tasks.append(asyncio.create_task(
+                    run_hub_bridge(args.hub_url, ch, local_url, auth_token, bridge_ssl)))
+            bridge_task = bridge_tasks
     if (gateway.tts_backend == "qwen" and gateway.coopanion_runtime) or (
             gateway.tts_backend == "gptsovits" and gateway.gptsovits_url):
         async def _prewarm_reply_cache():

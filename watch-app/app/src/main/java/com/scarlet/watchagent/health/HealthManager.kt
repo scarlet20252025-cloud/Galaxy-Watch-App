@@ -311,8 +311,16 @@ object HealthManager {
         Log.i(TAG, "passive daily $key=${value}")
     }
 
+    fun isCharging(ctx: Context): Boolean = runCatching {
+        ctx.getSystemService(BatteryManager::class.java)?.isCharging == true
+    }.getOrDefault(false)
+
     fun updatePassiveHeartRate(ctx: Context, bpm: Int) {
         if (bpm < 25 || bpm > 240) return
+        if (isCharging(ctx)) {
+            Log.i(TAG, "passive heart rate ignored while charging: bpm=$bpm")
+            return
+        }
         updateCachedSnapshot(ctx) { snap ->
             snap.put("heart_rate", bpm)
             snap.put("heart_rate_time", System.currentTimeMillis())
@@ -388,12 +396,26 @@ object HealthManager {
         val phoneFresh = phoneSleep != null && phoneMinutes in 30..1440 && phoneEnd > 0 &&
                 now - phoneEnd < 36L * 3600_000L
         val usePhone = phoneFresh
+        val charging = isCharging(ctx)
+        val hrPresent = hasAnyPermission && raw.has("heart_rate") && !raw.isNull("heart_rate")
+        val hrTime = if (raw.has("heart_rate_time") && !raw.isNull("heart_rate_time")) raw.optLong("heart_rate_time", 0L) else 0L
+        // A heart-rate sample older than 10 minutes, or any sample while charging
+        // (watch on the dock / off the wrist), must not be presented as current HR.
+        val hrFresh = hrPresent && !charging && hrTime > 0L && now - hrTime <= 10L * 60_000L
+        val wearing = hrFresh
         out.put("available", (raw.optBoolean("available", false) && hasAnyPermission) || useManual || usePhone)
         out.put("permission", perm)
         out.put("updated_at", p.getLong("snapshot_updated_at", 0L))
         out.put("source", raw.optString("source", ""))
+        out.put("charging", charging)
+        out.put("wearing", wearing)
+        out.put("heart_rate_fresh", hrFresh)
+        out.put("heart_rate_age_sec", if (hrTime > 0L) ((now - hrTime) / 1000L).coerceAtLeast(0L) else JSONObject.NULL)
+        Log.i(TAG, "snapshot flags: charging=$charging wearing=$wearing hrFresh=$hrFresh hrAgeSec=${if (hrTime > 0L) (now - hrTime) / 1000L else -1L}")
         for (key in dataKeys) {
-            if (hasAnyPermission && raw.has(key) && !raw.isNull(key)) out.put(key, raw.get(key))
+            val hideStaleHr = !hrFresh && (key == "heart_rate" || key == "heart_rate_time" || key == "resting_hr")
+            val hideWhileCharging = charging && key == "spo2"
+            if (!hideStaleHr && !hideWhileCharging && hasAnyPermission && raw.has(key) && !raw.isNull(key)) out.put(key, raw.get(key))
             else out.put(key, JSONObject.NULL)
         }
         // Manual sleep log (voice: "昨晚睡了6小时") is the reliable sleep source
@@ -431,7 +453,9 @@ object HealthManager {
         out.put("rules", rules(ctx))
         out.put("monitor_enabled", monitorEnabled(ctx))
         val last = runCatching { JSONObject(p.getString("last_alert", "{}") ?: "{}") }.getOrDefault(JSONObject())
-        if (last.length() > 0 && last.optLong("at", 0) > 0) out.put("last_alert", last) else out.put("last_alert", JSONObject.NULL)
+        val showLastAlert = last.length() > 0 && last.optLong("at", 0) > 0 &&
+            (wearing || last.optString("type", "") == "battery_low")
+        if (showLastAlert) out.put("last_alert", last) else out.put("last_alert", JSONObject.NULL)
         return out
     }
 
@@ -623,15 +647,20 @@ object HealthManager {
     private fun readSensors(ctx: Context): JSONObject {
         val out = JSONObject()
         val sm = ctx.getSystemService(SensorManager::class.java) ?: return out
-        runCatching { readHealthServicesHeartRate(ctx) }.getOrNull()?.let { out.put("heart_rate", it) }
-        if (!out.has("heart_rate") && ContextCompat.checkSelfPermission(ctx, Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED) {
-            val hrSensor = sm.getDefaultSensor(Sensor.TYPE_HEART_RATE)
-            if (hrSensor != null) {
-                readSensorOnce(sm, hrSensor, 5000L) { values ->
-                    val v = values.firstOrNull() ?: return@readSensorOnce null
-                    if (v >= 25f && v <= 240f) v.toInt() else null
-                }?.let { out.put("heart_rate", it) }
+        val charging = isCharging(ctx)
+        if (!charging) {
+            runCatching { readHealthServicesHeartRate(ctx) }.getOrNull()?.let { out.put("heart_rate", it) }
+            if (!out.has("heart_rate") && ContextCompat.checkSelfPermission(ctx, Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED) {
+                val hrSensor = sm.getDefaultSensor(Sensor.TYPE_HEART_RATE)
+                if (hrSensor != null) {
+                    readSensorOnce(sm, hrSensor, 5000L) { values ->
+                        val v = values.firstOrNull() ?: return@readSensorOnce null
+                        if (v >= 25f && v <= 240f) v.toInt() else null
+                    }?.let { out.put("heart_rate", it) }
+                }
             }
+        } else {
+            Log.i(TAG, "heart rate sensor read skipped while charging")
         }
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED) {
             val stepSensor = sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)

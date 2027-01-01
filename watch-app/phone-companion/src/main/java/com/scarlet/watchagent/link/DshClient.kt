@@ -33,7 +33,9 @@ import javax.net.ssl.X509TrustManager
  * Speaks the same v1 gateway protocol as WatchAgent (/ws/agent): hello -> snapshot,
  * session.delta / message.upsert / approval.* pushes; session.prompt / steer / queue,
  * approval.respond, history.request, models.request, session.create/model/rename/pin/
- * archive/cancel. The app connects to the public hub (wss://...:10020/ws/agent) or
+ * archive/cancel. Chat attachments use file.upload / file.upload.result (base64 body,
+ * written into the session workspace by the relay's POST /api/upload).
+ * The app connects to the public hub (wss://...:10020/ws/phone) or
  * the LAN gateway (ws://<pc>:8765/ws/agent). Bearer token comes from a pairing code
  * (`POST /pair`) or manual entry. Public TLS certificate is pinned to the same
  * SHA-256 as WatchAgent.
@@ -115,6 +117,10 @@ data class DshState(
     val error: String = "",
     val rttMs: Long = 0L,
     val updatedAt: Long = 0L,
+    /** True while a file.upload request is waiting for file.upload.result. */
+    val uploading: Boolean = false,
+    /** Human-readable progress line for the composer (e.g. 正在上传 photo_x.jpg…). */
+    val uploadStatus: String = "",
 ) {
     /** Directory + live rows merged, live values winning. */
     fun mergedSessions(includeArchived: Boolean = false): List<DshSession> {
@@ -136,13 +142,29 @@ data class DshState(
 }
 
 object DshClient {
-    const val DEFAULT_ENDPOINT = "wss://39.108.93.52:10020/ws/agent"
+    // Public hub: phone uses its own channel so its gateway backend connection
+    // (and watch_targets) is independent from the watch's /ws/agent channel.
+    const val DEFAULT_ENDPOINT = "wss://39.108.93.52:10020/ws/phone"
     const val LAN_ENDPOINT = "wss://192.168.3.36:8765/ws/agent"
     private const val CERT_SHA256 = "dd60fb755d62d0ce2c5fba5ad2a40d3e74de221331f0421e4b58a7a93545233a"
     private const val PREFS = "hub_dsh"
+    private const val UPLOAD_TIMEOUT_MS = 45_000L
 
     var state by mutableStateOf(DshState())
         private set
+
+    /** Current upload state, readable from Compose without touching [DshState]. */
+    val isUploading: Boolean get() = state.uploading
+    val uploadStatus: String get() = state.uploadStatus
+
+    private class PendingUpload(
+        val sessionId: String,
+        val name: String,
+        val callback: (Boolean, String, String) -> Unit,
+        val timeout: Runnable,
+    )
+
+    private val pendingUploads = HashMap<String, PendingUpload>()
 
     private val main = Handler(Looper.getMainLooper())
     private var app: Context? = null
@@ -217,6 +239,7 @@ object DshClient {
             val ws = socket
             socket = null
             runCatching { ws?.close(1000, "user") }
+            failPendingUploads("已断开连接，上传未完成")
             state = state.copy(status = DshStatus.DISCONNECTED, detail = "已断开")
         }
     }
@@ -301,7 +324,14 @@ object DshClient {
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            main.post { if (socket === webSocket) { socket = null; stopPing(); scheduleReconnect(reason) } }
+            main.post {
+                if (socket === webSocket) {
+                    socket = null
+                    stopPing()
+                    failPendingUploads("连接已断开，上传未完成")
+                    scheduleReconnect(reason)
+                }
+            }
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -314,6 +344,7 @@ object DshClient {
                     response != null -> "HTTP ${response.code}: ${t.message}"
                     else -> t.message ?: t.javaClass.simpleName
                 }
+                failPendingUploads("连接已断开，上传未完成")
                 state = state.copy(error = msg, detail = msg)
                 scheduleReconnect(msg)
             }
@@ -437,6 +468,81 @@ object DshClient {
         if (ok) main.post { state = state.copy(approvals = state.approvals.filterNot { it.id == requestId }) }
     }
 
+    /**
+     * Upload one file into [sessionId]'s DSH workspace.
+     *
+     * Sends `file.upload` (payload: session_id / name / base64) and waits up to 45 s for
+     * `file.upload.result`. [callback] is always invoked on the main thread:
+     * `(ok, path, error)` where `path` is the relay-returned relative path (falls back
+     * to the final file name) and `error` is empty on success. While an upload is in
+     * flight [state].uploading is true and a second call is rejected immediately.
+     * JSON encoding of the (multi-MB) base64 body happens off the main thread.
+     */
+    fun uploadFile(sessionId: String, name: String, base64: String, callback: (Boolean, String, String) -> Unit) {
+        val sid = sessionId.trim()
+        val cleanName = name.trim()
+        if (sid.isEmpty() || cleanName.isEmpty() || base64.isEmpty()) {
+            main.post { callback(false, "", "会话或文件内容为空") }
+            return
+        }
+        val cid = "phone-" + UUID.randomUUID().toString()
+        main.post {
+            if (state.uploading) {
+                callback(false, "", "已有文件正在上传，请稍候")
+                return@post
+            }
+            state = state.copy(uploading = true, uploadStatus = "正在上传 $cleanName…", error = "")
+            Thread({
+                val frame = runCatching {
+                    JSONObject().put("v", 1).put("type", "file.upload").put("client_msg_id", cid)
+                        .put("payload", JSONObject().put("session_id", sid).put("name", cleanName).put("base64", base64))
+                        .toString()
+                }.getOrNull()
+                main.post {
+                    fun fail(msg: String) {
+                        state = state.copy(uploading = false, uploadStatus = "", error = msg)
+                        callback(false, "", msg)
+                    }
+                    if (frame == null) {
+                        fail("无法构造上传请求")
+                        return@post
+                    }
+                    val ws = socket
+                    if (ws == null || state.status != DshStatus.CONNECTED) {
+                        fail("尚未连接 DSH 网关")
+                        return@post
+                    }
+                    if (!runCatching { ws.send(frame) }.getOrDefault(false)) {
+                        fail("发送上传请求失败")
+                        return@post
+                    }
+                    val timeout = Runnable {
+                        val p = pendingUploads.remove(cid) ?: return@Runnable
+                        state = state.copy(uploading = false, uploadStatus = "", error = "上传超时")
+                        runCatching { p.callback(false, "", "上传超时（${UPLOAD_TIMEOUT_MS / 1000} 秒），请检查网络后重试") }
+                    }
+                    pendingUploads[cid] = PendingUpload(sid, cleanName, callback, timeout)
+                    main.postDelayed(timeout, UPLOAD_TIMEOUT_MS)
+                }
+            }, "dsh-upload-encode").start()
+        }
+    }
+
+    /** Fail every in-flight upload (disconnect / heartbeat loss) and clear the busy flag. */
+    private fun failPendingUploads(reason: String) {
+        if (pendingUploads.isEmpty()) {
+            if (state.uploading) state = state.copy(uploading = false, uploadStatus = "")
+            return
+        }
+        val list = pendingUploads.values.toList()
+        pendingUploads.clear()
+        for (p in list) {
+            main.removeCallbacks(p.timeout)
+            runCatching { p.callback(false, "", reason) }
+        }
+        state = state.copy(uploading = false, uploadStatus = "", error = state.error.ifBlank { reason })
+    }
+
     // ---------------------------------------------------------------- inbound
 
     private fun handle(type: String, seq: Long, payload: JSONObject) {
@@ -534,6 +640,29 @@ object DshClient {
                         state = state.copy(activeSessionId = sid)
                         socket?.send(watchSession(sid))
                     }
+                }
+            }
+            "file.upload.result" -> {
+                val cid = payload.optString("client_msg_id", "")
+                // Only one upload is in flight at a time, so a gateway that omits
+                // client_msg_id still resolves to the single pending request.
+                val pending = pendingUploads.remove(cid)
+                    ?: pendingUploads.values.singleOrNull()?.also { pendingUploads.clear() }
+                    ?: return
+                main.removeCallbacks(pending.timeout)
+                val ok = payload.optBoolean("ok", false)
+                val name = payload.optString("name", "").ifBlank { pending.name }
+                val path = payload.optString("path", "")
+                val err = payload.optString("error", "")
+                state = state.copy(
+                    uploading = pendingUploads.isNotEmpty(),
+                    uploadStatus = "",
+                    error = if (ok) state.error else err.ifBlank { "上传失败" },
+                )
+                if (ok) {
+                    runCatching { pending.callback(true, path.ifBlank { name }, "") }
+                } else {
+                    runCatching { pending.callback(false, "", err.ifBlank { "上传失败" }) }
                 }
             }
             "pong" -> {

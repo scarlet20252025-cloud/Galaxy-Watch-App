@@ -61,6 +61,11 @@ class DshRelayClient:
     def post(self, path, body):
         return self._request("POST", path, body)
 
+    def upload_file(self, sid, name, base64_data):
+        """POST /api/upload {"id", "name", "base64"} -> {"ok", "name", "path", "bytes"}."""
+        body = {"id": sid, "name": name, "base64": base64_data}
+        return self._request("POST", "/api/upload", body, timeout=90)
+
     def get_sessions(self):
         return self.get("/api/sessions")
 
@@ -849,3 +854,30 @@ class DshBridge:
     def resolve_approval(self, event_id, allowed):
         self.client.resolve_approval(event_id, allowed)
         return True
+
+    def upload_file(self, sid, name, base64_data):
+        """Upload one file into the session workspace via relay POST /api/upload.
+
+        Returns the normalised result used by the phone protocol:
+        {"ok": True, "name": finalName, "path": relativePath, "size": bytes, "error": ""}.
+        Raises DshRelayError when the relay rejects the upload.
+        """
+        result = self.client.upload_file(sid, name, base64_data) or {}
+        if not isinstance(result, dict):
+            raise DshRelayError("relay upload returned unexpected response")
+        if not result.get("ok"):
+            raise DshRelayError(str(result.get("error") or "upload rejected by relay"))
+        raw_size = result.get("size")
+        if raw_size is None:
+            raw_size = result.get("bytes")
+        try:
+            size = int(raw_size or 0)
+        except Exception:
+            size = 0
+        return {
+            "ok": True,
+            "name": str(result.get("name") or name),
+            "path": str(result.get("path") or ""),
+            "size": size,
+            "error": "",
+        }

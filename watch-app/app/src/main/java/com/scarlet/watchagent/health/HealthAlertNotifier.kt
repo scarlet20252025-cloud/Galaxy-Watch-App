@@ -94,12 +94,13 @@ object HealthAlertNotifier {
         val dnd = nm?.currentInterruptionFilter != null &&
             nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
         if (dnd) return
+        val bm = ctx.getSystemService(BatteryManager::class.java)
+        val charging = bm?.isCharging == true || snap.optBoolean("charging", false)
+        val wearing = snap.optBoolean("wearing", false) && !charging
 
         // 1) Low battery (allowed at night once per cooldown)
         runCatching {
-            val bm = ctx.getSystemService(BatteryManager::class.java)
             val battery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
-            val charging = bm?.isCharging == true
             val threshold = rules.optInt("battery_low", 20)
             if (battery in 0..threshold && !charging && cooldownOk(ctx, "battery_low", 4 * 3600_000L, now)) {
                 val text = "手表电量只剩 $battery% 啦，记得充电呀。"
@@ -110,6 +111,19 @@ object HealthAlertNotifier {
 
         if (isNight(now)) {
             updateSedentaryBaseline(ctx, snap, now)
+            return
+        }
+        // Off-wrist / on the charger: no fresh heart-rate signal means we cannot
+        // claim the user is exercising, tachycardic, or sitting still for too long.
+        // Reset the stale false-alert state so it cannot suppress or colour later alerts.
+        if (charging || !wearing) {
+            p.edit()
+                .remove("alert_at_hr_high").remove("alert_at_hr_low")
+                .remove("alert_at_spo2_low").remove("alert_at_sedentary")
+                .remove("last_alert")
+                .apply()
+            updateSedentaryBaseline(ctx, snap, now)
+            Log.i(TAG, "health alerts skipped: charging=$charging wearing=$wearing")
             return
         }
         // Native Samsung Health alert took priority for the same window: do
@@ -125,7 +139,7 @@ object HealthAlertNotifier {
                 val hr = snap.optDouble("heart_rate", 0.0)
                 val t = if (snap.has("heart_rate_time") && !snap.isNull("heart_rate_time")) snap.optLong("heart_rate_time", 0L)
                         else snap.optLong("updated_at", 0L)
-                val fresh = now - t <= 2 * 3600_000L
+                val fresh = t > 0L && now - t <= 10 * 60_000L
                 if (fresh && hr > 0.0) {
                     val high = rules.optInt("hr_high", 120).toDouble()
                     val low = rules.optInt("hr_low", 45).toDouble()
@@ -144,7 +158,7 @@ object HealthAlertNotifier {
 
         // 3) Low SpO2 (if Health Connect provides a recent reading)
         runCatching {
-            if (snap.opt("spo2") != null && !snap.isNull("spo2") && now - snap.optLong("updated_at", 0L) <= 2 * 3600_000L) {
+            if (snap.opt("spo2") != null && !snap.isNull("spo2") && now - snap.optLong("updated_at", 0L) <= 30 * 60_000L) {
                 val spo2 = snap.optDouble("spo2", 100.0)
                 if (spo2 > 0 && spo2 < 90.0 && cooldownOk(ctx, "spo2_low", 4 * 3600_000L, now)) {
                     val text = "血氧测到 ${spo2.toInt()}%，如果觉得不舒服请先休息复测，持续偏低或胸闷气短请及时就医。"
@@ -154,16 +168,18 @@ object HealthAlertNotifier {
             }
         }
 
-        // 4) Sedentary reminder (only daytime; needs today's steps)
+        // 4) Sedentary reminder (daytime, worn only, with a per-day baseline reset)
         runCatching {
             val steps = if (snap.opt("steps") != null && !snap.isNull("steps")) snap.optInt("steps", -1) else -1
             if (steps >= 0) {
                 val h = Calendar.getInstance().apply { timeInMillis = now }.get(Calendar.HOUR_OF_DAY)
                 if (h in 8..21) {
+                    val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(now))
+                    val savedDay = p.getString("sed_day", "")
                     val lastSteps = p.getInt("sed_last_steps", -1)
                     val changeAt = p.getLong("sed_change_at", 0L)
-                    if (lastSteps < 0 || steps > lastSteps || changeAt <= 0L) {
-                        p.edit().putInt("sed_last_steps", steps).putLong("sed_change_at", now).apply()
+                    if (savedDay != day || lastSteps < 0 || steps < lastSteps || steps > lastSteps || changeAt <= 0L) {
+                        p.edit().putString("sed_day", day).putInt("sed_last_steps", steps).putLong("sed_change_at", now).apply()
                     } else {
                         val mins = rules.optInt("sedentary_minutes", 90)
                         val quietFor = now - changeAt
@@ -180,8 +196,11 @@ object HealthAlertNotifier {
 
     private fun updateSedentaryBaseline(ctx: Context, snap: JSONObject, now: Long) {
         val steps = if (snap.opt("steps") != null && !snap.isNull("steps")) snap.optInt("steps", -1) else -1
+        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(now))
         if (steps >= 0) {
-            prefs(ctx).edit().putInt("sed_last_steps", steps).putLong("sed_change_at", now).apply()
+            prefs(ctx).edit().putString("sed_day", day).putInt("sed_last_steps", steps).putLong("sed_change_at", now).apply()
+        } else {
+            prefs(ctx).edit().putString("sed_day", day).putLong("sed_change_at", now).apply()
         }
     }
 }

@@ -274,7 +274,7 @@ def start_gateway():
            "--dsh-relay", f"http://127.0.0.1:{RELAY_PORT}",
            "--dsh-token-file", RELAY_TOKEN_FILE,
            "--dsh-session-limit", "8", "--dsh-poll-seconds", "10", "--dsh-events",
-           "--hub-url", "wss://39.108.93.52:10020", "--hub-channel", "agent"]
+           "--hub-url", "wss://39.108.93.52:10020", "--hub-channel", "agent,phone"]
     subprocess.Popen(cmd, cwd=PROJECT, stdin=subprocess.DEVNULL, stdout=open(GATEWAY_LOG, "ab"),
                      stderr=subprocess.STDOUT, creationflags=CREATE_NO_WINDOW, env=env, close_fds=True)
     wait_port(GATEWAY_PORT)
