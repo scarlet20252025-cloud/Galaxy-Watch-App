@@ -43,15 +43,19 @@ object PhoneLocationBridge {
     @Volatile private var lastLogAt = 0L
     private var appContext: Context? = null
 
-    fun onAmapForeground(context: Context) {
+    fun onLocationAppForeground(context: Context, pkg: String) {
         val app = context.applicationContext
         appContext = app
         lastAmapAt = System.currentTimeMillis()
         if (!active) {
             active = true
-            Log.i(TAG, "amap foreground: starting phone-location bridge")
+            Log.i(TAG, "location app foreground ($pkg): starting phone-location bridge")
             handler.post { poll(app) }
         }
+    }
+
+    fun onAmapForeground(context: Context) {
+        onLocationAppForeground(context, "com.autonavi.minimap.watch")
     }
 
     fun onOtherForeground(pkg: String) {

@@ -156,6 +156,7 @@ object AnnouncementManager {
     }
 
     private fun priority(category: String): Int = when (category) {
+        "navigation" -> 0
         "reminder" -> 0
         "task" -> 1
         "health" -> 1

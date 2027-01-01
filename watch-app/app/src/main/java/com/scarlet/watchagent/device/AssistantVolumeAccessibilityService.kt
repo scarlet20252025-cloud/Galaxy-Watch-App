@@ -10,6 +10,7 @@ import android.os.Looper
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.scarlet.watchagent.voice.AnnouncementManager
 
 /**
  * Drives the system "AI assistant" volume slider on the watch.
@@ -31,6 +32,15 @@ class AssistantVolumeAccessibilityService : AccessibilityService() {
     private var scrollCount = 0
     private var noProgressCount = 0
     private var lastSeen = -1
+    private var hudPolling = false
+    private val amapPkg = "com.autonavi.minimap.watch"
+    private val hudPollRunnable = object : Runnable {
+        override fun run() {
+            if (!hudPolling) return
+            runCatching { readNavigationHud() }.onFailure { Log.w(TAG, "hud read failed: ${it.message}") }
+            handler.postDelayed(this, 1000L)
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -44,6 +54,8 @@ class AssistantVolumeAccessibilityService : AccessibilityService() {
         AssistantSystemVolume.detach(this)
         AppControl.detach(this)
         runCatching { PhoneLocationBridge.stopNow(applicationContext) }
+        stopHudPolling()
+        runCatching { NavigationAnnouncer.reset() }
         busy = false
         Log.i(TAG, "accessibility service destroyed")
         super.onDestroy()
@@ -59,12 +71,51 @@ class AssistantVolumeAccessibilityService : AccessibilityService() {
         // feed the phone's location into the system network provider.
         val pkg = event?.packageName?.toString() ?: return
         runCatching {
-            if (pkg == "com.autonavi.minimap.watch") {
-                PhoneLocationBridge.onAmapForeground(applicationContext)
+            if (pkg == amapPkg || pkg == "com.samsung.android.watch.weather") {
+                PhoneLocationBridge.onLocationAppForeground(applicationContext, pkg)
             } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 PhoneLocationBridge.onOtherForeground(pkg)
             }
+            if (pkg == amapPkg) {
+                startHudPolling()
+            } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                val lower = pkg.lowercase()
+                val isIme = lower.contains("inputmethod") || lower.contains("honeyboard") || lower.contains("gboard") || lower.contains("sogou")
+                if (!isIme) {
+                    stopHudPolling()
+                    NavigationAnnouncer.reset()
+                }
+            }
         }.onFailure { Log.w(TAG, "foreground event hook failed: ${it.message}") }
+    }
+
+    private fun startHudPolling() {
+        if (hudPolling) return
+        hudPolling = true
+        handler.postDelayed(hudPollRunnable, 300L)
+    }
+
+    private fun stopHudPolling() {
+        hudPolling = false
+        handler.removeCallbacks(hudPollRunnable)
+    }
+
+    private fun readNavigationHud() {
+        val root = rootInActiveWindow ?: return
+        if (root.packageName?.toString() != amapPkg) return
+        fun nodeText(id: String): String? {
+            val list = root.findAccessibilityNodeInfosByViewId("$amapPkg:id/$id") ?: return null
+            return list.firstOrNull { !it.text.isNullOrBlank() }?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        // Map view navigation shows mapModeTitle; HUD view shows hudModeDetail
+        // (older builds used hudModeTitle). hudModeFirstDes/SecondDes are the
+        // remaining distance/ETA, not turn instructions, so they are not read.
+        val title = nodeText("hudModeDetail") ?: nodeText("mapModeTitle") ?: nodeText("hudModeTitle")
+        if (title == null) {
+            NavigationAnnouncer.reset()
+            return
+        }
+        NavigationAnnouncer.onHud(applicationContext, title, null)
     }
 
     /** Called on the main thread. Returns false when another request is running. */
