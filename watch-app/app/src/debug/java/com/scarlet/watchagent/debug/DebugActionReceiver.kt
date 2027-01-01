@@ -37,6 +37,15 @@ class DebugActionReceiver : BroadcastReceiver() {
             Log.i("DebugAction", "local_voice_parse text=$text -> ${cmd?.action} | ${cmd?.confirmation}")
             return
         }
+        if (action == "nav_candidates_set") {
+            val raw = intent.getStringExtra("names")?.trim().orEmpty()
+            if (raw.isNotEmpty()) {
+                val names = raw.split("|").map { it.trim() }.filter { it.isNotEmpty() }
+                com.scarlet.watchagent.device.LocalNavigationCandidates.set(names)
+                Log.i("DebugAction", "nav_candidates_set $names")
+            }
+            return
+        }
         if (action == "location_bridge_inject") {
             val lat = intent.getDoubleExtra("lat", Double.NaN)
             val lon = intent.getDoubleExtra("lon", Double.NaN)

@@ -24,6 +24,8 @@ import com.scarlet.watchagent.health.HealthSetupActivity
 import com.scarlet.watchagent.health.ReminderManager
 import com.scarlet.watchagent.network.AgentRuntime
 import com.scarlet.watchagent.voice.AnnouncementManager
+import com.scarlet.watchagent.voice.ProactiveSpeaker
+import com.scarlet.watchagent.voice.VoiceRuntime
 import org.json.JSONObject
 
 /**
@@ -39,6 +41,7 @@ object DeviceController {
     private const val ASSISTANT_STREAM = 11
     private val DEVICE_ACTIONS = setOf(
         "open_app", "open_system_settings", "media_control", "music_play", "amap_navigate",
+        "amap_search_options", "amap_search_cancel",
         "volume_up", "volume_down", "volume_set",
         "dnd_on", "dnd_off",
         "brightness_set", "brightness_up", "brightness_down",
@@ -51,6 +54,34 @@ object DeviceController {
     )
 
     fun handles(action: String): Boolean = action in DEVICE_ACTIONS
+
+    /** Speak the candidate list and remember it for the next "第几个" turn. */
+    private fun completeAmapSearch(app: Context, query: String, ok: Boolean, msg: String, names: List<String>) {
+        Log.i(TAG, "amap_search_options result ok=$ok msg=$msg names=${names.size}")
+        if (ok && names.isNotEmpty()) {
+            val choices = names.take(4)
+            LocalNavigationCandidates.set(choices)
+            val sb = StringBuilder("附近找到")
+            choices.forEachIndexed { i, name ->
+                if (i == 0) sb.append("第1个，$name") else sb.append("；第${i + 1}个，$name")
+            }
+            sb.append("。你要去第几个呀？")
+            val speak = sb.toString()
+            Log.i(TAG, "amap candidates speak: $speak")
+            ProactiveSpeaker.speak(app, speak) { spoken ->
+                Log.i(TAG, "amap candidates spoken ok=$spoken")
+                VoiceRuntime.localActionCompleted()
+            }
+        } else {
+            LocalNavigationCandidates.clear()
+            val say = msg.ifBlank { "附近没搜到“$query”，换个说法再试试呀。" }
+            toast(app, say)
+            ProactiveSpeaker.speak(app, say) { spoken ->
+                Log.i(TAG, "amap search failure spoken ok=$spoken")
+                VoiceRuntime.localActionCompleted()
+            }
+        }
+    }
 
     /** Build [startMs, endMs] for a manual sleep log from "HH:MM-HH:MM" and minutes. */
     private fun parseSleepSpan(span: String, minutes: Int): Pair<Long, Long> {
@@ -109,6 +140,32 @@ object DeviceController {
                             toast(app, msg)
                         }
                     }
+                }
+                "amap_search_options" -> {
+                    val query = action.optString("target").trim()
+                        .ifBlank { action.optString("text").trim() }
+                        .ifBlank { action.optString("query").trim() }
+                    val mode = action.optString("mode").trim().ifBlank { "walk" }
+                    if (query.isBlank()) {
+                        toast(app, "要找附近什么呀？")
+                        VoiceRuntime.localActionCompleted()
+                    } else {
+                        toast(app, "正在帮你找附近的${query}…")
+                        PoiSearch.searchNearby(app, query) { ok, msg, names ->
+                            if (ok && names.isNotEmpty()) {
+                                completeAmapSearch(app, query, ok, msg, names)
+                            } else {
+                                Log.i(TAG, "PoiSearch unavailable ($msg); falling back to Amap UI search")
+                                AppControl.amapSearchOptions(query, mode) { ok2, msg2, names2 ->
+                                    completeAmapSearch(app, query, ok2, msg2, names2)
+                                }
+                            }
+                        }
+                    }
+                }
+                "amap_search_cancel" -> {
+                    LocalNavigationCandidates.clear()
+                    Log.i(TAG, "amap search candidates cleared")
                 }
                 "volume_up", "volume_down", "volume_set" -> volume(app, act, action)
                 "dnd_on" -> setDnd(app, true)

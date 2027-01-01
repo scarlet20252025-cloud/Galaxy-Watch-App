@@ -366,6 +366,15 @@ object VoiceRuntime {
     }
 
     /** Force exit from the floating orb's cancel button: stop TTS/mic/socket and hide. */
+    /** Called by DeviceController after an asynchronous local action (e.g. Amap candidate search) finishes. */
+    fun localActionCompleted() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Handler(Looper.getMainLooper()).post { localActionCompleted() }
+            return
+        }
+        controller?.resumeAfterLocalAsync()
+    }
+
     fun cancel() {
         AnnouncementManager.onUserVoiceStarted()
         if (Looper.myLooper() != Looper.getMainLooper()) {

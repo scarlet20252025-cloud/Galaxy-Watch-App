@@ -31,8 +31,34 @@ object LocalVoiceCommands {
         return true
     }
 
+    private val CN_DIGITS = mapOf("一" to 1, "二" to 2, "两" to 2, "三" to 3, "四" to 4, "五" to 5, "1" to 1, "2" to 2, "3" to 3, "4" to 4, "5" to 5)
+
+    private fun selectionIndex(text: String, count: Int): Int? {
+        val m = Regex("^(?:选|就|去|要|要第|那就|那就去|就选|选第)?\\s*第?\\s*([一二两三四五1-5])\\s*个?(?:吧|呀|啊|好的)?$").find(text) ?: return null
+        val n = CN_DIGITS[m.groupValues[1]] ?: return null
+        return if (n in 1..count) n - 1 else null
+    }
+
+    private val GENERIC_CATEGORIES = setOf(
+        "湿地公园", "公园", "医院", "超市", "餐厅", "饭店", "餐馆", "咖啡厅", "咖啡馆", "咖啡店",
+        "厕所", "洗手间", "卫生间", "银行", "加油站", "停车场", "商场", "药店", "学校", "酒店",
+        "地铁站", "公交站", "景点", "美食", "好吃的", "水果店", "便利店", "书店", "影院", "电影院",
+        "商场", "广场", "菜市场", "市场", "诊所", "药店", "奶茶店", "面包店", "火锅店"
+    )
+
+    private fun isGenericCategory(text: String): Boolean {
+        val q = text.trim()
+        return q in GENERIC_CATEGORIES || q.replace(Regex("^(?:附近|周边|最近|旁边)"), "") in GENERIC_CATEGORIES
+    }
+
+    fun normalizeTranscript(raw: String): String {
+        var rw = raw.trim().trim('，', '。', '！', '!', '？', '?', ' ', '\t', '\n')
+        rw = rw.replace("实地公园", "湿地公园").replace("失地公园", "湿地公园").replace("湿的公园", "湿地公园")
+        return rw
+    }
+
     fun parse(rawText: String): LocalVoiceCommand? {
-        val rw = rawText.trim().trim('，', '。', '！', '!', '？', '?', ' ', '\t', '\n')
+        val rw = normalizeTranscript(rawText)
         if (rw.isBlank() || rw.length > 80) return null
 
         // --- NetEase Cloud Music: search and play a specific song
@@ -64,14 +90,60 @@ object LocalVoiceCommands {
             }
         }
 
-        // --- Amap Watch: plan a walking/riding route and start navigation
+        // --- Amap Watch: plan a walking/riding route and start navigation (or search options first)
         val mode = if (Regex("骑车|骑行|自行车|单车|bike|cycling", RegexOption.IGNORE_CASE).containsMatchIn(rw)) "ride" else "walk"
-        m = Regex("^(?:帮我|给我|请|让|叫)?\\s*(?:用)?\\s*(?:高德(?:地图)?|地图)?\\s*(?:骑行|骑车|步行|走路)?\\s*(?:导航|带路|带我|领路)\\s*(?:一下)?\\s*(?:去|到)\\s*(.+?)\\s*(?:怎么走|吧|呀|好吗)?$").find(rw)
-        if (m != null) {
-            var dest = m.groupValues[1].trim('：', ':', '，', ',', '。', ' ')
-            dest = dest.replace(Regex("^(?:目的地|地点)\\s*"), "")
-            if (dest.isNotBlank()) {
+        // Selection among the candidates returned by a previous vague-destination search.
+        val candidates = LocalNavigationCandidates.fresh()
+        if (candidates.isNotEmpty()) {
+            if (Regex("^(?:算了|不去了|取消|不用了|先不去了|不找了)$").matches(rw)) {
+                LocalNavigationCandidates.clear()
+                return LocalVoiceCommand(JSONObject().put("action", "amap_search_cancel"), "好呀，那先不去了。")
+            }
+            val idx = selectionIndex(rw, candidates.size)
+            if (idx != null) {
+                val name = candidates[idx].name
                 val label = if (mode == "ride") "骑行" else "步行"
+                return LocalVoiceCommand(
+                    JSONObject().put("action", "amap_navigate").put("target", name).put("mode", mode),
+                    "好呀，去第${idx + 1}个《${name}》，正在用高德给你规划${label}路线～"
+                )
+            }
+        }
+        var navDest: String? = null
+        m = Regex("^(?:帮我|给我|请|让|叫)?\\s*(?:用)?\\s*(?:高德(?:地图)?|地图)?\\s*(?:骑行|骑车|步行|走路)?\\s*(?:导航|带路|带我|领路)\\s*(?:一下)?\\s*(?:去|到)?\\s*(.+?)\\s*(?:怎么走|吧|呀|好吗)?$").find(rw)
+        if (m != null) navDest = m.groupValues[1].trim('：', ':', '，', ',', '。', ' ')
+        if (navDest == null) {
+            m = Regex("^(?:带我去|带我|领我去|领我)\\s*(?:去|到)?\\s*(.+?)\\s*(?:怎么走|吧|呀|好吗)?$").find(rw)
+            if (m != null) navDest = m.groupValues[1].trim('：', ':', '，', ',', '。', ' ')
+        }
+        if (navDest == null) {
+            m = Regex("^(?:帮我|给我|请)?\\s*(?:去|到)\\s*(.+?)\\s*怎么走?$").find(rw)
+            if (m != null) navDest = m.groupValues[1].trim('：', ':', '，', ',', '。', ' ')
+        }
+        if (navDest != null) {
+            var dest = navDest
+                .replace(Regex("^(?:目的地|地点)\\s*"), "")
+                .replace(Regex("^(?:一下|去|到)\\s*"), "")
+                .trim('：', ':', '，', ',', '。', ' ')
+            if (dest.isNotBlank() && !Regex("^(?:软件|应用|app|App|地图|高德|高德地图)$").matches(dest)) {
+                val label = if (mode == "ride") "骑行" else "步行"
+                val nearby = Regex("附近|周边|最近|旁边|这附近|那附近|这一带|这一片").containsMatchIn(dest)
+                val query = dest
+                    .replace(Regex("^(?:附近的?|周边的?|最近的?|旁边的?|这一带的?|这一片的?|附近有什么|附近有哪些|周边有什么|周边有哪些|有什么|有哪些|找一个|找个|找一下|搜一下|搜索)\\s*"), "")
+                    .replace(Regex("(?:的|吧|呀|吗)$"), "")
+                    .trim()
+                val vague = nearby || isGenericCategory(query.ifBlank { dest })
+                if (vague) {
+                    val q = query.ifBlank { dest.replace(Regex("附近的?|周边的?|最近的?|旁边的?"), "").trim() }
+                    if (q.isNotBlank()) {
+                        // DeviceController performs the search and speaks the choices;
+                        // confirmation is intentionally empty so the list is spoken once.
+                        return LocalVoiceCommand(
+                            JSONObject().put("action", "amap_search_options").put("target", q).put("mode", mode),
+                            ""
+                        )
+                    }
+                }
                 return LocalVoiceCommand(
                     JSONObject().put("action", "amap_navigate").put("target", dest).put("mode", mode),
                     "好呀，正在用高德给你规划去${dest}的${label}路线～"
@@ -89,3 +161,32 @@ object LocalVoiceCommands {
         return null
     }
 }
+
+/** Candidate names returned by Amap's search for a vague destination. */
+data class NavCandidate(val name: String, val distance: String = "", val address: String = "")
+
+/** Short-lived local state so the user can pick a numbered candidate on the next turn. */
+object LocalNavigationCandidates {
+    private const val TTL_MS = 10 * 60 * 1000L
+    @Volatile private var items: List<NavCandidate> = emptyList()
+    @Volatile private var updatedAt: Long = 0L
+
+    fun set(names: List<String>) {
+        items = names.map { NavCandidate(it) }
+        updatedAt = System.currentTimeMillis()
+    }
+
+    fun fresh(): List<NavCandidate> {
+        if (System.currentTimeMillis() - updatedAt > TTL_MS) {
+            items = emptyList()
+            return emptyList()
+        }
+        return items
+    }
+
+    fun clear() {
+        items = emptyList()
+        updatedAt = 0L
+    }
+}
+

@@ -60,6 +60,8 @@ class VoiceController(
 
     private var socket: WebSocket? = null
     private var recordThread: Thread? = null
+    @Volatile private var recordGeneration = 0
+    @Volatile private var localAsyncPending = false
     private var audioTrack: AudioTrack? = null
     private var echoCanceler: AcousticEchoCanceler? = null
     private var vadEngine: VadEngine? = null
@@ -346,6 +348,7 @@ class VoiceController(
         phoneCall = true
         phoneMuted = false
         localPhoneSkipTurn = false
+        localAsyncPending = false
         phoneConnectTonePlayed = false
         phoneHangupPending = false
         phoneHangupCompleted = false
@@ -422,9 +425,31 @@ class VoiceController(
      * Does not post a VoiceUiState: VoiceRuntime.cancel() posts IDLE for a user
      * cancel, while a wake-word interrupt passes the state into a new wake turn.
      */
+    /** Resume phone-mode listening after an async local action finished (e.g. Amap candidate search). */
+    fun resumeAfterLocalAsync() {
+        main.post {
+            if (!localAsyncPending) return@post
+            localAsyncPending = false
+            if (!phoneCall) {
+                localPhoneSkipTurn = false
+                return@post
+            }
+            if (socket == null || turnCancelled || released) return@post
+            if (!serverDone) {
+                Log.i(TAG, "local async action finished; waiting for server voice.done")
+                return@post
+            }
+            localPhoneSkipTurn = false
+            Log.i(TAG, "local async action finished; resume phone listening")
+            startPhoneListening()
+        }
+    }
+
     fun cancelForInterrupt() {
         turnCancelled = true
         stopRequested = true
+        recordGeneration++
+        localAsyncPending = false
         stopReplyPlayback()
         pendingPlaybackPcm = null
         pendingPlaybackEnv = null
@@ -680,11 +705,13 @@ class VoiceController(
                         val local = LocalVoiceCommands.parse(lastTranscript.orEmpty())
                         if (local != null) {
                             lastReply = local.confirmation
+                            val isAsync = local.action.optString("action") == "amap_search_options"
                             if (phoneCall) {
                                 // Inside a phone call, keep the socket alive: execute locally, ignore the
-                                // server's/LLM's reply for this turn, then resume listening on voice.done.
+                                // server's/LLM's reply for this turn, then resume listening after it ends.
                                 localPhoneSkipTurn = true
-                                Log.i(TAG, "local voice command intercepted (phone): ${local.action}")
+                                localAsyncPending = isAsync
+                                Log.i(TAG, "local voice command intercepted (phone): ${local.action} async=$isAsync")
                                 main.post {
                                     onVoiceAction?.invoke(local.action)
                                     onState(VoiceUiState(
@@ -698,9 +725,10 @@ class VoiceController(
                                     if (localPhoneSkipTurn && phoneCall && socket === webSocket) {
                                         Log.w(TAG, "phone local command timeout, resume listening")
                                         localPhoneSkipTurn = false
+                                        localAsyncPending = false
                                         startPhoneListening()
                                     }
-                                }, 6000L)
+                                }, if (isAsync) 30000L else 6000L)
                                 return
                             }
                             Log.i(TAG, "local voice command intercepted: ${local.action}")
@@ -725,8 +753,12 @@ class VoiceController(
                                     reply = local.confirmation,
                                 ))
                                 onVoiceAction?.invoke(local.action)
-                                ProactiveSpeaker.speak(context.applicationContext, local.confirmation) { ok ->
-                                    Log.i(TAG, "local voice confirmation spoken ok=$ok")
+                                if (local.confirmation.isNotBlank()) {
+                                    ProactiveSpeaker.speak(context.applicationContext, local.confirmation) { ok ->
+                                        Log.i(TAG, "local voice confirmation spoken ok=$ok")
+                                    }
+                                } else {
+                                    Log.i(TAG, "local voice command will be answered by action callback: ${local.action}")
                                 }
                             }, 90L)
                             return
@@ -799,6 +831,10 @@ class VoiceController(
                         localPhoneSkipTurn = false
                         serverDone = true
                         replyDone = true
+                        if (localAsyncPending) {
+                            Log.i(TAG, "phone local async command still running: skip server reply, wait for action")
+                            return
+                        }
                         Log.i(TAG, "phone local command done: skip server reply and resume listening")
                         main.post {
                             if (phoneCall && !turnCancelled && socket === webSocket) startPhoneListening()
@@ -1203,6 +1239,12 @@ class VoiceController(
     }
 
     private fun startRecording(webSocket: WebSocket) {
+        val gen = ++recordGeneration
+        val previousThread = recordThread
+        if (previousThread != null && previousThread !== Thread.currentThread()) {
+            runCatching { previousThread.interrupt() }
+            Log.i(TAG, "new recording generation=$gen (cancelling previous thread)")
+        }
         val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val bufSize = maxOf(minBuf, CHUNK_BYTES * 2)
         // Keep VOICE_RECOGNITION: VOICE_COMMUNICATION on SM-L310 (Wear OS 7)
@@ -1247,6 +1289,7 @@ class VoiceController(
             }
             Log.i(TAG, "command audio source=$source AEC available=$available enabled=$enabled")
         }
+        val threadEchoCanceler = echoCanceler
         post(VoiceUiState(phase = VoicePhase.RECORDING, label = if (transcriptOnly) "语音输入：请说话…" else if (commandMode) (if (followUpMode) "请继续说…" else "请说指令…") else "● 录音中 0.0s · 松开停止"))
         val sileroVad = if (commandMode) ensureVad() else null
         sileroVad?.reset()
@@ -1268,7 +1311,7 @@ class VoiceController(
             var manualEndpoint = false
             var phoneIdlePrompt = false
             try {
-                while (!stopRequested) {
+                while (!stopRequested && gen == recordGeneration) {
                     val n = recorder.read(buffer, 0, buffer.size)
                     if (n <= 0) continue
                     val chunk = buffer.copyOf(n)
@@ -1322,7 +1365,7 @@ class VoiceController(
                             playbackFrames = 0
                             speechDetected = false
                             sileroVad?.reset()
-                            ttsGuardUntil = 0
+                            ttsGuardUntil = now + 350L
                         }
                         // Early listening while the server TTS reply (or the pre-made
                         // ACK) is still playing. SM-L310 has no AcousticEchoCanceler;
@@ -1420,6 +1463,11 @@ class VoiceController(
                             Log.d(TAG, "vad rms=%.0f silero=%b speech=%b".format(rms, sileroSpeech, speechDetected))
                         }
                         if (!speechDetected) {
+                            if (now < ttsGuardUntil) {
+                                preRoll.clear()
+                                onsetStreak = 0
+                                continue
+                            }
                             preRoll.addLast(chunk)
                             while (preRoll.size > PREROLL_CHUNKS) preRoll.removeFirst()
                             // Primary onset: Silero neural VAD (separates voice from
@@ -1433,17 +1481,18 @@ class VoiceController(
                             // Require a minimal energy floor even when Silero fires:
                             // ambient hiss (rms ~200) occasionally flickers Silero for
                             // two frames and used to create spurious turns in phone mode.
+                            val sileroFloor = maxOf(420.0, minOf(600.0, noiseFloor * 1.6))
                             val onsetHit = if (sileroVad != null) {
-                                sileroSpeech && rms >= 240.0
+                                sileroSpeech && rms >= sileroFloor
                             } else {
                                 rms >= onsetThreshold
                             }
                             if (onsetHit) onsetStreak++ else onsetStreak = 0
-                            if (onsetStreak >= 2) {
+                            if (onsetStreak >= 3) {
                                 speechDetected = true
                                 speechStartAt = now
                                 lastVoiceAt = now
-                                Log.i(TAG, "command onset rms=%.0f silero=%b noise=%.0f th=%.0f preRoll=%d streak=%d".format(rms, sileroSpeech, noiseFloor, onsetThreshold, preRoll.size, onsetStreak))
+                                Log.i(TAG, "command onset rms=%.0f silero=%b noise=%.0f th=%.0f preRoll=%d streak=%d".format(rms, sileroSpeech, noiseFloor, sileroFloor, preRoll.size, onsetStreak))
                                 while (preRoll.isNotEmpty()) {
                                     val c = preRoll.removeFirst()
                                     webSocket.send(c.toByteString())
@@ -1536,11 +1585,15 @@ class VoiceController(
                 }
                 recorder.release()
                 try {
-                    echoCanceler?.release()
+                    if (gen == recordGeneration) {
+                        echoCanceler?.release()
+                        echoCanceler = null
+                    } else {
+                        threadEchoCanceler?.release()
+                    }
                 } catch (_: Exception) {
                 }
-                echoCanceler = null
-                if (!released && !turnCancelled && phase != VoicePhase.ERROR) {
+                if (gen == recordGeneration && !released && !turnCancelled && phase != VoicePhase.ERROR) {
                     if (commandMode) {
                         val manual = manualEndpoint
                         val tooShort = if (manual) {
@@ -1778,6 +1831,8 @@ class VoiceController(
     fun release() {
         released = true
         stopRequested = true
+        recordGeneration++
+        localAsyncPending = false
         stopReplyPlayback()
         try {
             vadEngine?.release()

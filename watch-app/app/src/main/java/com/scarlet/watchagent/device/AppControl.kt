@@ -52,6 +52,16 @@ object AppControl {
         return c.amapNavigate(destination, mode, callback)
     }
 
+    /** Search Amap for up to 5 POI names near the current (phone-shared) location without navigating. */
+    fun amapSearchOptions(query: String, mode: String = "walk", callback: ((Boolean, String, List<String>) -> Unit)? = null): Boolean {
+        val c = controller
+        if (c == null) {
+            callback?.invoke(false, "小腕的辅助功能没开启，没法控制高德地图", emptyList())
+            return false
+        }
+        return c.amapSearchOptions(query, mode, callback)
+    }
+
     fun neteasePlay(query: String, callback: ((Boolean, String) -> Unit)? = null): Boolean {
         val c = controller
         if (c == null) {
@@ -77,11 +87,15 @@ internal class ThirdPartyAppController(private val svc: AccessibilityService) {
     private val handler = Handler(Looper.getMainLooper())
     private var busy = false
     private var currentMode = ""
+    private var searchCb: ((Boolean, String, List<String>) -> Unit)? = null
+    private var searchCollectPending = false
 
     fun cancelAll() {
         handler.removeCallbacksAndMessages(null)
         busy = false
         currentMode = ""
+        searchCb = null
+        searchCollectPending = false
     }
 
     // ------------------------------------------------------------ public entry
@@ -103,6 +117,98 @@ internal class ThirdPartyAppController(private val svc: AccessibilityService) {
         launchAmap()
         handler.postDelayed({ ensureAmapHome(0, dest, mode) }, 1100L)
         return true
+    }
+
+    fun amapSearchOptions(queryRaw: String, modeRaw: String, cb: ((Boolean, String, List<String>) -> Unit)?): Boolean {
+        val query = queryRaw.trim()
+        if (query.isEmpty()) { cb?.invoke(false, "要找附近什么呀？", emptyList()); return false }
+        if (busy) { cb?.invoke(false, "上一个操作还没完成，稍等一下呀", emptyList()); return false }
+        busy = true; currentMode = "amap_search"
+        searchCb = cb
+        searchCollectPending = false
+        Log.i(TAG, "amapSearchOptions start query=$query")
+        launchAmap()
+        handler.postDelayed({ ensureAmapSearchHome(0, query) }, 1100L)
+        return true
+    }
+
+    private fun finishSearch(ok: Boolean, msg: String, names: List<String>) {
+        val cb = searchCb
+        searchCb = null
+        searchCollectPending = false
+        busy = false
+        currentMode = ""
+        Log.i(TAG, "finishSearch ok=$ok msg=$msg names=${names.size}")
+        cb?.invoke(ok, msg, names)
+    }
+
+    private fun collectPoiNames(root: AccessibilityNodeInfo?): List<String> {
+        if (root == null) return emptyList()
+        val list = runCatching { root.findAccessibilityNodeInfosByViewId("$PKG_AMAP:id/poiName") }.getOrNull() ?: return emptyList()
+        return list.mapNotNull { it.text?.toString()?.trim()?.takeIf { t -> t.isNotEmpty() } }.distinct().take(6)
+    }
+
+    private fun ensureAmapSearchHome(attempt: Int, query: String) {
+        if (!busy || currentMode != "amap_search") return
+        val r = root()
+        if (byId(r, PKG_AMAP, "searchInput") != null) { beginAmapSearchOptions(query); return }
+        val close = byId(r, PKG_AMAP, "closeBtn")
+        if (close != null) {
+            click(close)
+            handler.postDelayed({ ensureAmapSearchHome(attempt, query) }, 700L); return
+        }
+        val pos = byId(r, PKG_AMAP, "btnPositive")
+        if (pos != null) { click(pos); handler.postDelayed({ ensureAmapSearchHome(attempt, query) }, 600L); return }
+        if (attempt >= 6) { finishSearch(false, "高德地图没回到首页，暂时没法控制", emptyList()); return }
+        runCatching { svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }
+        handler.postDelayed({ ensureAmapSearchHome(attempt + 1, query) }, 520L)
+    }
+
+    private fun beginAmapSearchOptions(query: String) {
+        if (!busy || currentMode != "amap_search") return
+        val edit = byId(root(), PKG_AMAP, "searchInput")
+        if (edit == null) { finishSearch(false, "没找到高德搜索框", emptyList()); return }
+        click(edit)
+        handler.postDelayed({
+            if (!busy || currentMode != "amap_search") return@postDelayed
+            val edit2 = byId(root(), PKG_AMAP, "searchInput") ?: run {
+                finishSearch(false, "没找到高德搜索框", emptyList()); return@postDelayed
+            }
+            if (!setText(edit2, query)) { finishSearch(false, "高德搜索框写入失败", emptyList()); return@postDelayed }
+            handler.postDelayed({
+                if (!busy || currentMode != "amap_search") return@postDelayed
+                imeEnter(byId(root(), PKG_AMAP, "searchInput"))
+                waitAmapSearchOptions(System.currentTimeMillis() + AMAP_RESULT_TIMEOUT_MS, query, 0)
+            }, 320L)
+        }, 420L)
+    }
+
+    private fun waitAmapSearchOptions(deadline: Long, query: String, ticks: Int) {
+        if (!busy || currentMode != "amap_search" || searchCollectPending) return
+        val r = root()
+        val names = collectPoiNames(r)
+        if (names.isNotEmpty()) {
+            // Let the list settle for ~0.9s so all visible rows are collected.
+            searchCollectPending = true
+            Log.i(TAG, "amap search candidates ticks=$ticks first=${names.size}: ${names.take(3)}")
+            handler.postDelayed({
+                searchCollectPending = false
+                if (!busy || currentMode != "amap_search") return@postDelayed
+                val finalNames = collectPoiNames(root()).ifEmpty { names }
+                finishSearch(true, "找到${finalNames.size}个地点", finalNames.take(5))
+            }, 900L)
+            return
+        }
+        val empty = byId(r, PKG_AMAP, "tv_empty") ?: byText(r, "暂无信息")
+        if (empty != null && ticks >= 18) {
+            finishSearch(false, "没搜到“$query”，换个说法再试试呀。", emptyList())
+            return
+        }
+        if (System.currentTimeMillis() >= deadline) {
+            finishSearch(false, "高德搜索暂时没响应，可能是搜索服务忙，稍后再试一次呀。", emptyList())
+            return
+        }
+        handler.postDelayed({ waitAmapSearchOptions(deadline, query, ticks + 1) }, POLL_MS)
     }
 
     fun neteasePlay(queryRaw: String, cb: ((Boolean, String) -> Unit)?): Boolean {
