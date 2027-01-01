@@ -376,3 +376,12 @@
 - 顺带发现：VoiceAgent 的 LLM 渠道返回 **HTTP 429**（token-plan 1-month quota exhausted，额度 01-21 16:00 UTC 重置），
   此时自由回复会落回静态兜底“语音助手暂时出错了，请稍后再试。”（该句已缓存 0.56s）——与 TTS 延迟无关，需换 Key/渠道才能恢复自由对话。
 - 公网 SSH：`ssh -p 10022 -i ~/.ssh/id_ed25519_target -o IdentitiesOnly=yes pcserver@39.108.93.52`（本机校园网断开时用）。
+
+## 32. 2027-01-01 10:27 VOICE_AGENT_API_KEY 更新 + 自由回复恢复
+
+- 用户提供新 key；已在 PCSERVER `C:\Users\PCserver\watch-gateway\.env` 更新 `VOICE_AGENT_API_KEY`（旧文件备份 `.env.bak-before-newkey`，密钥不入库/不入日志）。
+- 重启 `WatchVoiceGateway` 后经 Hub 端到端验证：
+  - 自由回复“给我讲个笑话吧…”→ 正常回答（哈哈，那我讲一个：有个程序员去买菜…）；transcript .37s、agent .95s、
+    first_pcm 6.28s、4 句共 499200 bytes（此时 best_of=2 + 6dB 柔化，未再触发 429）。
+  - 固定回复“今天天气怎么样？”→ 拆成两句命中预载片段缓存，first_pcm 0.26s、129920 bytes。
+- 剩余可提速选项：自由回复 BEST_OF 1（每句少一半候选，但失去相似度/DNSMOS 选优）；当前默认 2。
