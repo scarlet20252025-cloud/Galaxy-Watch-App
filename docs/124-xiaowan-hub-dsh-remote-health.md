@@ -20,11 +20,13 @@
   - 断线自动重连（1/2/4/8/15 秒退避）、20 秒 ping、90 秒无消息看门狗；审批请求本地通知（`hub_dsh_events` 渠道，点击回 App）；
   - 令牌仅存本机私有 `SharedPreferences("hub_dsh")`，不写日志。
 - 新增 `DshScreens.kt`：Compose 界面——未连接时配对/令牌页；已连接时“会话 / 审批 / 模型”三个分栏；聊天页含消息气泡（思考/工具可展开）、审批条、加载更早、发送/排队-插入切换、重命名/切模型/停止/置顶/归档菜单。
-- 已真机验证：手机连接 `wss://192.168.3.36:8765/ws/agent`，网关日志 `client connected ('192.168.3.39', ...) → hello from watchagent-phone last_seq 0`；App 显示 19 个会话、后端 dsh；打开会话成功拉取消息；健康页同期工作正常。
+- 已真机验证（局域网）：手机连接 `wss://192.168.3.36:8765/ws/agent`，网关日志 `client connected ('192.168.3.39', ...) → hello from watchagent-phone last_seq 0`；App 显示 19 个会话、后端 dsh；打开会话成功拉取消息。
+- 已真机验证（公网 Hub，多客户端升级后）：手机连接 `wss://39.108.93.52:10020/ws/agent`，与手表同时在线；Hub `/health` 返回 `"backend":true,"client":true,"clients":2`；网关日志 `hello from watchagent last_seq 13` 与 `hello from watchagent-phone last_seq 0`；App 总览显示已连接/19 会话/后端 dsh（截图 `docs/data/hub-public-20270101.png`）。
 
 ### 已知限制（v1）
 
-- **公网 Hub 单客户端限制**：`watch_hub.py` 的 agent 通道同一时刻只保留一个客户端，手机与手表同时连公网 Hub 会互相顶掉（日志里两者反复 `hello`）。因此当前手机端使用**局域网或 ADB 反向/隧道**直连 PC 网关；要真正“离家也能用”，需把公网 Hub 升级为多客户端（或提供 ECS SSH/控制台后部署），或使用 VPN/SSH 隧道。`watchagent-keeper.py` 已把本地网关改为监听 `0.0.0.0:8765` 便于 LAN 直连。
+- **公网 Hub 已升级为多客户端（2027-01-01）**：ECS `/root/watchagent-hub/watch_hub.py`（备份 `watch_hub.py.bak-20270101`）现把 agent 通道改为 `clients` 字典：backend 帧广播给所有客户端，客户端帧经 `backend_write_lock` 串行写入 backend，`/health` 增加 `clients` 计数；voice 通道保持单客户端。部署后 `systemctl is-active watchhub=active`，`/health` 实测 `clients=2`。局域网也可通过 `wss://<PC-IP>:8765/ws/agent` 直连（keeper 监听 `0.0.0.0:8765`）。
+- **共享后端订阅注意**：Hub 多客户端共用同一条本地网关后端连接，网关的 `watch_targets` 按连接只保存一个会话 id；若手表和手机**同时打开不同会话**，`message.upsert` 定向会跟随最近一次 `watch.session`，同时聊天可能串流。当前单设备操作/另一设备在首页时正常；彻底隔离需要 Hub 为 phone 增加独立通道与独立本地 WS 连接（后续可做）。
 - 尚未接入：文件浏览/上传、终端、队列条目编辑/撤回、真实 token 级流式输出、子代理/多智能体、提问卡与“本对话全部允许”、远程切换 DSH Web UI、会话正文搜索/删除（relay 也无）、应用内语音听写。后续可通过网关 WS 转发 relay HTTP 端点补齐。
 - 网关 `/pair` 返回全局 token（无逐设备撤销），令牌明文存 SharedPreferences；后续可迁移 Keystore/EncryptedSharedPreferences 并支持多设备 token。
 
@@ -61,4 +63,5 @@
 
 - 手机：小腕中枢 2.0 已安装，位于前台服务（`LinkService` 常驻通知），已授蓝牙/定位（始终）/通知/三星健康所有权限；健康缓存已写入 4 小时 3 分睡眠；DSH 连接使用 LAN 端点。
 - 手表：新版 WatchAgent 已安装（`BLUETOOTH_CONNECT`、`mock_location=allow`、无障碍/通知监听保持），高德定位桥与 SLEQ 均正常；PixelWeather 已卸载；`screen_off_timeout=15000`、`stay_on_while_plugged_in=0`、HOME、无 `[mock]` 残留。
-- 尚未完成：公网 Hub 多客户端（需 ECS 访问）、文件/终端/队列编辑/流式 token 等 v1.5 功能、令牌加密存储。
+- 尚未完成：手表/手机同时打开不同会话的独立订阅隔离（多客户端 Hub 共享 watch_target）、文件/终端/队列编辑/流式 token 等 v1.5 功能、令牌加密存储。
+- 新增文件：`Galaxy-Watch-App/tools/mock-gateway/watch_hub.py`（多客户端版）；部署用 `E:/肥鱼不乐园/ecs-hub/watch_hub_multi.py` 与本地自测 `test_hub_multi.py`（2 客户端并发帧 40/40 完整、双向广播通过）；ECS 通过 Workbench CLI（`workbench exec/download/upload`）维护。

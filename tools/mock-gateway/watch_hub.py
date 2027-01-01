@@ -7,16 +7,19 @@ on the PC or voice LAN host.
 
 Ports / paths (TLS + Bearer token required for /ws/*):
   agent port (default 10020):
-    /ws/agent            watch control-plane client
+    /ws/agent            watch / phone control-plane clients (multiple)
     /ws/agent-backend    PC gateway outbound bridge (server.py --hub-url)
     POST /pair           {"code":"123456"} -> {"ok":true,"token":"..."}
   voice port (default 10021):
-    /ws/voice            watch voice client
+    /ws/voice            watch voice client (single active client)
     /ws/voice-backend    voice server outbound bridge (server.py --hub-url)
   GET /health on each port reports backend/client connection state.
 
-Single active watch client per channel; a new client replaces the old one and
-the backend connection can stay alive across watch reconnects.
+The agent channel supports multiple concurrent clients (watch + phone) since
+2027-01-01: backend frames are broadcast to every connected client and each
+client's frames are serialized onto the backend connection. The local gateway
+([Gateway.clients] / watch_targets) already handles multiple clients. The voice
+channel keeps the original single-client replacement semantics.
 """
 import argparse
 import asyncio
@@ -41,7 +44,16 @@ class Channel:
     def __init__(self, name):
         self.name = name
         self.backend = None  # (reader, writer)
-        self.client = None   # (reader, writer)
+        self.clients = {}  # id(writer) -> (reader, writer, peer)
+        self.multi = (name == "agent")
+        self.backend_write_lock = asyncio.Lock()
+
+    @property
+    def client(self):
+        if not self.clients:
+            return None
+        c = next(iter(self.clients.values()))
+        return (c[0], c[1])
 
 
 class Hub:
@@ -90,7 +102,8 @@ def make_handler(hub, channel_name):
         if path == "/health" and method == "GET":
             await send_http(writer, 200, {
                 "ok": True, "channel": channel_name, "auth": bool(hub.auth_token),
-                "backend": ch.backend is not None, "client": ch.client is not None,
+                "backend": ch.backend is not None, "client": bool(ch.clients),
+                "clients": len(ch.clients),
                 "backend_peer": str(ch.backend[1].get_extra_info("peername")) if ch.backend else None,
             })
             writer.close()
@@ -175,12 +188,16 @@ async def run_backend(ch, reader, writer, peer):
                 await write_frame(writer, 0x9, b"hb")
                 continue
             if opcode in (0x1, 0x2):
-                c = ch.client
-                if c is not None:
+                # Fan out control-plane frames to every client (watch + phone).
+                for key, c in list(ch.clients.items()):
                     try:
                         await write_frame(c[1], opcode, payload)
                     except Exception:
-                        pass  # client disconnect is handled by run_client
+                        ch.clients.pop(key, None)
+                        try:
+                            c[1].close()
+                        except Exception:
+                            pass
             elif opcode == 0x9:
                 await write_frame(writer, 0xA, payload)
             elif opcode == 0x8:
@@ -197,26 +214,28 @@ async def run_backend(ch, reader, writer, peer):
         except Exception:
             pass
         log(f"[{ch.name}] backend disconnected {peer}")
-        # Only drop the client when no replacement backend took over.
-        if ch.backend is None and ch.client is not None:
-            c = ch.client
-            ch.client = None
-            try:
-                await write_frame(c[1], 0x8, struct.pack(">H", 1011) + b"backend offline")
-                c[1].close()
-            except Exception:
-                pass
+        # Only drop clients when no replacement backend took over.
+        if ch.backend is None and ch.clients:
+            for key, c in list(ch.clients.items()):
+                ch.clients.pop(key, None)
+                try:
+                    await write_frame(c[1], 0x8, struct.pack(">H", 1011) + b"backend offline")
+                    c[1].close()
+                except Exception:
+                    pass
 
 
 async def run_client(ch, reader, writer, peer):
-    old = ch.client
-    ch.client = (reader, writer)
-    if old is not None:
-        try:
-            old[1].close()
-        except Exception:
-            pass
-    log(f"[{ch.name}] client connected {peer}")
+    if not ch.multi:
+        # Voice keeps single-client replacement semantics.
+        for old in list(ch.clients.values()):
+            try:
+                old[1].close()
+            except Exception:
+                pass
+        ch.clients.clear()
+    ch.clients[id(writer)] = (reader, writer, peer)
+    log(f"[{ch.name}] client connected {peer} (clients={len(ch.clients)})")
     try:
         while True:
             try:
@@ -229,7 +248,12 @@ async def run_client(ch, reader, writer, peer):
                 if b is None:
                     break
                 try:
-                    await write_frame(b[1], opcode, payload)
+                    # Multiple client coroutines share one backend connection: frame writes must not interleave.
+                    async with ch.backend_write_lock:
+                        b = ch.backend
+                        if b is None:
+                            break
+                        await write_frame(b[1], opcode, payload)
                 except Exception:
                     break
             elif opcode == 0x9:
@@ -241,13 +265,14 @@ async def run_client(ch, reader, writer, peer):
     except Exception as e:
         log(f"[{ch.name}] client error:", e)
     finally:
-        if ch.client is not None and ch.client[1] is writer:
-            ch.client = None
+        cur = ch.clients.get(id(writer))
+        if cur is not None and cur[1] is writer:
+            ch.clients.pop(id(writer), None)
         try:
             writer.close()
         except Exception:
             pass
-        log(f"[{ch.name}] client disconnected {peer}")
+        log(f"[{ch.name}] client disconnected {peer} (clients={len(ch.clients)})")
 
 
 async def main():
